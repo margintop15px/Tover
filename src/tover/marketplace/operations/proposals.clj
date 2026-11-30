@@ -191,7 +191,8 @@
   (case (:kind operation)
     ("return" "rfbs-return") (return-warehouse facts operation)
     "supply" nil
-    "removal" nil
+    ;; A disposal is a write-off at the removal's warehouse; a removal given out is a transfer (the entry's).
+    "removal" (when (:disposed operation) (warehouse facts (:from-warehouse operation)))
     (warehouse facts (or (:warehouse line) (:from-warehouse operation)))))
 
 
@@ -316,14 +317,14 @@
 
 (defn- line-external-warehouse
   "The Ozon warehouse a line's warehouse is taken from, as `line-warehouse` takes it: none for a transfer's lines (the
-  entry's), an rFBS return, or an FBO return received by the seller; a write-off's is the removal's warehouse."
+  entry's), an rFBS return, or an FBO return received by the seller; a disposal's is the removal's warehouse."
   {:malli/schema [:=> [:cat :map :map :map] [:maybe :string]]}
   [facts {:keys [kind return-schema related-operation from-warehouse] :as operation} line]
   (case kind
     "return" (when-not (and (= "fbo" return-schema) (received-by-seller? operation))
                (get-in facts [:operations related-operation :from-warehouse]))
     ("rfbs-return" "supply") nil
-    "removal" from-warehouse
+    "removal" (when (:disposed operation) from-warehouse)
     (or (:warehouse line) from-warehouse)))
 
 

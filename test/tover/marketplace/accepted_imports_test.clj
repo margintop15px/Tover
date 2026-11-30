@@ -424,3 +424,32 @@
                  (filterv #(= :fbo-warehouse-taken (:code %)) (:problems (review-of ctx sold)))))
           (is (= [:validation "Already used for another Ozon warehouse."] (acceptance/rejection :fbo-warehouse-taken))))))))
 
+
+
+(deftest disposal-from-a-mapped-warehouse-keeps-its-mapping
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx intake!]} (setup! repo)
+            removed               (str c ":removal:R7")]
+        (testing "Given a disposal of one red mug from FBO warehouse 7, confirmed as Ozon 7"
+          (seed! ctx ::sync/source-operation-observed (op "removal" "R7" :status "completed" :disposed true :from-warehouse ot/hub
+                                                          :lines (@#'ot/lines "100" "1")))
+          (intake!))
+        (testing "its write-off line is prefilled with the mapped warehouse"
+          (is (= {:stock-item-id "red" :warehouse-id "ozon-7"}
+                 (select-keys (pending-line ctx removed) [:stock-item-id :warehouse-id :warehouse-name]))))
+        (testing "and accepting it changes no warehouse mapping"
+          (let [events (accept! ctx "acc-r7" removed)]
+            (is (empty? (of-type events :tover.marketplace.warehouses.model/external-warehouse-mapped)))
+            (is (empty? (of-type events :tover.marketplace.warehouses.model/warehouse-mapping-changed)))))))))
+
+
+(deftest listing-name-equals-deleted-product
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx] :as setup} (setup! repo)]
+        (seed! ctx :tover.catalogues.products.model/product-registered {:product-id "teapot" :name "Teapot" :status "active" :revision 1})
+        (seed! ctx :tover.catalogues.products.model/product-deleted {:product-id "teapot" :status "deleted" :revision 2})
+        (unknown-teapot! setup)
+        (is (not-any? #(= :archived-reference (:code %)) (:problems (review-of ctx teapot)))
+            "a deleted product cannot be restored, so its name does not ask for it")))))

@@ -455,11 +455,12 @@
         standing (update history :records entries/without-records (into #{} (keep :amends) picked))
         lines    (resolve-lines facts (map #(assoc % :lines (movements/expand % (partial movements/counterpart (:stock-items facts)))) sellers))
         ;; A name that resolves to an archived product or warehouse blocks like a reference to it: no duplicate is made.
+        ;; A deleted one cannot be restored, so it does not block here.
         named    (for [line lines
                        [new? id-key index field] [[:new-product? :product-id :products :product-name]
                                                   [:new-warehouse? :warehouse-id :warehouses :warehouse-name]]
                        :let [status-of (get-in status [index (get line id-key)])]
-                       :when (and (false? (get line new?)) status-of (not= "active" status-of))]
+                       :when (and (false? (get line new?)) (= "archived" status-of))]
                    {:entry-id (:entry-id line) :line-id (:line-id line) :field field :code :archived-reference})
         blocked  (distinct (concat amended blocked named))
         usable   (if (seq blocked) [] lines)
