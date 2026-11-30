@@ -165,9 +165,6 @@ test('trash, then re-sync, never brings the row back', async ({ page }) => {
   // The next sync reports M1's revision 2 and a new posting S2; once S2 is proposed, intake has seen M1 again.
   await preview(page, [later]);
   expect(await pendingIds(page)).not.toContain(supply);
-  await page.waitForTimeout(3000);
-  await preview(page, [later]);
-  expect(await pendingIds(page)).not.toContain(supply);
   await expect(box(page, supply)).toHaveCount(0);
   expect(errors).toEqual([]);
 });

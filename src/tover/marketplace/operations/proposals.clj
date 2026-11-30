@@ -20,8 +20,11 @@
   `warehouse-mappings` warehouse mappings by external id, `external-warehouses` the observed Ozon warehouses by
   external id, `guard-facts` the catalogue (products, stock items, barcodes, definitions) candidates and the Mapping
   Guard read, `operations` source operations by id (a return's original posting), `currency` the Workspace
-  Currency."
+  Currency. `candidate-index` and `guard-index` are `guard-facts` indexed once for many operations (`with-indexes`);
+  without them each line indexes `guard-facts` itself."
   [:map
+   [:candidate-index {:optional true} [:maybe :map]]
+   [:guard-index {:optional true} [:maybe :map]]
    [:products {:optional true} [:sequential :map]]
    [:mappings {:optional true} [:map-of :string :map]]
    [:warehouse-mappings {:optional true} [:map-of :string :map]]
@@ -255,12 +258,21 @@
         (:identifiers listing)))
 
 
+(defn with-indexes
+  "`facts` with `guard-facts` indexed once, for candidates and the Mapping Guard, for every line of an intake round."
+  {:malli/schema [:=> [:cat :map] :map]}
+  [{:keys [guard-facts] :as facts}]
+  (cond-> facts
+    guard-facts (assoc :candidate-index (candidates/catalogue-index guard-facts) :guard-index (guard/catalogue-index guard-facts))))
+
+
 (defn- candidate
   "The one preselected candidate stock item of a listing, else nil."
   {:malli/schema [:=> [:cat :map [:maybe :map]] [:maybe :string]]}
   [facts listing]
   (when (and listing (:guard-facts facts))
-    (let [found (filter :preselected? (:candidates (candidates/candidates (:guard-facts facts) listing)))]
+    (let [index (or (:candidate-index facts) (candidates/catalogue-index (:guard-facts facts)))
+          found (filter :preselected? (:candidates (candidates/indexed-candidates index listing)))]
       (when (= 1 (count found)) (:stock-item-id (first found))))))
 
 
@@ -284,7 +296,9 @@
   [facts listing mapping]
   (if (and listing (:guard-facts facts) (= "confirmed" (:state mapping)))
     (mapv (fn [{:keys [rule before after]}] (str listing-changed-finding ": " rule " " before " → " after))
-          (guard/reasons {:listing listing :catalogue (:guard-facts facts)} mapping))
+          (guard/reasons (cond-> {:listing listing :catalogue (:guard-facts facts)}
+                           (:guard-index facts) (assoc ::guard/index (:guard-index facts)))
+                         mapping))
     []))
 
 

@@ -66,3 +66,12 @@
   (let [entry {:entry-id (str "import:" (:source-operation-id no-time-terminal)) :kind "sale"  :status "pending" :revision 1
                :saved-by (sync/connector-actor connection) :lines [{:line-id "1" :quantity 3}]}]
     (is (= ["actual time"] (steps/missing (assoc facts :entries [entry]) no-time-terminal)))))
+
+
+(deftest a-warehouse-name-places-the-line
+  (testing "Marketplace 7 · an Ozon warehouse name acceptance registers or resolves counts as the warehouse"
+    (let [named ["warehouse" "receiving warehouse"]]
+      (is (= [] (steps/unheld {:kind "sale" :lines [{:line-id "1" :warehouse-name "Хоругвино" :quantity 1}]} named)))
+      (is (= named (steps/unheld {:kind "sale" :lines [{:line-id "1" :quantity 1}]} named)))
+      (is (= [] (steps/unheld {:kind "transfer" :from-warehouse-name "Хоругвино" :to-warehouse-id "home" :lines []} named)))
+      (is (= named (steps/unheld {:kind "transfer" :from-warehouse-name "Хоругвино" :lines []} named)) "both ends are needed"))))

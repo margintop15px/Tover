@@ -137,11 +137,22 @@
     (is (re-find #"stock-finding-error" (:className (cell "p|p-0" "supplier"))))
     (is (= "Choose a supplier." (:title (cell "p|p-0" "supplier"))))
     (is (re-find #"stock-finding-warning" (:className (cell "p|p-1" "quantity"))))
-    (testing "Marketplace 7 · in Preview only the selection check marks rows, so an unchecked row shows nothing"
+    (testing "Marketplace 7 · in Preview the selection check marks problems, so an unchecked row shows no blocker or error"
       (let [model (operations/operations-grid {:catalogue catalogue :currency "RUB" :preview? true :accepted []
                                                :pending   [(assoc purchase :supplier-id nil :blockers [{:line-id nil :field :supplier-id :code :supplier-missing}])]
                                                :findings  [{:entry-id "p" :line-id "p-1" :field :quantity :code :insufficient-stock :level :error}]})]
-        (is (not-any? #(re-find #"stock-finding" (or (:className %) "")) (mapcat :cells (:rows model))))))))
+        (is (not-any? #(re-find #"stock-finding" (or (:className %) "")) (mapcat :cells (:rows model))))))
+    (testing "advisory draft findings still mark the row in Preview"
+      (let [model (operations/operations-grid {:catalogue catalogue :currency "RUB" :preview? true :accepted [] :pending [purchase]
+                                               :findings  [{:entry-id "p" :line-id "p-1" :field :quantity :code :insufficient-stock :level :error}
+                                                           {:entry-id "p" :line-id "p-0" :field :variant-label :code :field-conflict :level :warning}
+                                                           {:entry-id "p" :line-id "p-1" :field :warehouse-id :code :new-reference :level :info}
+                                                           {:entry-id "p" :line-id "p-1" :field :product-name :code :similar-reference :level :warning}]})
+            cell  (fn [row key] (get (:cells (some #(when (= row (:id %)) %) (:rows model))) (.indexOf ^java.util.List (mapv :key (:columns model)) key)))]
+        (is (re-find #"stock-finding-warning" (:className (cell "p|p-0" "item"))))
+        (is (not (re-find #"stock-finding" (or (:className (cell "p|p-1" "quantity")) ""))) "stock is the selection check's")
+        (is (not (re-find #"stock-finding" (or (:className (cell "p|p-1" "warehouse")) ""))) "info notes do not mark")
+        (is (not (re-find #"stock-finding" (or (:className (cell "p|p-1" "item")) ""))) "a shared or existing name is one record, not marked")))))
 
 
 (deftest one-edit-saves-one-field
@@ -525,6 +536,38 @@
   (let [model (connected {:pending [import-unknown] :preview? true})
         row   (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")]
     (is (= ["Футболка M" ""] [(:value (cell-at model row "item")) (:value (cell-at model row "warehouse"))]) "editors start from the name and no choice")))
+
+
+(deftest a-name-tover-knows-shows-the-existing-record
+  (testing "Marketplace 7 · a name acceptance resolves to an existing record shows that record, not (will be created)"
+    (let [named (fn [product warehouse]
+                  (let [entry (assoc-in import-unknown [:lines 0] (merge (first (:lines import-unknown)) {:product-name product :warehouse-name warehouse}))
+                        model (connected {:pending [entry] :preview? true})
+                        row   (str (:entry-id entry) "|c:fbo-posting:P7/1")]
+                    (map #(column model row %) ["item" "warehouse"])))]
+      (is (= ["T-shirt" "Хоругвино (will be created)"] (named "  t-shirt " "Хоругвино")) "the product matches by name, case and spacing aside")
+      (is (= ["Футболка M (will be created)" "Main"] (named "Футболка M" "MAIN")) "the warehouse matches by name")
+      (is (= ["Футболка M (will be created)" "Хоругвино (will be created)"] (named "Футболка M" "Хоругвино")) "neither matches")
+      (is (= "Old (archived)" (second (named "Футболка M" "old"))) "an archived match is the archived record, which blocks"))))
+
+
+(deftest an-imported-row-notes-its-proposal
+  (let [entry (:entry-id import-unknown)
+        row   (str entry "|c:fbo-posting:P7/1")
+        note  (fn [pending imports] (cell-at (connected {:pending [pending] :imports imports :preview? true}) row "source"))
+        found {:source-operation-id "c:fbo-posting:P7" :entry-id entry :missing "[\"receiving warehouse\",\"actual time\"]"
+               :findings            "[\"Ozon listing changed: item-archived active → archived\",\"Compensated by Ozon\"]"}]
+    (testing "Marketplace 7 · the proposal's findings and the facts the entry still lacks are on the source cell"
+      (let [cell (note (update-in import-unknown [:lines 0] dissoc :warehouse-name) [found])]
+        (is (= "Ozon listing changed: item-archived active → archived\nCompensated by Ozon\nMissing: receiving warehouse"
+               (:title cell)))
+        (is (re-find #"stock-finding-warning" (:className cell)))))
+    (testing "a fact the entry holds, here its warehouse by the Ozon name, is not missing"
+      (is (= "Ozon listing changed: item-archived active → archived\nCompensated by Ozon" (:title (note import-unknown [found])))))
+    (testing "nothing to note: the plain badge"
+      (let [cell (note import-unknown [(assoc found :missing "[]" :findings "[]")])]
+        (is (nil? (:title cell)))
+        (is (= "operations-source" (:className cell)))))))
 
 
 (deftest picking-clears-the-ozon-name

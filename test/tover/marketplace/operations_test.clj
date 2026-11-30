@@ -389,6 +389,22 @@
           (is (= before [(entry (entry-of "P1")) (import (source-id "P1"))])))))))
 
 
+(deftest proposal-findings-are-kept-on-the-import-row
+  (testing "Marketplace 7 · a listing change under a confirmed mapping is noted on the import row, and a repeat does not churn"
+    (support/with-store
+      (fn [repo _]
+        (let [{:keys [ctx observe! intake! import source-id entry-of]} (setup! repo)]
+          (seed! ctx :tover.inventory.stock-items.model/stock-item-archived {:stock-item-id "red" :status "archived" :revision 2})
+          (observe! (operation "P1" 1))
+          (is (= 1 (intake!)))
+          (let [row (import (source-id "P1"))]
+            (is (= ["Ozon listing changed: item-archived active → archived"] (observations/read-json (:findings row))))
+            (is (= [row] (:imports (runtime/read-model ctx ::provenance/pending-imports {:entry-ids [(entry-of "P1") "p"]})))
+                "the Operations page reads the import rows of its pending entries")
+            (is (= 0 (intake!)) "the same findings again: nothing to do")
+            (is (= row (import (source-id "P1"))))))))))
+
+
 (deftest newer-revision-replaces-unedited
   (support/with-store
     (fn [repo _]

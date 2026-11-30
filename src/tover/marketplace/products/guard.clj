@@ -27,8 +27,8 @@
 
 
 (def max-reasons
-  "Most reasons a mapping names; the rest merge into a last `+N more` reason. Keeps the command's input and the
-  stored JSON within their limits, so a large change still suspends."
+  "Most reasons a mapping names; the rest merge into a last `+N more` reason. Keeps the findings an import row
+  stores (\"Ozon listing changed\") within their limits, so a large change is still noted."
   100)
 
 

@@ -66,30 +66,27 @@
 
 
 (defn load-facts
-  "Everything intake, moves and transit read for one connection."
+  "Everything intake, moves and transit read for one connection, with the guard catalogue indexed once for the round."
   {:malli/schema [:=> [:cat :map :string] steps/Facts]}
   [context connection-id]
-  (let [input      {:connection-id connection-id}
-        provenance (runtime/coeffect ::provenance/facts context {})
-        history    (runtime/coeffect ::acceptance/history context {})]
-    {:connection          (runtime/coeffect ::sync/connection context input)
-     :products            (runtime/coeffect ::products/listings context input)
-     :mappings            (runtime/coeffect ::products/mappings context input)
-     :guard-facts         (runtime/coeffect ::products/catalogue context input)
-     :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
-     :external-warehouses (external-warehouses context input)
-     ;; As acceptance reads it.
-     :provenance          provenance
-     :imports             (by-source (records/all-records context ::provenance/imports :source-operation-id))
-     :acceptances         (by-source (records/all-records context ::provenance/source-acceptances :source-operation-id))
-     :aside               (by-source (records/all-records context ::provenance/asides :source-operation-id))
-     ;; ponytail: scans the workspace's operations; a per-connection query when several large connections exist.
-     :operations          (by-source (filter #(= connection-id (:connection-id %))
-                                             (records/all-records context ::sync/source-operations :source-operation-id)))
-     :catalogue           (runtime/coeffect ::entries/catalogue context {})
-     :history             history
-     :entries             (runtime/coeffect ::entries/pending context {})
-     :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))}))
+  (let [input {:connection-id connection-id}]
+    (proposals/with-indexes
+      {:connection          (runtime/coeffect ::sync/connection context input)
+       :products            (runtime/coeffect ::products/listings context input)
+       :mappings            (runtime/coeffect ::products/mappings context input)
+       :guard-facts         (runtime/coeffect ::products/catalogue context input)
+       :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
+       :external-warehouses (external-warehouses context input)
+       :imports             (by-source (records/all-records context ::provenance/imports :source-operation-id))
+       :acceptances         (by-source (records/all-records context ::provenance/source-acceptances :source-operation-id))
+       :aside               (by-source (records/all-records context ::provenance/asides :source-operation-id))
+       ;; ponytail: scans the workspace's operations; a per-connection query when several large connections exist.
+       :operations          (by-source (filter #(= connection-id (:connection-id %))
+                                               (records/all-records context ::sync/source-operations :source-operation-id)))
+       :catalogue           (runtime/coeffect ::entries/catalogue context {})
+       :history             (runtime/coeffect ::acceptance/history context {})
+       :entries             (runtime/coeffect ::entries/pending context {})
+       :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})))
 
 
 (defmethod runtime/coeffect ::operation
@@ -106,7 +103,7 @@
 (defn command-facts
   "`load-facts` for one operation's command: the same connection-wide facts (listings, mappings, guard catalogue,
   warehouse mappings, catalogue, history, currency), but only the operation and its related one, their import,
-  acceptance and aside rows, its own pending entry, and `::provenance/facts` of that entry, each loaded by id. What
+  acceptance and aside rows and its own pending entry, each loaded by id. What
   `assess` and acceptance of this operation read is the same; the cost no longer grows with the
   connection's other operations and entries."
   {:malli/schema [:=> [:cat :map [:maybe :map]] [:maybe steps/Facts]]}
@@ -117,15 +114,13 @@
           entry-id (provenance/import-entry-id source-operation-id)
           stored   (get (sync/load-rows context ::entries/entries [entry-id]) entry-id)
           changes  (when (= "pending" (:status stored)) (runtime/coeffect ::entries/changes context {:entry-id entry-id}))
-          own      (fn [rows] (into {} (filter #(= connection-id (:connection-id (val %)))) rows))
-          prov     (runtime/coeffect ::provenance/facts context {:entry-ids [entry-id]})]
+          own      (fn [rows] (into {} (filter #(= connection-id (:connection-id (val %)))) rows))]
       {:connection          (runtime/coeffect ::sync/connection context input)
        :products            (runtime/coeffect ::products/listings context input)
        :mappings            (runtime/coeffect ::products/mappings context input)
        :guard-facts         (runtime/coeffect ::products/catalogue context input)
        :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
        :external-warehouses (external-warehouses context input)
-       :provenance          prov
        :imports             (sync/load-rows context ::provenance/imports ids)
        :acceptances         (sync/load-rows context ::provenance/source-acceptances ids)
        :aside               (sync/load-rows context ::provenance/asides ids)
@@ -253,20 +248,21 @@
 (defn- proposal-events
   "Saving or replacing an unedited entry, a source conflict over an edited one, or nothing for a repeat."
   {:malli/schema [:=> [:cat :map :map :map :map :any] [:vector :map]]}
-  [facts {:keys [source-operation-id connection-id revision] :as operation} {:keys [entry missing]} {stored :entry lines :lines} now]
+  [facts {:keys [source-operation-id connection-id revision] :as operation} {:keys [entry missing findings]} {stored :entry lines :lines} now]
   (let [actor    (sync/connector-actor connection-id)
         entry-id (provenance/import-entry-id source-operation-id)
         row      (get-in facts [:imports source-operation-id])
         pending? (= "pending" (:status stored))
         edited?  (and pending? (not= (str (:saved-by stored)) (str actor)))
         missing  (observations/write-json missing)
+        findings (observations/write-json (or findings []))
         used     (mappings-used facts operation)
         ;; A conflict keeps what the connector's entry was saved from: the revision and mappings it reflects.
         import   (fn [entry-revision conflict?]
                    {:type ::provenance/imported-operation-proposed
                     :data {:source-operation-id source-operation-id :connection-id connection-id :revision revision
                            :reflected-revision  (if (and conflict? row) (provenance/reflected-revision row) revision)
-                           :entry-id            entry-id :entry-revision entry-revision :missing           missing  :source-conflict conflict?
+                           :entry-id            entry-id :entry-revision entry-revision :missing           missing  :findings findings :source-conflict conflict?
                            :mappings-used       (or (when conflict? (:mappings-used row)) used) :proposed-at (str now)}})]
     (if edited?
       (if (= revision (:revision row))
@@ -275,6 +271,8 @@
       (let [saved     (entry-data entry-id entry stored actor)
             new-lines (:lines entry)]
         (if (and pending? row (= revision (:revision row)) (not (:source-conflict row)) (= missing (:missing row))
+                 ;; A row written before findings were kept had none to show.
+                 (= findings (or (:findings row) (observations/write-json [])))
                  (= used (:mappings-used row)) (= (comparable stored lines) (comparable saved new-lines)))
           []
           (-> [{:type ::entries/shared-inventory-entry-saved :data saved}]
@@ -295,7 +293,7 @@
 
 (defn assess
   "What intake does with one operation now: `{:propose events}` (empty for a repeat), `{:withdraw events}` for
-  an unedited entry whose operation is no longer resolvable, or `{:refusal code}`."
+  an unedited entry whose operation has no inventory effect any more, or `{:refusal code}`."
   {:malli/schema [:=> [:cat steps/Facts :map [:map [:entry [:maybe :map]] [:lines [:sequential :map]]] :any]
                   [:map [:propose {:optional true} [:vector :map]] [:withdraw {:optional true} [:vector :map]]
                    [:refusal {:optional true} :keyword]]]}
@@ -376,7 +374,7 @@
 
 
 (defcommand withdraw-imported-operation
-  ;; Intake's withdrawal of an unedited entry whose operation is no longer resolvable (controller ruling).
+  ;; Intake's withdrawal of an unedited entry whose operation has no inventory effect any more (controller ruling).
   {:input  [:map [:source-operation-id provenance/SourceOperationId] [:revision [:int {:min 1}]] [:entry-revision [:int {:min 1}]]]
    :policy ::sync/connector-principal
    :cofx   command-cofx

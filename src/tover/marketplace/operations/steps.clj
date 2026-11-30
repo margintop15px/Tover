@@ -28,7 +28,6 @@
    [:history {:optional true} [:maybe [:map [:records [:sequential :map]] [:lines [:sequential :map]]]]]
    [:entries {:optional true} [:sequential :map]]
    [:currency {:optional true} [:maybe :string]]
-   [:provenance {:optional true} [:maybe :map]]
    [:now {:optional true} [:maybe inst?]]])
 
 
@@ -56,24 +55,31 @@
     (some #(when (= eid (:entry-id %)) %) (:entries facts))))
 
 
+(defn unheld
+  "Of the `named` missing facts, those the pending `entry` does not hold yet, since a member may have entered them. A
+  warehouse counts as held by its id or by the name of one acceptance registers or resolves."
+  {:malli/schema [:=> [:cat [:maybe :map] [:sequential :string]] [:vector :string]]}
+  [entry named]
+  (if-not entry
+    (vec named)
+    (let [lines  (:lines entry)
+          placed (if (= "transfer" (:kind entry))
+                   (boolean (and (some entry [:from-warehouse-id :from-warehouse-name]) (some entry [:to-warehouse-id :to-warehouse-name])))
+                   (boolean (and (seq lines) (every? #(some % [:warehouse-id :warehouse-name]) lines))))
+          has    {"actual time"         (some? (:occurred-at entry))
+                  "line quantity"       (boolean (and (seq lines) (every? :quantity lines)))
+                  "warehouse"           placed
+                  "receiving warehouse" placed}]
+      (vec (remove #(get has % false) named)))))
+
+
 (defn missing
   "The facts the operation still lacks: those its proposal (else the source) names that its pending entry does not
-  hold yet, since a member may have entered them."
+  hold yet."
   {:malli/schema [:=> [:cat Facts proposals/Operation] [:vector :string]]}
   [facts {:keys [source-operation-id] :as operation}]
   (let [proposal (proposals/proposal facts operation)
         named    (if proposal
                    (:missing proposal)
-                   (let [m (:missing operation)] (if (string? m) (observations/read-json m) m)))
-        entry    (pending-entry facts source-operation-id)]
-    (if-not entry
-      (vec named)
-      (let [lines  (:lines entry)
-            placed (if (= "transfer" (:kind entry))
-                     (boolean (and (:from-warehouse-id entry) (:to-warehouse-id entry)))
-                     (boolean (and (seq lines) (every? :warehouse-id lines))))
-            has    {"actual time"         (some? (:occurred-at entry))
-                    "line quantity"       (boolean (and (seq lines) (every? :quantity lines)))
-                    "warehouse"           placed
-                    "receiving warehouse" placed}]
-        (vec (remove #(get has % false) named))))))
+                   (let [m (:missing operation)] (if (string? m) (observations/read-json m) m)))]
+    (unheld (pending-entry facts source-operation-id) named)))

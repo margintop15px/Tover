@@ -132,10 +132,19 @@
 (def Problem changes/Problem)
 
 
-(defn- text-key
+(defn text-key
+  "The key a name resolves by: trimmed, inner whitespace collapsed, case-insensitive."
   {:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
   [text]
   (when-not (str/blank? text) (records/name-key (str/replace (str/trim text) #"\s+" " "))))
+
+
+(defn name-index
+  "Existing products or warehouses (`rows`) by the key of their name, to `id-key`: what a new name on a line resolves
+  to at acceptance. Every status counts; an archived match blocks at review instead of creating a duplicate."
+  {:malli/schema [:=> [:cat [:maybe [:sequential :map]] :keyword] [:map-of :string :string]]}
+  [rows id-key]
+  (into {} (keep (fn [row] (when-let [k (text-key (:name row))] [k (get row id-key)]))) rows))
 
 
 (defn- by
@@ -150,9 +159,8 @@
   {:malli/schema [:=> [:cat :map [:sequential :map]] [:vector :map]]}
   [{:keys [products warehouses stock-items]} entries]
   (let [all       (for [{:keys [entry-id] :as entry} entries line (:lines entry)] (assoc line :entry-id entry-id :entry entry))
-        named     (fn [rows id-key] (into {} (map (juxt (comp text-key :name) id-key)) rows))
-        products  (named products :product-id)
-        stores    (named warehouses :warehouse-id)
+        products  (name-index products :product-id)
+        stores    (name-index warehouses :warehouse-id)
         variant   (fn [line] [(:product-id line) (text-key (:variant-label line))])
         items     (into {} (for [i stock-items :when (= "active" (:status i))] [(variant i) (:stock-item-id i)]))
         first-id  (fn [key-fn lines] (reduce (fn [m {:keys [line-id] :as line}]
@@ -616,7 +624,7 @@
   "The events and effects of accepting `input` (`Accept`) reviewed on `facts` (`review-facts` with `:scope` and
   `:now`), recorded as `actor`; rejected like `Accept Reviewed Inventory Changes`. The workspace is checked by the
   caller. `fingerprint?` false skips the review fingerprint, for a caller that decides on the facts of its own
-  commit (board `Accept Imported Operation Automatically`)."
+  commit; since Marketplace 7 accepts nothing automatically, every caller passes a member's fingerprint."
   {:malli/schema [:=> [:cat :map :map [:map [:actor :any] [:fingerprint? {:optional true} :boolean]]]
                   [:map [:events [:vector :map]] [:fx [:vector :any]]]]}
   [{:keys [scope now entries] :as facts} {:keys [acceptance-id fingerprint selection order] :as input}

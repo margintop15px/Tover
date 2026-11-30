@@ -6,7 +6,7 @@
   Depends on no other marketplace namespace, so inventory may require it. Store: the models live in `:catalogue`;
   ids and instants are text. Cutover entries and baselines written before Marketplace 7 stay in the store, unread."
   (:require
-    [bel.core :as bel :refer [defevent defmodel]]
+    [bel.core :as bel :refer [defevent defmodel defreadmodel]]
     [bel.runtime :as runtime]
     [bel.store :as store]
     [charred.api :as charred]
@@ -35,7 +35,8 @@
 
 (def Import
   "Board `Imported Operation Proposed`: the source operation's revision and the shared entry it became; `entry-revision`
-  the entry revision the connector last saved, `missing` the missing facts as JSON text, `source-conflict` a newer
+  the entry revision the connector last saved, `missing` the missing facts and `findings` the proposal's findings
+  (\"Ozon listing changed: …\", \"Compensated by Ozon\"; absent on rows written before) as JSON text, `source-conflict` a newer
   revision that differs from a member's edit, `mappings-used` the line keys and mapping revisions of the proposal
   (JSON text), which its acceptance records. `reflected-revision` is the source revision the connector's entry was
   saved from: `revision` itself, except after a source conflict (absent on rows written before plan 5)."
@@ -47,6 +48,7 @@
    [:entry-id Id]
    [:entry-revision [:int {:min 1}]]
    [:missing :string]
+   [:findings {:optional true} :string]
    [:source-conflict :boolean]
    [:mappings-used {:optional true} :string]
    [:proposed-at At]])
@@ -103,7 +105,7 @@
 
 
 (defevent imported-operation-proposed {:schema Import})
-;; Intake withdraws an unedited entry whose operation is no longer resolvable: the entry is discarded beside it.
+;; Intake withdraws an unedited entry whose operation has no inventory effect any more: the entry is discarded beside it.
 (defevent imported-operation-withdrawn {:schema [:map [:source-operation-id SourceOperationId] [:entry-id Id]]})
 (defevent source-operation-accepted {:schema SourceAcceptance})
 (defevent source-operation-set-aside {:schema Aside})
@@ -119,7 +121,7 @@
 (defmodel imports
   {:id     :source-operation-id :store :catalogue :schema Import :policy ::records/workspace-member
    :events {::imported-operation-proposed  {:set [:connection-id :revision :reflected-revision :entry-id :entry-revision :missing
-                                                  :source-conflict :mappings-used :proposed-at]}
+                                                  :findings :source-conflict :mappings-used :proposed-at]}
             ::imported-operation-withdrawn {:delete true}}})
 
 
@@ -265,6 +267,17 @@
                            :source-acceptances (of ::source-acceptances :source-operation-id sources))
       ;; Only while correction entries are pending.
       (seq fixed) (assoc :corrections (of ::source-corrections :record-id fixed)))))
+
+
+(defreadmodel pending-imports
+  ;; Marketplace 7 · the import rows of the given pending entries (non-import ids are ignored), each loaded by id: what
+  ;; the Operations page notes on an imported row.
+  {:input  [:map [:entry-ids [:vector [:string {:max 800}]]]]
+   :output [:map [:imports [:vector Import]]]
+   :policy ::records/workspace-member
+   :cofx   [[:facts ::facts (fn [_ {:keys [entry-ids]}] {:entry-ids (filterv import-entry-id? entry-ids)})]]}
+  [{:keys [facts]} _]
+  {:imports (vec (vals (:imports facts)))})
 
 
 (defn import-row

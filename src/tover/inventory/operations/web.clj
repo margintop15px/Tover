@@ -21,6 +21,8 @@
     [tover.inventory.valuation :as valuation]
     [tover.inventory.web :as web]
     [tover.marketplace.connections.model :as connections]
+    [tover.marketplace.operations.proposals :as proposals]
+    [tover.marketplace.operations.steps :as steps]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
     [tover.shared.i18n :as i18n]
@@ -240,11 +242,20 @@
   (update m :className #(not-empty (str/join " " (remove str/blank? [% class])))))
 
 
-(defn- created
-  "A product or warehouse Submit will create, by the name the line carries: `<name> (will be created)`."
-  {:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
-  [name]
-  (when-not (str/blank? name) (str name " " (i18n/t "(will be created)"))))
+(defn- named
+  "Marketplace 7 · what a product or warehouse name on a line (an Ozon listing or warehouse without an id) becomes at
+  Submit, by the lookup acceptance uses: the existing record of that name, labelled as it is (and as archived, which
+  blocks), else `<name> (will be created)`."
+  {:malli/schema [:=> [:cat :map [:enum :product :warehouse] [:maybe :string]] [:maybe :string]]}
+  [{:keys [catalogue label by-name]} kind name]
+  (when-not (str/blank? name)
+    (let [[rows id-key] (case kind :product [(:products catalogue) :product-id] :warehouse [(:warehouses catalogue) :warehouse-id])
+          index         (or (get by-name kind) (acceptance/name-index rows id-key))
+          id            (get index (acceptance/text-key name))]
+      (if id
+        (cond-> (get-in label [kind id] name)
+          (not (active? (some #(when (= id (get % id-key)) %) rows))) (str " " (i18n/t "(archived)")))
+        (str name " " (i18n/t (if (= :warehouse kind) "(warehouse will be created)" "(will be created)")))))))
 
 
 (defn- group-rows
@@ -252,8 +263,8 @@
   `source` says what an edit saves: the entry and its revision (0 before the first save), and the accepted revision it `:amends`.
   A transfer or defect line adds a read-only green row for its entering half. Once every line (of a production side)
   has an item, a blank row follows in Preview; choosing its item adds the line. Marketplace 7: a line naming a product
-  or warehouse without its id (an Ozon listing or warehouse Tover does not know yet) shows `<name> (will be created)`,
-  selected or not; picking an item or a warehouse replaces the name."
+  or warehouse without its id shows the existing record of that name, else `<name> (will be created)`, selected or
+  not; picking an item or a warehouse replaces the name."
   {:malli/schema [:=> [:cat :map :string :map :map :boolean :boolean] [:vector :map]]}
   [{:keys [catalogue currency label] :as ctx} gid {:keys [kind occurred-at reason direction amount from-warehouse-id to-warehouse-id
                                                           from-warehouse-name to-warehouse-name lines] :as facts}
@@ -266,7 +277,7 @@
         payment?  (= "payment" kind)
         pair?     (contains? #{"transfer" "defect"} kind)
         ro        {:value "" :readOnly true}
-        wh-name   (fn [id name] (or (get-in label [:warehouse id]) (when-not id (created name)) ""))
+        wh-name   (fn [id name] (or (get-in label [:warehouse id]) (when-not id (named ctx :warehouse name)) ""))
         wh        (fn [id name field t] {:value  (or id "") :display (wh-name id name)
                                          :editor {:type "select" :allowEmpty true :options (options (:warehouses catalogue) :warehouse-id id)} :target (t field)})
         shared    (into (if preview? [(if entry {:selection {:id entry :label (i18n/t "Include in submit")}} {:value ""})] [])
@@ -297,7 +308,7 @@
                                                         (cond-> (merge {:value (some-> (:quantity line) str) :className "inventory-cell-number"} cell)
                                                           (and sign q) (assoc :prefix sign))))
                           name        (or (get-in label [:item (:stock-item-id line)]) (:product-name line) "")
-                          shown       (or (when-not (:stock-item-id line) (created (:product-name line))) name)
+                          shown       (or (when-not (:stock-item-id line) (named ctx :product (:product-name line))) name)
                           leaving     (into [{:value       name :display shown :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
                                               :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}]
                                             (conj about
@@ -559,14 +570,38 @@
 
 
 (defn- source-cell
-  "The connection badge of an imported operation or a detected move, with a move's evidence as the title; blank for
-  any other operation."
+  "The connection badge of an imported operation or a detected move, with a move's evidence or an import's `note` as
+  the title; a note also marks the cell as a warning. Blank for any other operation."
   {:malli/schema [:=> [:cat [:maybe :map]] :map]}
-  [{:keys [connection-label evidence]}]
+  [{:keys [connection-label evidence note]}]
   (if-not connection-label
     (ro "")
     (cond-> (assoc (ro connection-label) :className "operations-source")
-      evidence (assoc :title evidence))))
+      evidence (assoc :title evidence)
+      note (-> (assoc :title note) (add-class "stock-finding stock-finding-warning")))))
+
+
+(defn- finding-label
+  "A proposal finding, translated: `Ozon listing changed` keeps the Mapping Guard's reason after its prefix."
+  {:malli/schema [:=> [:cat :string] :string]}
+  [finding]
+  (let [prefix (str proposals/listing-changed-finding ":")]
+    (if (str/starts-with? finding prefix)
+      (str (i18n/t proposals/listing-changed-finding) (subs finding (dec (count prefix))))
+      (i18n/t finding))))
+
+
+(defn- import-note
+  "Marketplace 7 · what an imported row notes from its proposal (`row`, the import row): its findings, and the facts
+  it named missing that the pending `entry` still lacks; nil when there is nothing to note."
+  {:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] [:maybe :string]]}
+  [row entry]
+  (when row
+    (let [read    #(if (str/blank? %) [] (vec (charred/read-json %)))
+          missing (steps/unheld entry (read (:missing row)))
+          lines   (concat (map finding-label (read (:findings row)))
+                          (when (seq missing) [(i18n/t "Missing: {facts}" {:facts (str/join ", " (map i18n/t missing))})]))]
+      (when (seq lines) (str/join "\n" lines)))))
 
 
 (defn- source-connection
@@ -580,15 +615,17 @@
 (defn- connector-source
   "Marketplace 7 · the connection a connector entry came from, read from its id: an `import:` or `correction:`
   entry's source operation, a `move:` entry's connection. A detected move adds the snapshots it was found between
-  (`moves` by entry id, from `Detected Move Proposed`)."
-  {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
-  [{:keys [sources moves]} entry-id]
+  (`moves` by entry id, from `Detected Move Proposed`); an import its `import-note` (`imports` by entry id)."
+  {:malli/schema [:=> [:cat :map [:maybe :map]] [:maybe :map]]}
+  [{:keys [sources moves imports]} {:keys [entry-id] :as entry}]
   (when-let [connection-id (cond (provenance/move-entry-id? entry-id) (provenance/move-connection entry-id)
                                  (provenance/import-entry-id? entry-id) (source-connection sources (provenance/import-source entry-id))
                                  (provenance/correction-entry-id? entry-id) (source-connection sources (provenance/correction-source entry-id)))]
     (let [connection (or (some #(when (= connection-id (:connection-id %)) %) sources) {:account-label connection-id})
           {:keys [last-agreeing-run current-run last-agreeing-at current-at]} (get moves entry-id)]
       (cond-> {:connection-id connection-id :connection-label (sync/connector-label connection)}
+        (provenance/import-entry-id? entry-id)
+        (merge (some->> (import-note (get imports entry-id) entry) (hash-map :note)))
         (and last-agreeing-run current-run)
         (assoc :evidence (i18n/t "Last agreeing snapshot {from} · current snapshot {to}"
                                  {:from (or last-agreeing-at last-agreeing-run) :to (or current-at current-run)}))))))
@@ -611,12 +648,15 @@
 
   Marketplace 7: with `:sources` (the workspace's connections) rows have a source column: an imported, corrected or
   detected operation shows its connection, an accepted imported record the connection it came from. `:source`
-  (\"imported\" or a connection id) keeps only the operations of that source."
+  (\"imported\" or a connection id) keeps only the operations of that source. `:imports` (import rows of the pending
+  entries) note an imported row's proposal findings and the facts it still lacks on its source cell."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves] :as view}]
+  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves imports] :as view}]
   (let [origin    (by :record-id provenance)
-        ctx       {:catalogue catalogue :currency currency             :label (names catalogue) :actors actors :provenance origin
-                   :sources   sources   :moves    (by :entry-id moves)}
+        ctx       {:catalogue catalogue :currency currency             :label   (names catalogue)      :actors actors :provenance origin
+                   :sources   sources :moves      (by :entry-id moves) :imports (by :entry-id imports)
+                   :by-name   {:product   (acceptance/name-index (:products catalogue) :product-id)
+                               :warehouse (acceptance/name-index (:warehouses catalogue) :warehouse-id)}}
         preview?  (boolean preview?)
         money?    (and (= "money" mode) (not preview?))
         sources?  (boolean (seq sources))
@@ -626,16 +666,19 @@
         keys      (vec (concat heads line-columns))
         shared    (count heads)
         badge     (fn [{:keys [gid entry]}]
-                    (or (connector-source ctx (:entry-id entry)) (some-> (origin gid) (select-keys [:connection-id :connection-label]))))
+                    (or (connector-source ctx entry) (some-> (origin gid) (select-keys [:connection-id :connection-label]))))
         of-source (fn [b] (or (nil? source) (boolean (and b (or (= "imported" source) (= source (:connection-id b)))))))
         blocks    (arrange (for [g     (groups mine accepted below editing preview?)
                                  :let  [b (when sources? (badge g))]
                                  :when (of-source b)]
                              (cond-> (group ctx g preview? money?) sources? (decorate b preview?)))
                            keys view)
-        ;; In Preview the page's selection check marks the selected rows instead (Marketplace 7).
+        ;; In Preview the page's selection check marks problems of the selected rows instead (Marketplace 7), stock
+        ;; included. A field conflict across pending entries still marks every row; a name shared by several lines or
+        ;; an existing record is one record at Submit, and the cell already says so, so it is not marked.
         marks     (group-by (fn [{:keys [entry-id line-id field]}] [entry-id line-id (finding-column field "item")])
-                            (when-not preview?
+                            (if preview?
+                              (filter (comp #{:field-conflict} :code) findings)
                               (concat findings
                                       (for [{:keys [entry-id blockers]} mine b blockers
                                             :when (or (nil? (:line-id b)) (= :archived-reference (:code b)))]
@@ -721,10 +764,14 @@
                     (:records (web/read-or-nil context :tover.marketplace.operations.model/accepted-imported-operations-and-provenance {})))
         ;; Unreadable, detected Transfers show their connection without their evidence.
         moves     (when (seq sources)
-                    (:moves (web/read-or-nil context :tover.marketplace.moves.model/pending-move-evidence {})))]
+                    (:moves (web/read-or-nil context :tover.marketplace.moves.model/pending-move-evidence {})))
+        ;; Unreadable, imported rows show their connection without their proposal's notes.
+        imports   (when (seq sources)
+                    (let [ids (filterv provenance/import-entry-id? (map :entry-id (:entries work)))]
+                      (when (seq ids) (:imports (web/read-or-nil context ::provenance/pending-imports {:entry-ids ids})))))]
     (when (and work catalogue accepted)
       (operations-grid (assoc view :catalogue catalogue :pending (:entries work) :findings (:findings work) :accepted accepted :currency currency
-                              :sources sources :source source :provenance origin :moves moves
+                              :sources sources :source source :provenance origin :moves moves :imports imports
                               :actors (into {} (map (juxt (comp str :actor) :actor-label))
                                             (actors/enrich context (map #(hash-map :actor %)
                                                                         (distinct (concat (keep :actor (mapcat :revisions accepted)) (keep :accepted-by origin)))))))))))
