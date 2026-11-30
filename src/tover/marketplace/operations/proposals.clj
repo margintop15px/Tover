@@ -314,6 +314,34 @@
           (json (:lines operation)))))
 
 
+(defn- line-external-warehouse
+  "The Ozon warehouse a line's warehouse is taken from, as `line-warehouse` takes it: none for a transfer's lines (the
+  entry's), an rFBS return, or an FBO return received by the seller; a write-off's is the removal's warehouse."
+  {:malli/schema [:=> [:cat :map :map :map] [:maybe :string]]}
+  [facts {:keys [kind return-schema related-operation from-warehouse] :as operation} line]
+  (case kind
+    "return" (when-not (and (= "fbo" return-schema) (received-by-seller? operation))
+               (get-in facts [:operations related-operation :from-warehouse]))
+    ("rfbs-return" "supply") nil
+    "removal" from-warehouse
+    (or (:warehouse line) from-warehouse)))
+
+
+(defn line-links
+  "Marketplace 7 · which Ozon listing (`:external-product-id`, when one listing holds the line's identifiers) and
+  Ozon warehouse (`:external-warehouse-id`) each line of the operation names, by line key. Acceptance saves the
+  links its reviewed lines resolve."
+  {:malli/schema [:=> [:cat Facts Operation] [:map-of :string [:map [:external-product-id {:optional true} :string]
+                                                               [:external-warehouse-id {:optional true} :string]]]]}
+  [facts {:keys [connection-id] :as operation}]
+  (let [index (listing-index facts connection-id)]
+    (into {} (map (fn [{:keys [line-key identifiers] :as line}]
+                    [line-key (into {} (remove (comp nil? val))
+                                    {:external-product-id   (listing index identifiers)
+                                     :external-warehouse-id (line-external-warehouse facts operation line)})]))
+          (json (:lines operation)))))
+
+
 (defn- missing-facts
   "The observation's missing facts, with a quantity that is not whole and a receiving warehouse the prefill gave."
   {:malli/schema [:=> [:cat :map [:sequential :map]] [:vector :string]]}

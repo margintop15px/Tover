@@ -11,6 +11,7 @@
     [clojure.string :as str]
     [clojure.test :refer [deftest is testing use-fixtures]]
     [dev.onionpancakes.chassis.core :as chassis]
+    [tover.catalogues.records :as records]
     [tover.inventory.acceptance.model :as acceptance]
     [tover.inventory.entries.model :as entries]
     [tover.inventory.operations.web :as operations-web]
@@ -217,4 +218,209 @@
         (accept-all! ctx "acc-m1" [["m1" 1]])
         (is (empty? (provenance-of ctx)))
         (is (= 1 (count (runtime/read-model ctx ::acceptance/accepted-operations {}))))))))
+
+
+;; Marketplace 7 · Acceptance records the links it resolves
+
+
+(defn- rows-of
+  {:malli/schema [:=> [:cat :map :qualified-keyword :keyword] [:map-of :string :map]]}
+  [ctx model id-key]
+  (into {} (map (juxt id-key identity)) (records/all-records ctx model id-key)))
+
+
+(defn- external-warehouse
+  "An observed Ozon warehouse of the connection, unmapped."
+  {:malli/schema [:=> [:cat :string :string :string] :map]}
+  [type source-id name]
+  (let [id (str c ":" type ":" source-id)]
+    {:external-warehouse-id id :entity-id id :connection-id c :source-id source-id :revision 1
+     :payload-hash          (apply str (repeat 64 "c")) :adapter-version "test" :observed-at    ot/at :last-observed-at ot/at
+     :source-revision-id    (str id "#1")               :name            name   :warehouse-type type  :active           true  :facts (observations/write-json {})}))
+
+
+(defn- op
+  "A source operation of `kind` with id `<c>:<kind>:<source-id>`; by default a delivered FBS posting of 3 red mugs."
+  {:malli/schema [:=> [:cat :string :string [:* :any]] :map]}
+  [kind source-id & {:as fields}]
+  (let [id (str c ":" kind ":" source-id)]
+    (merge (operation source-id 1) {:source-operation-id id :entity-id id :source-revision-id (str id "#1") :kind kind}
+           fields)))
+
+
+(defn- selection
+  {:malli/schema [:=> [:cat :map [:sequential :string]] :map]}
+  [ctx source-operation-ids]
+  (let [pending (runtime/coeffect ::entries/pending ctx {})
+        ids     (mapv provenance/import-entry-id source-operation-ids)]
+    {:selection (mapv (fn [id] {:entry-id id :revision (some #(when (= id (:entry-id %)) (:revision %)) pending)}) ids)
+     :order     ids}))
+
+
+(defn- review-of
+  {:malli/schema [:=> [:cat :map [:* :string]] :map]}
+  [ctx & source-operation-ids]
+  (runtime/read-model ctx ::acceptance/inventory-review (selection ctx source-operation-ids)))
+
+
+(defn- accept!
+  "Reviews and accepts the pending entries of `source-operation-ids`; the events the acceptance emitted."
+  {:malli/schema [:=> [:cat :map :string [:* :string]] [:vector :map]]}
+  [ctx acceptance-id & source-operation-ids]
+  (let [{:keys [selection]} (selection ctx source-operation-ids)
+        emitted             (atom nil)
+        plan                acceptance/plan]
+    (with-redefs [acceptance/plan (fn [& args] (let [result (apply plan args)] (reset! emitted (:events result)) result))]
+      (accept-all! ctx acceptance-id (mapv (juxt :entry-id :revision) selection)))
+    (vec @emitted)))
+
+
+(defn- of-type
+  {:malli/schema [:=> [:cat [:sequential :map] :qualified-keyword] [:vector :map]]}
+  [events type]
+  (filterv #(= type (:type %)) events))
+
+
+(defn- pending-entry
+  {:malli/schema [:=> [:cat :map :string] [:maybe :map]]}
+  [ctx source-operation-id]
+  (let [id (provenance/import-entry-id source-operation-id)]
+    (some #(when (= id (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))))
+
+
+(defn- pending-line
+  {:malli/schema [:=> [:cat :map :string] [:maybe :map]]}
+  [ctx source-operation-id]
+  (first (:lines (pending-entry ctx source-operation-id))))
+
+
+(def ^:private teapot (str c ":fbs-posting:T1"))
+
+
+(defn- unknown-teapot!
+  "Listing 300 `Teapot`, unmatched, sold from the unmapped seller warehouse 9 `Seller 9` in posting T1 (and `more`)."
+  {:malli/schema [:=> [:cat :map [:* :string]] :nil]}
+  [{:keys [ctx intake!]} & more]
+  (seed! ctx ::sync/external-product-observed (@#'ot/listing "300" "Teapot"))
+  (seed! ctx ::sync/external-warehouse-observed (external-warehouse "fbs" "9" "Seller 9"))
+  (doseq [[hour id] (map vector (range 9 24) (cons "T1" more))]
+    (seed! ctx ::sync/source-operation-observed (op "fbs-posting" id :lines (@#'ot/lines "300" "1") :from-warehouse (str c ":fbs:9")
+                                                    :occurred-at (format "2026-11-10T%02d:00:00Z" hour))))
+  (intake!)
+  nil)
+
+
+(deftest accepting-unknown-listing-registers-and-maps
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx intake!] :as setup} (setup! repo)
+            item (str "item:" teapot "/1")
+            store (str "warehouse:" teapot "/1")]
+        (unknown-teapot! setup)
+        (testing "Given a pending Sale naming the Ozon listing and warehouse"
+          (is (= {:product-name "Teapot" :warehouse-name "Seller 9" :unit "pcs"}
+                 (select-keys (pending-line ctx teapot) [:product-name :warehouse-name :unit :stock-item-id]))))
+        (let [events (accept! ctx "acc-t1" teapot)]
+          (testing "accepting it registers the product, item and warehouse and saves both links"
+            (is (= 1 (count (of-type events :tover.catalogues.products.model/product-registered))))
+            (is (= [item] (map (comp :stock-item-id :data) (of-type events :tover.inventory.stock-items.model/stock-item-registered))))
+            (is (= [store] (map (comp :warehouse-id :data) (of-type events :tover.catalogues.warehouses.model/warehouse-registered))))
+            (is (= [[(str c ":300") item "confirmed" 1 (str member)]]
+                   (map (comp (juxt :external-product-id :stock-item-id :state :mapping-revision :changed-by) :data)
+                        (of-type events :tover.marketplace.products.model/external-product-mapped))))
+            (is (= [[(str c ":fbs:9") store "fbs" "confirmed"]]
+                   (map (comp (juxt :external-warehouse-id :warehouse-id :warehouse-type :state) :data)
+                        (of-type events :tover.marketplace.warehouses.model/external-warehouse-mapped))))))
+        (testing "and a later operation of the listing resolves to the item and warehouse"
+          (seed! ctx ::sync/source-operation-observed (op "fbs-posting" "T2" :lines (@#'ot/lines "300" "1") :from-warehouse (str c ":fbs:9")))
+          (intake!)
+          (is (= {:stock-item-id item :warehouse-id store}
+                 (select-keys (pending-line ctx (str c ":fbs-posting:T2")) [:stock-item-id :warehouse-id :product-name :warehouse-name]))))))))
+
+
+(deftest picked-item-changes-mapping
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! entry-of]} (setup! repo)]
+        (testing "Given P1 of listing 100 (mapped to red) set by a member to blue"
+          (observe! (posting))
+          (intake!)
+          (save! ctx (entry-of "P1") 1 {:occurred-at "2026-11-10T09:00:00Z"
+                                        :lines       [{:line-id (str sale "/1") :stock-item-id "blue" :warehouse-id "home" :quantity 3}]}))
+        (let [events (accept! ctx "acc-blue" sale)]
+          (testing "accepting it changes the listing's mapping from red to blue"
+            (is (= [[(str c ":100") "red" "blue" "confirmed" 2]]
+                   (map (comp (juxt :external-product-id :previous-stock-item-id :stock-item-id :state :mapping-revision) :data)
+                        (of-type events :tover.marketplace.products.model/product-mapping-changed))))
+            (is (empty? (of-type events :tover.marketplace.products.model/external-product-mapped)))
+            (is (empty? (of-type events :tover.marketplace.warehouses.model/external-warehouse-mapped))
+                "the seller warehouse was already mapped to Home")))))))
+
+
+(deftest two-rows-one-listing-one-product
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx] :as setup} (setup! repo)
+            t2 (str c ":fbs-posting:T2")
+            item                    (str "item:" teapot "/1")]
+        (unknown-teapot! setup "T2")
+        (let [events (accept! ctx "acc-two" teapot t2)
+              lines  (vals (rows-of ctx ::acceptance/record-lines :record-line-id))]
+          (is (= 1 (count (of-type events :tover.catalogues.products.model/product-registered))))
+          (is (= [item] (map (comp :stock-item-id :data) (of-type events :tover.inventory.stock-items.model/stock-item-registered))))
+          (is (= [item] (map (comp :stock-item-id :data) (of-type events :tover.marketplace.products.model/external-product-mapped))))
+          (is (= 1 (count (of-type events :tover.marketplace.warehouses.model/external-warehouse-mapped))))
+          (is (= 2 (count (filter #(= item (:stock-item-id %)) lines))) "both lines name the one item"))))))
+
+
+(deftest two-rows-one-warehouse-one-warehouse
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx intake!]} (setup! repo)
+            fbo                   (str c ":fbo:8")
+            sold                  (str c ":fbo-posting:F1")
+            moved                 (str c ":supply:S1")]
+        (testing "Given an FBO sale from Ozon 8 and a supply from the seller warehouse to Ozon 8, both unmapped"
+          (seed! ctx ::sync/external-warehouse-observed (external-warehouse "fbo" "8" "Ozon 8"))
+          (seed! ctx ::sync/source-operation-observed (op "fbo-posting" "F1" :from-warehouse fbo :lines (@#'ot/lines "100" "1")))
+          (seed! ctx ::sync/source-operation-observed (op "supply" "S1" :status "completed" :from-warehouse (str c ":fbs:3") :to-warehouse fbo
+                                                          :occurred-at "2026-11-09T09:00:00Z" :lines (@#'ot/lines "100" "2")))
+          (intake!)
+          (is (= "Ozon 8" (:warehouse-name (pending-line ctx sold))))
+          (is (= "Ozon 8" (:to-warehouse-name (pending-entry ctx moved)))))
+        (let [events (accept! ctx "acc-ozon-8" sold moved)
+              store  (str "warehouse:" sold "/1")]
+          (testing "accepting both registers one warehouse and maps Ozon 8 once"
+            (is (= [store] (map (comp :warehouse-id :data) (of-type events :tover.catalogues.warehouses.model/warehouse-registered))))
+            (is (= [[fbo store "fbo"]]
+                   (map (comp (juxt :external-warehouse-id :warehouse-id :warehouse-type) :data)
+                        (of-type events :tover.marketplace.warehouses.model/external-warehouse-mapped))))))))))
+
+
+(deftest listing-name-equals-archived-product
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx] :as setup} (setup! repo)]
+        (seed! ctx :tover.catalogues.products.model/product-registered {:product-id "teapot" :name "Teapot" :status "active" :revision 1})
+        (seed! ctx :tover.catalogues.products.model/product-archived {:product-id "teapot" :status "archived" :revision 2})
+        (unknown-teapot! setup)
+        (let [{:keys [problems registrations valid?]} (review-of ctx teapot)]
+          (is (not valid?))
+          (is (some #(= :archived-reference (:code %)) problems) (pr-str problems))
+          (is (empty? registrations) "no duplicate product or item"))))))
+
+
+(deftest fbo-warehouse-taken
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx intake!]} (setup! repo)
+            sold                  (str c ":fbo-posting:F1")]
+        (testing "Given FBO warehouse 8 named like Ozon 7, which FBO warehouse 7 is mapped to"
+          (seed! ctx ::sync/external-warehouse-observed (external-warehouse "fbo" "8" "Ozon 7"))
+          (seed! ctx ::sync/source-operation-observed (op "fbo-posting" "F1" :from-warehouse (str c ":fbo:8") :lines (@#'ot/lines "100" "1")))
+          (intake!))
+        (testing "the review refuses to map a second FBO warehouse to it"
+          (is (= [{:entry-id (provenance/import-entry-id sold) :line-id (str sold "/1") :code :fbo-warehouse-taken :warehouse-id "ozon-7"}]
+                 (filterv #(= :fbo-warehouse-taken (:code %)) (:problems (review-of ctx sold)))))
+          (is (= [:validation "Already used for another Ozon warehouse."] (acceptance/rejection :fbo-warehouse-taken))))))))
 

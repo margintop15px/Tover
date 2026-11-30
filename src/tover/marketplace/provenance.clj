@@ -425,10 +425,77 @@
                                {:field field :message fixed}))))
 
 
+;; Marketplace 7 · Acceptance records the links it resolves. `link-facts` is what acceptance needs to know of the
+;; selected import entries' source operations; the operations namespace adds the method.
+
+
+(defmulti link-facts
+  "For the import entries `entry-ids`: `:lines` {line-id {:external-product-id :external-warehouse-id}} (the Ozon
+  listing and warehouse each line of its source operation names), `:entries` {entry-id {:from :to}} (a transfer's
+  Ozon warehouses), `:listings` {id {:connection-id :revision :basis}} (`:basis` the listing's part of the identity
+  basis), `:product-mappings`, `:external-warehouses` and `:warehouse-mappings` (every connection's) by external id.
+  Without the operations namespace nothing is linked."
+  (fn [_context _entry-ids] :imported-operations))
+
+
+(defmethod link-facts :default [_ _] {})
+
+
+(defmethod runtime/coeffect ::links
+  [_ context {:keys [entry-ids]}]
+  (if (seq entry-ids) (link-facts context (vec (filter import-entry-id? entry-ids))) {}))
+
+
+(defn- warehouse-link
+  "The Ozon warehouse a reviewed line's warehouse comes from: a transfer half's is its entry's from or to (the
+  entering half has `:carry-from`), any other line's its own."
+  {:malli/schema [:=> [:cat [:maybe :map] :map] [:maybe :string]]}
+  [links {:keys [entry-id line-id entry] :as line}]
+  (if (= "transfer" (:kind entry))
+    (get-in links [:entries entry-id (if (contains? line :carry-from) :to :from)])
+    (get-in links [:lines line-id :external-warehouse-id])))
+
+
+(defn- confirmed?
+  {:malli/schema [:=> [:cat [:maybe :map]] :boolean]}
+  [mapping]
+  (= "confirmed" (:state mapping)))
+
+
+(defn- warehouse-links
+  "Each reviewed line of a pending import entry whose Ozon warehouse is known and resolved, with `:external` (the
+  Ozon warehouse) and `:target` (the Tover warehouse)."
+  {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map]] [:vector :map]]}
+  [{:keys [links] :as facts} lines]
+  (vec (for [{:keys [entry-id warehouse-id] :as line} lines
+             :let [external (get-in links [:external-warehouses (warehouse-link links line)])]
+             :when (and warehouse-id external (import-row facts entry-id))]
+         (assoc line :external external :target warehouse-id))))
+
+
+(defn- fbo-taken
+  "Chapter 43's rule: a Tover warehouse mapped from an FBO warehouse is mapped from no other external warehouse.
+  Each line whose new link would break it, over the confirmed mappings of every connection and the selection."
+  {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map]] [:sequential :map]]}
+  [facts lines]
+  (let [mappings (get-in facts [:links :warehouse-mappings])
+        linked   (warehouse-links facts lines)
+        fresh    (remove (fn [{:keys [external target]}]
+                           (let [m (get mappings (:external-warehouse-id external))] (and (confirmed? m) (= target (:warehouse-id m)))))
+                         linked)
+        users    (merge-with into
+                             (update-vals (group-by :warehouse-id (filter confirmed? (vals mappings))) vec)
+                             (update-vals (group-by :target (map #(assoc (:external %) :target (:target %)) fresh)) vec))]
+    (for [{:keys [entry-id line-id external target]} fresh
+          :let [id (:external-warehouse-id external)
+                others (remove #(= id (:external-warehouse-id %)) (get users target))]
+          :when (and (seq others) (or (= "fbo" (:warehouse-type external)) (some #(= "fbo" (:warehouse-type %)) others)))]
+      {:entry-id entry-id :line-id line-id :code :fbo-warehouse-taken :warehouse-id target})))
+
+
 (defn- import-problems
-  "Board `Accept Reviewed Inventory Changes` § Imported entries: a line of an imported operation is strictly after
-  the baseline its connection holds for the line's stock item and warehouse (a pair the connection holds no baseline
-  for has no cutover to be before), and a source operation is accepted at most once."
+  "Board `Accept Reviewed Inventory Changes` § Imported entries: a source operation is accepted at most once, and
+  the warehouse links its acceptance saves keep chapter 43's FBO rule."
   {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map] [:sequential :map]] [:sequential :map]]}
   [facts lines picked]
   (concat
@@ -436,14 +503,7 @@
           :let               [row (import-row facts entry-id)]
           :when              (and row (contains? (:source-acceptances facts) (import-source entry-id)))]
       {:entry-id entry-id :line-id nil :code :already-accepted})
-    (for [{:keys [entry-id entry line-id stock-item-id warehouse-id]} lines
-          :let [{:keys [connection-id]} (import-row facts entry-id)
-                from (some->> (when (and connection-id stock-item-id warehouse-id)
-                                (baseline facts connection-id stock-item-id warehouse-id))
-                              :instant instant)
-                at (instant (:occurred-at entry))]
-          :when (and from at (not (.isAfter ^Instant at ^Instant from)))]
-      {:entry-id entry-id :line-id line-id :code :before-cutover})))
+    (fbo-taken facts lines)))
 
 
 (defn acceptance-problems
@@ -477,13 +537,70 @@
              (import-problems facts lines picked))))))
 
 
+(defn- first-per
+  "The first of `xs` per `(k x)`, in order; nil keys are left out."
+  {:malli/schema [:=> [:cat ifn? [:sequential :map]] [:vector :map]]}
+  [k xs]
+  (second (reduce (fn [[seen out] x] (let [id (k x)] (if (or (nil? id) (seen id)) [seen out] [(conj seen id) (conj out x)])))
+                  [#{} []] xs)))
+
+
+(defn- item-of
+  "The item a line's mapping confirms: a new item at revision 1, else `items` (the catalogue after this acceptance)."
+  {:malli/schema [:=> [:cat [:maybe :map] :map] [:maybe :map]]}
+  [items {:keys [stock-item-id new-item? unit variant-label]}]
+  (let [trim #(some-> % str/trim not-empty)]
+    (if new-item?
+      {:stock-item-id stock-item-id :revision 1 :unit (trim unit) :variant-label (trim variant-label)}
+      (get items stock-item-id))))
+
+
+(defn- link-events
+  "Marketplace 7 · the links an acceptance saves, confirmed by `actor` at `now`: per Ozon listing of an accepted import
+  line, `External Product Mapped` when it has no mapping and `Product Mapping Changed` when its mapping names another
+  item; per Ozon warehouse, `External Warehouse Mapped` or `Warehouse Mapping Changed` likewise. At most one per
+  listing and per warehouse: the first line, in `lines` order, decides."
+  {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map] :any inst?] [:vector :map]]}
+  [{:keys [links items] :as facts} lines actor now]
+  (let [decided (fn [id-key id connection-id change revision]
+                  {id-key      id          :mapping-revision-id (str id "#" revision) :connection-id connection-id
+                   :change     change      :mapping-revision    revision
+                   :changed-by (str actor) :changed-at          (str now)             :state         "confirmed"})]
+    (vec (concat
+           (for [{:keys [external-product-id stock-item-id] :as line}
+                 (first-per :external-product-id (for [line lines] (assoc line :external-product-id (get-in links [:lines (:line-id line) :external-product-id]))))
+                 :let  [listing (get-in links [:listings external-product-id])
+                        item (item-of items line)
+                        mapping (get-in links [:product-mappings external-product-id])
+                        mapped (when (#{"confirmed" "suspended"} (:state mapping)) (:stock-item-id mapping))]
+                 :when (and listing item stock-item-id (not= stock-item-id mapped))]
+             {:type (if mapped :tover.marketplace.products.model/product-mapping-changed :tover.marketplace.products.model/external-product-mapped)
+              :data (cond-> (assoc (decided :external-product-id external-product-id (:connection-id listing) (if mapped "changed" "mapped")
+                                            (inc (:mapping-revision mapping 0)))
+                                   :stock-item-id stock-item-id :listing-revision (:revision listing) :item-revision (:revision item)
+                                   :identity-basis (charred/write-json-str (assoc (:basis listing) :unit (:unit item) :variant-label (:variant-label item))))
+                      mapped (assoc :previous-stock-item-id mapped))})
+           (for [{:keys [external target]} (first-per (comp :external-warehouse-id :external) (warehouse-links facts lines))
+                 :let [id (:external-warehouse-id external)
+                       mapping (get-in links [:warehouse-mappings id])
+                       mapped (when (confirmed? mapping) (:warehouse-id mapping))]
+                 :when (not= target mapped)]
+             {:type (if mapped :tover.marketplace.warehouses.model/warehouse-mapping-changed :tover.marketplace.warehouses.model/external-warehouse-mapped)
+              :data (cond-> (assoc (decided :external-warehouse-id id (:connection-id external) (if mapped "changed" "mapped")
+                                            (inc (:mapping-revision mapping 0)))
+                                   :warehouse-type (:warehouse-type external) :warehouse-id target)
+                      mapped (assoc :previous-warehouse-id mapped))})))))
+
+
 (defn acceptance-events
   "One `Cutover Baseline Established` per accepted cutover entry of `picked`, naming the record its acceptance
   `records` create, established `now`; one `Source Operation Accepted` per accepted import entry, by `actor`,
   edited when the entry's revision is not the one the connector last saved, reflecting the source revision its entry
-  was saved from; one `Source Correction Accepted` per accepted correction entry."
-  {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map] [:sequential :map] :any inst?] [:vector :map]]}
-  [facts picked records actor now]
+  was saved from; one `Source Correction Accepted` per accepted correction entry. `lines` are the review's resolved
+  lines, in selection order: the product and warehouse links of the accepted import entries' lines (`link-events`;
+  `facts` then hold `:links` and `:items`, the stock items by id after this acceptance)."
+  {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map] [:sequential :map] [:sequential :map] :any inst?] [:vector :map]]}
+  [facts picked lines records actor now]
   (let [record-of (fn [entry-id] (some #(when (and (= entry-id (:record-id %)) (not (:cancelled %))) %) records))]
     (vec (concat
            (for [{:keys [entry-id]} (sort-by :entry-id picked)
@@ -508,7 +625,8 @@
                  :let [row (correction-row facts entry-id)]
                  :when (and row amends (some #(= amends (:amends %)) records))]
              {:type ::source-correction-accepted
-              :data {:record-id (:record-id row) :connection-id (:connection-id row) :accepted-revision (reflected-revision row)}})))))
+              :data {:record-id (:record-id row) :connection-id (:connection-id row) :accepted-revision (reflected-revision row)}})
+           (link-events facts (filter #(and (import-row facts (:entry-id %)) (record-of (:entry-id %))) lines) actor now)))))
 
 
 (defn discard-events
@@ -535,14 +653,17 @@
 
 (defn review-facts
   "What a review of `picked` with reviewed `lines` saw of imports: the selected entries' import rows and source
-  acceptances, and the baselines of the lines' stock items and warehouses."
+  acceptances, the baselines of the lines' stock items and warehouses, and the revisions of the listings and
+  mappings their links read."
   {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map] [:sequential :map]] :any]}
-  [facts lines picked]
-  (let [sources (keep #(some-> (import-row facts (:entry-id %)) :source-operation-id) picked)
-        pairs   (set (map (juxt :stock-item-id :warehouse-id) lines))]
+  [{:keys [links] :as facts} lines picked]
+  (let [sources   (keep #(some-> (import-row facts (:entry-id %)) :source-operation-id) picked)
+        pairs     (set (map (juxt :stock-item-id :warehouse-id) lines))
+        revisions (fn [k field] (into (sorted-map) (update-vals (get links k) field)))]
     [(sort-by :source-operation-id (keep #(get-in facts [:imports %]) sources))
      (sort-by :source-operation-id (keep #(get-in facts [:source-acceptances %]) sources))
-     (sort-by :baseline-id (filter #(pairs [(:stock-item-id %) (:warehouse-id %)]) (vals (:baselines facts))))]))
+     (sort-by :baseline-id (filter #(pairs [(:stock-item-id %) (:warehouse-id %)]) (vals (:baselines facts))))
+     (revisions :listings :revision) (revisions :product-mappings :mapping-revision) (revisions :warehouse-mappings :mapping-revision)]))
 
 
 ;; Board `Cutover Review and Resulting Corrections` (slice 3): part of the ordinary Review of chapter 17.

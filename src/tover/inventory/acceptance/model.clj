@@ -454,7 +454,14 @@
         sellers  (with-suppliers picked)
         standing (update history :records entries/without-records (into #{} (keep :amends) picked))
         lines    (resolve-lines facts (map #(assoc % :lines (movements/expand % (partial movements/counterpart (:stock-items facts)))) sellers))
-        blocked  (concat amended blocked)
+        ;; A name that resolves to an archived product or warehouse blocks like a reference to it: no duplicate is made.
+        named    (for [line lines
+                       [new? id-key index field] [[:new-product? :product-id :products :product-name]
+                                                  [:new-warehouse? :warehouse-id :warehouses :warehouse-name]]
+                       :let [status-of (get-in status [index (get line id-key)])]
+                       :when (and (false? (get line new?)) status-of (not= "active" status-of))]
+                   {:entry-id (:entry-id line) :line-id (:line-id line) :field field :code :archived-reference})
+        blocked  (distinct (concat amended blocked named))
         usable   (if (seq blocked) [] lines)
         changes  (if (seq blocked) [] (picked-changes picked))
         proposed (tentative (if (seq blocked) [] sellers) usable order now)
@@ -499,6 +506,8 @@
    [:catalogue :tover.inventory.entries.model/catalogue (constantly {})]
    [:history ::history (constantly {})]
    [:provenance ::provenance/facts (constantly {})]
+   ;; Marketplace 7: the Ozon listings and warehouses the selected import entries name, whose links acceptance saves.
+   [:links ::provenance/links (fn [_ {:keys [selection]}] {:entry-ids (mapv :entry-id selection)})]
    ;; Board 46: units travelling or returning block archiving their stock item.
    [:in-transit :tover.marketplace.transit.model/blocking (fn [{:keys [entries]} _] (entries/in-transit-input entries))]
    currency/row-fact])
@@ -507,8 +516,9 @@
 (defn review-input
   "Facts as `review` takes them, from the coeffects in `review-facts`."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [entries catalogue history currency-row provenance in-transit]}]
-  (merge catalogue {:entries    entries            :history history :currency (currency/current currency-row) :provenance provenance
+  [{:keys [entries catalogue history currency-row provenance links in-transit]}]
+  (merge catalogue {:entries    entries :history history :currency (currency/current currency-row)
+                    :provenance (cond-> provenance (seq links) (assoc :links links))
                     :in-transit (or in-transit {})}))
 
 
@@ -563,7 +573,7 @@
    :cutover-date-fixed    [:cutover-date-fixed "Cutover date is fixed"]
    :baseline-exists       [:baseline-exists "This stock already has a cutover baseline."]
    :baseline-cancelled    [:baseline-cancelled "A cutover baseline cannot be cancelled."]
-   :before-cutover        [:before-cutover "Before cutover"]
+   :fbo-warehouse-taken   [:validation "Already used for another Ozon warehouse."]
    :already-accepted      [:already-accepted "This operation is already accepted."]})
 
 
@@ -601,7 +611,7 @@
   commit (board `Accept Imported Operation Automatically`)."
   {:malli/schema [:=> [:cat :map :map [:map [:actor :any] [:fingerprint? {:optional true} :boolean]]]
                   [:map [:events [:vector :map]] [:fx [:vector :any]]]]}
-  [{:keys [scope now entries provenance] :as facts} {:keys [acceptance-id fingerprint selection order] :as input}
+  [{:keys [scope now entries] :as facts} {:keys [acceptance-id fingerprint selection order] :as input}
    {:keys [actor fingerprint?] :or {fingerprint? true}}]
   (let [{:keys [problems lines records item-events] :as result} (review (assoc (review-input facts) :now now :fingerprint? fingerprint?)
                                                                         (select-keys input [:selection :order :ordered?]))]
@@ -612,9 +622,18 @@
         (records/fail! type message {:problem problem :problems problems})))
     (when-not (:valid? result)
       (records/fail! :review-outdated "The selection and order must match. Review it again." {}))
-    (let [picked            (filter (comp (set (map :entry-id selection)) :entry-id) entries)
-          ;; Each accepted scope's baseline, and each accepted source operation, is recorded in the same commit.
-          provenance-events (provenance/acceptance-events provenance picked (:records records) actor now)]
+    (let [by-id             (by :entry-id entries)
+          picked            (keep (comp by-id :entry-id) selection)
+          ;; The catalogue after this acceptance, for the identity basis of the links it saves.
+          items             (reduce (fn [m {{:keys [stock-item-id revision] :as data} :data}]
+                                      (cond-> m (and stock-item-id revision)
+                                              (update stock-item-id merge (select-keys data [:unit :variant-label :revision]))))
+                                    (by :stock-item-id (:stock-items (:catalogue facts)))
+                                    item-events)
+          ;; Each accepted scope's baseline, each accepted source operation, and the links its lines resolve, are
+          ;; recorded in the same commit.
+          provenance-events (provenance/acceptance-events (assoc (:provenance (review-input facts)) :items items)
+                                                          picked lines (:records records) actor now)]
       {:events (vec (concat
                       [{:type ::inventory-changes-accepted
                         :data {:acceptance-id acceptance-id :actor actor :recorded-at now :record-count (count (:records records))}}]
@@ -644,7 +663,10 @@
              :tover.catalogues.products.model/product-registered :tover.catalogues.warehouses.model/warehouse-registered
              :tover.catalogues.suppliers.model/supplier-registered
              :tover.inventory.entries.model/shared-inventory-entry-accepted ::provenance/cutover-baseline-established
-             ::provenance/source-operation-accepted ::provenance/source-correction-accepted}}
+             ::provenance/source-operation-accepted ::provenance/source-correction-accepted
+             :tover.marketplace.products.model/external-product-mapped :tover.marketplace.products.model/product-mapping-changed
+             :tover.marketplace.warehouses.model/external-warehouse-mapped
+             :tover.marketplace.warehouses.model/warehouse-mapping-changed}}
   [{:keys [scope actor] :as facts} input]
   (entries/check-workspace! scope input)
   (plan facts input {:actor actor}))

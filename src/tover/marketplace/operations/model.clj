@@ -27,6 +27,7 @@
     [tover.inventory.entries.model :as entries]
     [tover.marketplace.operations.proposals :as proposals]
     [tover.marketplace.operations.steps :as steps]
+    [tover.marketplace.products.candidates :as candidates]
     [tover.marketplace.products.model :as products]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
@@ -148,6 +149,40 @@
                                  (seq changes) (assoc :changes changes))]
                               [])
        :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})))
+
+
+(defmethod provenance/link-facts :imported-operations
+  ;; Marketplace 7: what acceptance needs to save the links of the selected import entries' lines, each row loaded by
+  ;; id except the connections' listings, definitions and every connection's warehouse mappings (the FBO rule).
+  [context entry-ids]
+  (let [operations (vals (sync/load-rows context ::sync/source-operations (mapv provenance/import-source entry-ids)))]
+    (if (empty? operations)
+      {}
+      (let [related     (sync/load-rows context ::sync/source-operations (vec (keep :related-operation operations)))
+            connection? (set (map :connection-id operations))
+            listings    (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %})) (sort connection?))
+            facts       {:products listings :operations (merge related (by-source operations))}
+            lines       (into {} (for [{:keys [source-operation-id] :as operation} operations
+                                       [line-key link] (proposals/line-links facts operation)]
+                                   [(str source-operation-id "/" line-key) link]))
+            moves       (into {} (for [{:keys [source-operation-id from-warehouse to-warehouse]} operations]
+                                   [(provenance/import-entry-id source-operation-id)
+                                    (into {} (remove (comp nil? val)) {:from from-warehouse :to to-warehouse})]))
+            used        (set (keep :external-product-id (vals lines)))
+            definitions (filterv (comp connection? :connection-id)
+                                 (records/all-records context ::sync/field-definitions :field-definition-id))
+            externals   (vec (distinct (concat (keep :external-warehouse-id (vals lines)) (mapcat vals (vals moves)))))]
+        {:lines               lines
+         :entries             moves
+         :listings            (into {} (for [{:keys [external-product-id connection-id revision] :as listing} listings
+                                             :when (used external-product-id)]
+                                         [external-product-id
+                                          {:connection-id connection-id :revision revision
+                                           :basis         (candidates/identity-basis
+                                                            listing (filterv #(= connection-id (:connection-id %)) definitions) nil)}]))
+         :product-mappings    (sync/load-rows context ::products/product-mappings (vec used))
+         :external-warehouses (sync/load-rows context ::sync/external-warehouses externals)
+         :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context {})}))))
 
 
 (defmethod runtime/coeffect ::command-facts

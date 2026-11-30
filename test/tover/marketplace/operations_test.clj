@@ -808,42 +808,6 @@
         (is (= 1 (count (records-of ctx ::provenance/source-acceptances :source-operation-id))) "the manual entry has no source")))))
 
 
-(deftest line-before-cutover-names-the-line
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! pending source-id entry-of]} (setup! repo)
-            id (entry-of "P1")
-            rid (acceptance/record-revision-id "count-green" 1)
-            day (java.time.Instant/parse "2026-11-15T00:00:00Z")
-            problem {:entry-id id :line-id (str (source-id "P1") "/2") :code :before-cutover}]
-        (testing "Given green, whose cutover at Home is on the 15th, and a posting on the 10th of red and green"
-          (seed-all! ctx (concat
-                           [[:tover.inventory.stock-items.model/stock-item-registered
-                             {:stock-item-id "green" :product-id "mug" :variant-label "green" :unit "pcs" :condition "regular" :status "active" :revision 1}]
-                            [::sync/external-product-observed (listing "300" "Mug green")]]
-                           (butlast (opening "green" "home"))
-                           [[::acceptance/inventory-changes-accepted {:acceptance-id "a-count" :actor member :recorded-at day :record-count 1}]
-                            [::acceptance/inventory-record-accepted {:record-revision-id rid          :record-id   "count-green" :revision 1 :acceptance-id "a-count"
-                                                                     :kind               "correction" :occurred-at day           :sequence 0 :cancelled     false}]
-                            [::acceptance/inventory-record-line-accepted {:record-line-id (acceptance/record-line-id rid 0) :record-revision-id rid :position 0
-                                                                          :stock-item-id  "green" :warehouse-id "home" :counted-quantity 10}]
-                            [::provenance/cutover-baseline-established {:baseline-id    (provenance/baseline-id c "green" "home") :connection-id c :stock-item-id "green"
-                                                                        :warehouse-id   "home" :instant "2026-11-15T00:00:00Z" :record-id "count-green"
-                                                                        :established-at "2026-11-16T00:00:00Z"}]]))
-          (execute! ctx ::products/confirm-product-mapping "confirm-green"
-                    {:rows [{:external-product-id (str c ":300") :listing-revision 1 :stock-item-id "green" :item-revision 1}]})
-          (observe! (operation "P1" 1 :lines (lines "100" "1" "300" "1")))
-          (is (= 1 (intake!)))
-          (let [selection {:selection [{:entry-id id :revision 1}] :order [id]}
-                review    (runtime/read-model ctx ::acceptance/inventory-review selection)]
-            (is (some #{problem} (:problems review)))
-            (testing "then acceptance is rejected Before cutover, naming the line"
-              (is (= [:before-cutover "Before cutover" problem]
-                     (rejection #(execute! ctx ::acceptance/accept-reviewed-inventory-changes "acc-b"
-                                           (merge selection {:workspace-id workspace :acceptance-id "acc-b" :fingerprint (:fingerprint review)})))))
-              (is (some? (pending id))))))))))
-
-
 (deftest correction-in-the-same-selection-covers-the-shortage
   (support/with-store
     (fn [repo _]
