@@ -2,11 +2,11 @@
   "Board chapter 45 slice b · Read stock differences. Ozon reports no moves between its own warehouses, so they are
   found by comparing a finished `stock-by-warehouse` snapshot with Tover: plain arithmetic, no inference.
 
-  Per stock item and FBO warehouse with a baseline, difference = Ozon's `present` − Tover's balance at the
-  snapshot's observation time. Seller warehouses are not compared. An item is compared only when every FBO
-  warehouse holding it (by Ozon's figures or Tover's balance) is matched and has a baseline, and the snapshot is
-  not before those baselines. An item with an undecided operation after its cutover is `waiting for operations`;
-  `history`, `set aside` and `no effect` count as decided. So does an accepted operation whose source changed
+  Per stock item with a confirmed product mapping and FBO warehouse with a confirmed warehouse mapping, difference =
+  Ozon's `present` − Tover's balance at the snapshot's observation time. Seller warehouses are not compared. An item
+  is compared only when every FBO warehouse holding it (by Ozon's figures or Tover's balance) is matched. An item
+  with an undecided operation of the connection is `waiting for operations`; `set aside` and `no effect` count as
+  decided. So does an accepted operation whose source changed
   until its correction is decided: pending or still to be proposed, it waits; one that can never be proposed does
   not. The last agreeing snapshot is the latest earlier finished one without any difference for the item. A move
   needs one, and differences summing to exactly 0; anything else is only shown. Nothing here proposes or accepts.
@@ -59,8 +59,8 @@
 (def Facts
   "What the comparison reads of one connection. `passes` are the finished stock-by-warehouse passes, newest first
   (`sync/finished-passes`); `figures` the warehouse stock figures they kept; `mappings` and `warehouse-mappings`
-  the connection's product and warehouse mappings; `baselines` by id; `history` the accepted records and lines;
-  `undecided` the stock items with an undecided operation after their cutover; `balances`, optional, Tover's
+  the connection's product and warehouse mappings; `history` the accepted records and lines; `undecided` the stock
+  items with an undecided operation; `balances`, optional, Tover's
   balances by run id ({run-id {[item warehouse] quantity}}), else read from `history` at each snapshot;
   `figure-index`, optional, the figures by [run-id listing] (`indexed`)."
   [:map
@@ -69,7 +69,6 @@
    [:figures [:sequential :map]]
    [:mappings [:map-of :string :map]]
    [:warehouse-mappings [:map-of :string :map]]
-   [:baselines [:maybe [:map-of :string :map]]]
    [:history {:optional true} [:maybe [:map [:records [:sequential :map]] [:lines [:sequential :map]]]]]
    [:undecided {:optional true} [:set :string]]
    [:balances {:optional true} [:map-of :string :map]]
@@ -80,7 +79,7 @@
 
 
 (defn- instant
-  "Instant or ISO text as a whole-second instant, as the cutover reads it; nil when blank or unreadable."
+  "Instant or ISO text as a whole-second instant; nil when blank or unreadable."
   {:malli/schema [:=> [:cat :any] [:maybe inst?]]}
   [value]
   (cond (inst? value) (.truncatedTo ^Instant value ChronoUnit/SECONDS)
@@ -159,7 +158,7 @@
 (defn- item-rows
   "The item's differences in one finished pass, by warehouse; nil when the item is not compared there."
   {:malli/schema [:=> [:cat :map :map :string] [:maybe [:vector Difference]]]}
-  [{:keys [connection-id mappings warehouse-mappings baselines figures] :as facts} {:keys [run-id observed-at asked] :as pass} item]
+  [{:keys [connection-id mappings warehouse-mappings figures] :as facts} {:keys [run-id asked] :as pass} item]
   (let [listings (set (keep (fn [[id m]] (when (= item (:stock-item-id m)) id)) (confirmed mappings connection-id)))
         places   (into {} (keep (fn [[id m]] (when (warehouses/fbo? (:warehouse-type m)) [id (:warehouse-id m)])))
                        (confirmed warehouse-mappings connection-id))
@@ -168,17 +167,14 @@
                            (mapcat #(get index [run-id %]) listings)
                            (filter #(and (= run-id (:run-id %)) (listings (:external-product-id %))) figures)))
         tover    (tover-at facts pass)
-        baseline #(get baselines (str connection-id "|" item "|" %))
         held     (set (keep #(when (pos? (:present %)) (:external-warehouse-id %)) stated))
         homes    (vec (sort (distinct (vals places))))
-        compared (filterv #(or (baseline %) (not (zero? (get tover [item %] 0)))
+        compared (filterv #(or (not (zero? (get tover [item %] 0)))
                                (some (fn [[ext w]] (and (= w %) (held ext))) places))
-                          homes)
-        at       (instant observed-at)]
+                          homes)]
     (when (and (some asked listings)
                (every? places held)
-               (seq compared)
-               (every? #(when-let [b (baseline %)] (not (.isBefore ^Instant at ^Instant (instant (:instant b))))) compared))
+               (seq compared))
       (mapv (fn [warehouse]
               (let [externals (keep (fn [[ext w]] (when (= w warehouse) ext)) places)
                     ozon      (reduce + 0 (for [l listings e externals] (or (sync/stated-present pass stated l e) 0)))
@@ -257,31 +253,15 @@
 ;; Facts
 
 
-(defn- cutovers
-  "The earliest baseline instant of each stock item on the connection."
-  {:malli/schema [:=> [:cat [:maybe :map] :string] [:map-of :string inst?]]}
-  [baselines connection-id]
-  (reduce (fn [acc {:keys [stock-item-id] :as b}]
-            (let [at (instant (:instant b))]
-              (cond-> acc (and at (or (nil? (acc stock-item-id)) (.isBefore ^Instant at ^Instant (acc stock-item-id)))) (assoc stock-item-id at))))
-          {}
-          (filter #(= connection-id (:connection-id %)) (vals baselines))))
-
-
 (defn undecided
-  "Stock items with an operation of the connection that is not accepted and not decided (`history`, `set aside`,
-  `no effect`), with a line on the item after its cutover: dated after it, or not dated yet."
-  {:malli/schema [:=> [:cat steps/Facts :string] [:set :string]]}
-  [facts connection-id]
-  (let [from (cutovers (:baselines facts) connection-id)]
-    (set (for [[id operation] (:operations facts)
-               :when          (not (contains? (:acceptances facts) id))
-               :let           [lines (proposals/resolve-lines facts operation)]
-               :when          (nil? (steps/finished facts operation lines))
-               :let           [at (instant (:occurred-at operation))]
-               item           (distinct (keep :stock-item-id lines))
-               :when          (when-let [cutover (from item)] (or (nil? at) (.isAfter ^Instant at ^Instant cutover)))]
-           item))))
+  "Stock items with an operation of the connection that is not accepted and not decided (`set aside`, `no effect`)
+  and has a line on the item."
+  {:malli/schema [:=> [:cat steps/Facts] [:set :string]]}
+  [facts]
+  (set (for [[id operation] (:operations facts)
+             :when          (and (not (contains? (:acceptances facts) id)) (nil? (steps/finished facts operation)))
+             item           (distinct (keep :stock-item-id (proposals/resolve-lines facts operation)))]
+         item)))
 
 
 (defn- correcting?
@@ -322,7 +302,7 @@
 
 
 (defn load-facts
-  "`Facts` of one connection: plan 4's operation facts once (mappings, baselines, operations and history), the
+  "`Facts` of one connection: plan 4's operation facts once (mappings, operations and history), the
   retained passes and figures, and Tover's balances at every pass from one replay of the mapped items' history."
   {:malli/schema [:=> [:cat :map :string] Facts]}
   [context connection-id]
@@ -335,8 +315,7 @@
                          :figures            (into [] (mapcat #(sync/stock-figures context connection-id (:run-id %))) passes)
                          :mappings           (:mappings operation-facts)
                          :warehouse-mappings (:warehouse-mappings operation-facts)
-                         :baselines          (:baselines operation-facts)
-                         :undecided          (into (undecided operation-facts connection-id)
+                         :undecided          (into (undecided operation-facts)
                                                    (changed context operation-facts connection-id))}
         history         (narrowed (:history operation-facts) (set (items facts)))
         at              (balances-at history (map :observed-at passes))]

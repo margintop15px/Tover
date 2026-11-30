@@ -1,26 +1,18 @@
 (ns tover.marketplace.provenance
-  "Board chapter 44 · What inventory must know of the marketplace: pending cutover entries and the baselines their
-  acceptance establishes, with the pure rules saving and accepting inventory apply to them.
+  "Board chapter 45 · What inventory must know of the marketplace: the pending entry a source operation became
+  (`::imports`), its acceptance (`::source-acceptances`), operations set aside (`::asides`), each keyed by source
+  operation id, and source corrections, with the pure rules saving and accepting inventory apply to them.
 
-  Chapter 45 adds the imported operations: the pending entry a source operation became (`::imports`), its acceptance
-  (`::source-acceptances`) and operations set aside (`::asides`), each keyed by source operation id.
-
-  Depends on no other marketplace namespace, so inventory may require it. Store: both models live in `:catalogue`;
-  ids and instants are text, an observation is JSON text. A cutover entry is an ordinary pending entry whose id
-  has a `::cutover-entries` row; discarding the entry deletes the row and frees its scope. A baseline's id is
-  `<connection>|<item>|<warehouse>`: at most one per scope."
+  Depends on no other marketplace namespace, so inventory may require it. Store: the models live in `:catalogue`;
+  ids and instants are text. Cutover entries and baselines written before Marketplace 7 stay in the store, unread."
   (:require
-    [bel.core :as bel :refer [defevent defmodel defreadmodel]]
+    [bel.core :as bel :refer [defevent defmodel]]
     [bel.runtime :as runtime]
     [bel.store :as store]
     [charred.api :as charred]
     [clojure.string :as str]
     [tover.catalogues.records :as records :refer [Id]]
-    [tover.shared.i18n :as i18n])
-  (:import
-    [java.time Instant OffsetDateTime]
-    [java.time.format DateTimeParseException]
-    [java.time.temporal ChronoUnit]))
+    [tover.shared.i18n :as i18n]))
 
 
 (def At
@@ -31,49 +23,6 @@
 (def Ref
   "A connection or account id as text."
   [:string {:min 1 :max 100}])
-
-
-(def CutoverEntry
-  "One proposed scope and the pending entry it produced; `observation` is the frozen evidence as JSON text."
-  [:map
-   [:entry-id Id]
-   [:connection-id Ref]
-   [:stock-item-id Id]
-   [:warehouse-id Id]
-   [:instant At]
-   [:observation {:optional true} :string]
-   [:cost-source {:optional true} :string]
-   [:proposed-by Ref]
-   [:proposed-at At]])
-
-
-(def Baseline
-  "Board `Cutover Baseline Established`: operations of the scope after `instant` count; `record-id` is the accepted
-  opening or correction."
-  [:map
-   [:baseline-id Id]
-   [:connection-id Ref]
-   [:stock-item-id Id]
-   [:warehouse-id Id]
-   [:instant At]
-   [:record-id Id]
-   [:established-at At]])
-
-
-(defevent marketplace-cutover-proposed {:schema CutoverEntry})
-(defevent cutover-baseline-established {:schema Baseline})
-
-
-(defmodel cutover-entries
-  {:id     :entry-id :store :catalogue :schema CutoverEntry :policy ::records/workspace-member
-   :events {::marketplace-cutover-proposed {:create [:connection-id :stock-item-id :warehouse-id :instant :observation
-                                                     :cost-source :proposed-by :proposed-at]}
-            :tover.inventory.entries.model/inventory-draft-discarded {:delete true}}})
-
-
-(defmodel baselines
-  {:id     :baseline-id :store :catalogue :schema Baseline :policy ::records/workspace-member
-   :events {::cutover-baseline-established {:create [:connection-id :stock-item-id :warehouse-id :instant :record-id :established-at]}}})
 
 
 ;; Board chapter 45 · Imported operations: which pending entry a source operation became, which accepted record it
@@ -277,7 +226,7 @@
 (def Facts
   "`imports` and `source-acceptances` (by source operation id) are those of pending import entries; `corrections`
   (by record id) those of pending correction entries."
-  [:map [:cutover-entries [:map-of :string CutoverEntry]] [:baselines [:map-of :string Baseline]]
+  [:map
    [:imports {:optional true} [:map-of :string Import]] [:source-acceptances {:optional true} [:map-of :string SourceAcceptance]]
    [:corrections {:optional true} [:map-of :string SourceCorrection]]])
 
@@ -297,9 +246,8 @@
 
 
 (defmethod runtime/coeffect ::facts
-  ;; `:cutover-entries` holds the rows whose shared entry is still pending: an accepted entry keeps its row, and its
-  ;; scope is then the baseline's (or, for another connection, history), never pending again. With `entry-ids`, only
-  ;; those entries are considered, each row loaded by id: what a review of exactly that selection reads.
+  ;; With `entry-ids`, only those entries are considered, each row loaded by id: what a review of exactly that
+  ;; selection reads.
   [_ context {:keys [entry-ids]}]
   (let [entries (if entry-ids
                   (vals (rows-by-id context :tover.inventory.entries.model/entries entry-ids))
@@ -311,8 +259,7 @@
                   (if entry-ids
                     (rows-by-id context model (vec ids))
                     (into {} (comp (filter (comp ids id-key)) (map (juxt id-key identity))) (records/all-records context model id-key))))]
-    (cond-> {:cutover-entries (of ::cutover-entries :entry-id pending)
-             :baselines       (into {} (map (juxt :baseline-id identity)) (records/all-records context ::baselines :baseline-id))}
+    (cond-> {}
       ;; Only while import entries are pending.
       (seq sources) (assoc :imports (of ::imports :source-operation-id sources)
                            :source-acceptances (of ::source-acceptances :source-operation-id sources))
@@ -338,33 +285,6 @@
       (when (= entry-id (:entry-id row)) row))))
 
 
-(defn entry-prefix
-  "What every cutover entry id of a connection starts with: `cutover:<connection>|`."
-  {:malli/schema [:=> [:cat :string] :string]}
-  [connection-id]
-  (str "cutover:" connection-id "|"))
-
-
-(defn cutover-entry?
-  "Whether a shared entry id is a cutover entry's, of any connection."
-  {:malli/schema [:=> [:cat [:maybe :string]] :boolean]}
-  [entry-id]
-  (boolean (some-> entry-id (str/starts-with? "cutover:"))))
-
-
-(defn baseline-id
-  {:malli/schema [:=> [:cat :string :string :string] :string]}
-  [connection-id stock-item-id warehouse-id]
-  (str connection-id "|" stock-item-id "|" warehouse-id))
-
-
-(defn baseline
-  "The baseline of one connection's scope, or nil."
-  {:malli/schema [:=> [:cat [:maybe :map] :string :string :string] [:maybe Baseline]]}
-  [facts connection-id stock-item-id warehouse-id]
-  (get-in facts [:baselines (baseline-id connection-id stock-item-id warehouse-id)]))
-
-
 (defn dirty-fx
   "Effects marking each connection's operations for evaluation again; the effect is named, not required.
   Acceptance fails at planning (\"Undeclared effect\") unless `tover.marketplace.sync.model` is loaded."
@@ -380,49 +300,13 @@
   (subs revision-id 0 (or (str/last-index-of revision-id "#") (count revision-id))))
 
 
-(defn- of-record
-  {:malli/schema [:=> [:cat [:maybe :map] [:maybe :string]] [:maybe Baseline]]}
-  [facts record-id]
-  (when record-id (some #(when (= record-id (:record-id %)) %) (vals (:baselines facts)))))
-
-
-(defn- instant
-  "Typed or stored instant text as a whole-second instant; nil when blank or unreadable (saving reports it)."
-  {:malli/schema [:=> [:cat :any] [:maybe inst?]]}
-  [value]
-  (cond (inst? value) (.truncatedTo ^Instant value ChronoUnit/SECONDS)
-        (and (string? value) (not (str/blank? value)))
-        (try (.truncatedTo (.toInstant (OffsetDateTime/parse (str/trim value))) ChronoUnit/SECONDS)
-             (catch DateTimeParseException _ nil))))
-
-
-(def ^:private fixed "Cutover date is fixed")
-
-
-(defn- moved-field
-  "The first fact of `entry` and its `lines` that differs from the scope and instant of `fixed-row`, or nil."
-  {:malli/schema [:=> [:cat :map :any [:sequential :map]] [:maybe :keyword]]}
-  [{:keys [stock-item-id warehouse-id] :as fixed-row} occurred-at lines]
-  (let [value #(let [v (get %1 %2)] (when-not (and (string? v) (str/blank? v)) v))]
-    (cond (not= (instant (:instant fixed-row)) (instant occurred-at)) :occurred-at
-          (or (empty? lines) (some #(not= stock-item-id (value % :stock-item-id)) lines)) :stock-item-id
-          (some #(not= warehouse-id (value % :warehouse-id)) lines) :warehouse-id)))
-
-
 (defn save-problem
-  "Board `Save Shared Inventory Entry`: a pending cutover entry (`entry-before` has a cutover row) and an amendment of
-  a baseline's record keep the scope's instant, item and warehouse; only count and cost change. A baseline is never
-  cancelled. An import entry never amends or cancels: its acceptance must record the source operation."
+  "Board `Save Shared Inventory Entry`: an import entry never amends or cancels: its acceptance must record the
+  source operation."
   {:malli/schema [:=> [:cat [:maybe :map] [:maybe :map] :map] [:maybe [:map [:field :keyword] [:message :string]]]]}
-  [facts entry-before {:keys [entry-id amends cancel occurred-at lines]}]
-  (let [target (when amends (of-record facts (record-id amends)))
-        row    (or (get-in facts [:cutover-entries (:entry-id entry-before)]) target)]
-    (cond
-      (and (import-entry-id? entry-id) (or amends cancel))
-      {:field (if cancel :cancel :amends) :message "An imported operation cannot amend or cancel an accepted record."}
-      (and target cancel) {:field :cancel :message "A cutover baseline cannot be cancelled."}
-      (and row (not cancel)) (when-let [field (moved-field row occurred-at (or lines []))]
-                               {:field field :message fixed}))))
+  [_facts _entry-before {:keys [entry-id amends cancel]}]
+  (when (and (import-entry-id? entry-id) (or amends cancel))
+    {:field (if cancel :cancel :amends) :message "An imported operation cannot amend or cancel an accepted record."}))
 
 
 ;; Marketplace 7 · Acceptance records the links it resolves. `link-facts` is what acceptance needs to know of the
@@ -507,34 +391,11 @@
 
 
 (defn acceptance-problems
-  "Board `Accept Reviewed Inventory Changes`: reviewed `lines` (each with its `:entry`) of a cutover entry or of an
-  amendment of a baseline's record keep its instant, item and warehouse; a scope gets one baseline, so it may not
-  have one already nor two cutover entries in one selection. A `picked` entry cancelling a baseline's record is
-  refused. Imported entries: see `import-problems`."
+  "Board `Accept Reviewed Inventory Changes`: reviewed `lines` (each with its `:entry`) and `picked` entries of
+  imported operations (see `import-problems`)."
   {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map] [:sequential :map]] [:vector :map]]}
   [facts lines picked]
-  (let [scope-of #(when-let [row (get-in facts [:cutover-entries %])] ((juxt :connection-id :stock-item-id :warehouse-id) row))
-        shared   (->> (distinct (keep :entry-id lines))
-                      (group-by scope-of)
-                      (keep (fn [[scope ids]] (when (and scope (< 1 (count ids))) ids)))
-                      (apply concat)
-                      set)]
-    (vec (distinct
-           (concat
-             (for [{:keys [entry-id target cancel]} picked
-                   :when (and cancel (of-record facts (:record-id target)))]
-               {:entry-id entry-id :line-id nil :code :baseline-cancelled})
-             (for [{:keys [entry-id entry] :as line} lines
-                   :let [row (get-in facts [:cutover-entries entry-id])
-                         target (of-record facts (get-in entry [:target :record-id]))
-                         fixed-row (or row target)
-                         code (cond (and fixed-row (moved-field fixed-row (:occurred-at entry) [line])) :cutover-date-fixed
-                                    (and row (or (shared entry-id)
-                                                 (baseline facts (:connection-id row) (:stock-item-id row) (:warehouse-id row))))
-                                    :baseline-exists)]
-                   :when code]
-               {:entry-id entry-id :line-id nil :code code})
-             (import-problems facts lines picked))))))
+  (vec (distinct (import-problems facts lines picked))))
 
 
 (defn- first-per
@@ -593,8 +454,7 @@
 
 
 (defn acceptance-events
-  "One `Cutover Baseline Established` per accepted cutover entry of `picked`, naming the record its acceptance
-  `records` create, established `now`; one `Source Operation Accepted` per accepted import entry, by `actor`,
+  "One `Source Operation Accepted` per accepted import entry of `picked` (its record among `records`), by `actor`,
   edited when the entry's revision is not the one the connector last saved, reflecting the source revision its entry
   was saved from; one `Source Correction Accepted` per accepted correction entry. `lines` are the review's resolved
   lines, in selection order: the product and warehouse links of the accepted import entries' lines (`link-events`;
@@ -603,15 +463,6 @@
   [facts picked lines records actor now]
   (let [record-of (fn [entry-id] (some #(when (and (= entry-id (:record-id %)) (not (:cancelled %))) %) records))]
     (vec (concat
-           (for [{:keys [entry-id]} (sort-by :entry-id picked)
-                 :let               [{:keys [connection-id stock-item-id warehouse-id] :as row} (get-in facts [:cutover-entries entry-id])
-                                     record (record-of entry-id)]
-                 :when              (and row record)]
-             {:type ::cutover-baseline-established
-              :data {:baseline-id    (baseline-id connection-id stock-item-id warehouse-id) :connection-id connection-id
-                     :stock-item-id  stock-item-id :warehouse-id warehouse-id
-                     :instant        (:instant row) :record-id (:record-id record)
-                     :established-at (str now)}})
            (for [{:keys [entry-id revision]} (sort-by :entry-id picked)
                  :let [row (import-row facts entry-id) record (record-of entry-id)]
                  :when (and row record)]
@@ -653,61 +504,11 @@
 
 (defn review-facts
   "What a review of `picked` with reviewed `lines` saw of imports: the selected entries' import rows and source
-  acceptances, the baselines of the lines' stock items and warehouses, and the revisions of the listings and
-  mappings their links read."
+  acceptances, and the revisions of the listings and mappings their links read."
   {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map] [:sequential :map]] :any]}
-  [{:keys [links] :as facts} lines picked]
+  [{:keys [links] :as facts} _lines picked]
   (let [sources   (keep #(some-> (import-row facts (:entry-id %)) :source-operation-id) picked)
-        pairs     (set (map (juxt :stock-item-id :warehouse-id) lines))
         revisions (fn [k field] (into (sorted-map) (update-vals (get links k) field)))]
     [(sort-by :source-operation-id (keep #(get-in facts [:imports %]) sources))
      (sort-by :source-operation-id (keep #(get-in facts [:source-acceptances %]) sources))
-     (sort-by :baseline-id (filter #(pairs [(:stock-item-id %) (:warehouse-id %)]) (vals (:baselines facts))))
      (revisions :listings :revision) (revisions :product-mappings :mapping-revision) (revisions :warehouse-mappings :mapping-revision)]))
-
-
-;; Board `Cutover Review and Resulting Corrections` (slice 3): part of the ordinary Review of chapter 17.
-
-
-(def ReviewRow
-  "One pending cutover line: the frozen observation, the proposed absolute count and its difference against Tover's
-  balance at the instant as frozen at proposal (absent without history, then the difference is the whole count). The
-  notes say \"at proposal\": history accepted later is not in it."
-  [:map
-   [:entry-id Id] [:line-id Id] [:stock-item-id Id] [:warehouse-id Id] [:connection-id Ref]
-   [:observed-quantity {:optional true} :int] [:proposed-quantity :int] [:balance {:optional true} :int] [:difference :int]])
-
-
-(defn observation
-  "A frozen observation as a map; nil when absent or unreadable."
-  {:malli/schema [:=> [:cat [:maybe :string]] [:maybe :map]]}
-  [text]
-  (when-not (str/blank? text)
-    (try (charred/read-json text :key-fn keyword) (catch Exception _ nil))))
-
-
-(defn review-rows
-  "The pending entries of `pending` that have a cutover row in `rows`, one row per counted line."
-  {:malli/schema [:=> [:cat [:map-of :string :map] [:sequential :map]] [:vector ReviewRow]]}
-  [rows pending]
-  (vec (for [{:keys [entry-id lines]} pending
-             :let [{:keys [connection-id] :as row} (get rows entry-id)]
-             :when row
-             {:keys [line-id stock-item-id warehouse-id quantity]} lines
-             :when (int? quantity)
-             :let [{:keys [observed-quantity balance]} (observation (:observation row))]]
-         (cond-> {:entry-id      entry-id      :line-id           line-id  :stock-item-id stock-item-id               :warehouse-id warehouse-id
-                  :connection-id connection-id :proposed-quantity quantity :difference    (- quantity (or balance 0))}
-           (int? observed-quantity) (assoc :observed-quantity observed-quantity)
-           (int? balance) (assoc :balance balance)))))
-
-
-(defreadmodel cutover-review
-  {:input  [:map]
-   :output [:map [:rows [:vector ReviewRow]] [:baseline-records {:optional true} [:vector :string]]]
-   :policy ::records/workspace-member
-   :cofx   [[:provenance ::facts (constantly {})] [:pending :tover.inventory.entries.model/pending (constantly {})]]}
-  [{:keys [provenance pending]} _]
-  ;; `baseline-records`: the accepted records baselines name, whose date and warehouse stay fixed.
-  {:rows             (review-rows (:cutover-entries provenance) pending)
-   :baseline-records (vec (sort (distinct (keep :record-id (vals (:baselines provenance))))))})

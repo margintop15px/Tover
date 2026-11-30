@@ -30,7 +30,7 @@
                           'tover.marketplace.operations.model 'tover.marketplace.operations.corrections
                           'tover.marketplace.moves.model 'tover.workspaces.currency.model
                           'tover.shared.web.core 'tover.marketplace.grid 'tover.marketplace.products.web
-                          'tover.marketplace.cutover.web 'tover.marketplace.moves.web])
+                          'tover.marketplace.moves.web])
     (f))
   guard-test/unit-authority)
 
@@ -46,8 +46,8 @@
   (support/with-store
     (fn [repo _]
       (let [{:keys [ctx pass! detect! observe!]} (detection (setup! repo))]
-        ;; A posting before the cutover (history, decided) whose facts name its buyer.
-        (observe! (operation "P0" 1 :occurred-at "2026-10-20T09:00:00Z"
+        ;; A posting cancelled before handover (no effect, decided) whose facts name its buyer.
+        (observe! (operation "P0" 1 :status "cancelled" :occurred-at nil
                              :facts (observations/write-json {:buyer {:name "Ivan Buyer" :phone "+79990001122" :address "Tverskaya 1"}})))
         (pass! "D1" "2026-11-21T06:00:00Z" moves-test/equal)
         (pass! "D2" "2026-11-22T06:00:00Z" moves-test/moved-5)

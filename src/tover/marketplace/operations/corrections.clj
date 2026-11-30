@@ -91,7 +91,7 @@
 
 (defn connection-facts
   "What every accepted operation of one connection is compared with: listings, current mappings, warehouse mapping
-  revisions, external warehouses (to read an earlier revision back), baselines, history and currency."
+  revisions, external warehouses (to read an earlier revision back), history and currency."
   {:malli/schema [:=> [:cat :map :string] :map]}
   [context connection-id]
   (let [input {:connection-id connection-id}
@@ -103,7 +103,6 @@
      :warehouse-revisions (own (records/all-records context ::warehouses/warehouse-mapping-revisions :mapping-revision-id))
      :external-warehouses (by-id (own (records/all-records context ::sync/external-warehouses :external-warehouse-id))
                                  :external-warehouse-id)
-     :baselines           (by-id (records/all-records context ::provenance/baselines :baseline-id) :baseline-id)
      :history             (runtime/coeffect ::acceptance/history context {})
      :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))}))
 
@@ -174,7 +173,7 @@
                      (at (provenance/reflected-revision row)))
         related    (sync/load-rows context ::sync/source-operations
                                    (vec (distinct (keep :related-operation [operation accepted discarded]))))
-        resolving  (-> (select-keys shared [:products :baselines :currency])
+        resolving  (-> (select-keys shared [:products :currency])
                        (assoc :mappings (merge (:mappings shared) (when acceptance (accepted-mappings context acceptance)))
                               :warehouse-mappings (warehouses-at shared (instant (:accepted-at acceptance)))
                               :operations related))]

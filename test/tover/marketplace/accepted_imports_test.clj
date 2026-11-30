@@ -33,8 +33,8 @@
                           'tover.inventory.stock-items.model 'tover.inventory.entries.model 'tover.inventory.acceptance.model
                           'tover.inventory.references 'tover.marketplace.connections.model 'tover.marketplace.sync.model
                           'tover.marketplace.products.model 'tover.marketplace.products.guard 'tover.marketplace.warehouses.model
-                          'tover.marketplace.cutover.model 'tover.marketplace.provenance 'tover.marketplace.operations.model
-                          'tover.marketplace.operations.review 'tover.marketplace.operations.corrections
+                          'tover.marketplace.provenance 'tover.marketplace.operations.model
+                          'tover.marketplace.operations.corrections
                           'tover.workspaces.currency.model 'tover.shared.web.core 'tover.inventory.operations.web])
     (f))
   guard-test/unit-authority)
@@ -91,18 +91,18 @@
 ;; Board 45 slice 9 · Read accepted imported operations and provenance
 
 
-(deftest automatic-acceptance
+(deftest accepted-as-proposed
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic!]} (setup! repo)]
-        (testing "Given P1 accepted automatically"
+      (let [{:keys [ctx observe! intake! accept-imports!]} (setup! repo)]
+        (testing "Given P1 accepted as proposed by a member"
           (observe! (posting))
           (intake!)
-          (is (= 1 (automatic!))))
-        (testing "then its record names the source operation, revision, connector and the mapping per line"
+          (is (= 1 (accept-imports!))))
+        (testing "then its record names the source operation, revision, member and the mapping per line"
           (let [row (record-of ctx record)]
-            (is (= {:record-id       record :source-operation-id sale            :connection-id c    :connection-label "Ozon · Shop"
-                    :revision        1      :accepted-by         (str connector) :automatic     true :edited           false
+            (is (= {:record-id       record :source-operation-id sale         :connection-id c     :connection-label "Ozon · Shop"
+                    :revision        1      :accepted-by         (str member) :automatic     false :edited           false
                     :later-revisions []}
                    (select-keys row [:record-id :source-operation-id :connection-id :connection-label :revision :accepted-by
                                      :automatic :edited :later-revisions])))
@@ -134,11 +134,11 @@
 (deftest pending-amendment
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! corrections!]} (setup! repo)]
-        (testing "Given P1 accepted automatically at revision 1"
+      (let [{:keys [ctx observe! intake! accept-imports! corrections!]} (setup! repo)]
+        (testing "Given P1 accepted at revision 1"
           (observe! (posting))
           (intake!)
-          (automatic!))
+          (accept-imports!))
         (testing "and a later revision stating 2"
           (observe! (posting :quantity "2"))
           (is (= 1 (corrections!))))
@@ -161,13 +161,13 @@
 (deftest the-source-badge-marks-accepted-imported-records
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! corrections!]} (setup! repo)]
+      (let [{:keys [ctx observe! intake! accept-imports! corrections!]} (setup! repo)]
         (execute! ctx "m1" {:workspace-id workspace :entry-id "m1" :kind "sale" :occurred-at "2026-11-05T09:00:00Z"
                             :lines        [{:line-id "m1/1" :stock-item-id "red" :warehouse-id "home" :quantity 1}]})
         (accept-all! ctx "acc-m1" [["m1" 1]])
         (observe! (posting))
         (intake!)
-        (automatic!)
+        (accept-imports!)
         (observe! (posting :quantity "2"))
         (corrections!)
         (let [model (table ctx {})]
@@ -179,7 +179,7 @@
               (is (= "Ozon · Shop" (:source details)))
               (is (= "fbs-posting:P1" (:operation details)))
               (is (= 1 (:revision details)))
-              (is (= "Accepted automatically" (:how details)))
+              (is (= "Accepted as proposed" (:how details)))
               (is (= ["Mug red → Mug / red · mapping revision 1"] (:lines details)))
               (is (= [2] (map :revision (:later details))))
               (is (= "Amendment pending" (:pending details)))
@@ -196,15 +196,15 @@
 (deftest no-buyer-data-in-the-provenance
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx intake! automatic!]} (setup! repo)
+      (let [{:keys [ctx intake! accept-imports!]} (setup! repo)
             buyer (observations/write-json {:customer {:name "Ivan Petrov" :phone "+79990001122" :address "Lenina 1, Tver"}})]
         (seed! ctx ::sync/source-operation-observed (operation "P1" 1 :facts buyer))
         (intake!)
-        (is (= 1 (automatic!)))
+        (is (= 1 (accept-imports!)))
         (seed! ctx ::sync/source-operation-observed (operation "P1" 2 :facts buyer :lines (@#'ot/lines "100" "2")))
         (let [{:bel/keys [fn query]} (bel/get-page ::operations-web/page)
               html                   (chassis/html (:html (fn (query (assoc ctx :request {:tover/identity {:workspace-id workspace}}) {}))))]
-          (is (str/includes? html "Accepted automatically") "the provenance is on the page")
+          (is (str/includes? html "Accepted as proposed") "the provenance is on the page")
           (doseq [text ["Ivan" "Petrov" "79990001122" "Lenina"]]
             (is (not (str/includes? html text)) text)))))))
 

@@ -147,12 +147,12 @@
 
 
 (defn- accepted-sale!
-  "Given an accepted Sale of 3 red mugs: P1 observed, proposed and accepted automatically."
+  "Given an accepted Sale of 3 red mugs: P1 observed, proposed and accepted by a member."
   {:malli/schema [:=> [:cat :map] :nil]}
-  [{:keys [observe! intake! automatic! balance accepted]}]
+  [{:keys [observe! intake! accept-imports! balance accepted]}]
   (observe! (posting))
   (intake!)
-  (is (= 1 (automatic!)))
+  (is (= 1 (accept-imports!)))
   (is (some? (accepted sale)))
   (is (= 7 (balance "red" "home")))
   nil)

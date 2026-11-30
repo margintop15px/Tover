@@ -275,10 +275,7 @@ const program = `
             :occurred-at (java.time.Instant/parse "2026-11-01T00:00:00Z") :sequence 0 :cancelled false})
       (put :tover.inventory.acceptance.model/inventory-record-line-accepted
            {:record-line-id (str rid "/0") :record-revision-id rid :position 0 :stock-item-id "browser-item-7" :warehouse-id warehouse
-            :quantity-change 10 :unit-cost "40.00"})
-      (put :tover.marketplace.provenance/cutover-baseline-established
-           {:baseline-id (str "browser-ozon|browser-item-7|" warehouse) :connection-id "browser-ozon" :stock-item-id "browser-item-7"
-            :warehouse-id warehouse :instant "2026-11-01T00:00:00Z" :record-id record :established-at "2026-11-02T00:00:00Z"}))
+            :quantity-change 10 :unit-cost "40.00"}))
     (let [d1 "2026-11-19T10:00:00Z"
           figure (fn [run-id observed source-id present]
                    (let [hub (observations/warehouse-id "browser-ozon" "fbo" source-id)]
@@ -328,9 +325,6 @@ const program = `
               :occurred-at (java.time.Instant/parse occurred) :sequence n :cancelled false})
         (put :tover.inventory.acceptance.model/inventory-record-line-accepted
              (merge {:record-line-id (str rid "/0") :record-revision-id rid :position 0 :stock-item-id "browser-item-8" :warehouse-id "browser-hub-c"} line)))
-      (put :tover.marketplace.provenance/cutover-baseline-established
-           {:baseline-id "browser-ozon|browser-item-8|browser-hub-c" :connection-id "browser-ozon" :stock-item-id "browser-item-8"
-            :warehouse-id "browser-hub-c" :instant "2026-11-01T00:00:00Z" :record-id "browser-opening-browser-hub-c" :established-at "2026-11-02T00:00:00Z"})
       (put :tover.marketplace.sync.model/source-operation-observed
            {:source-operation-id id :entity-id id :connection-id "browser-ozon" :source-id "T1" :revision 1
             :payload-hash (apply str (repeat 64 "9")) :adapter-version "test" :observed-at at :last-observed-at (str (java.time.Instant/now))

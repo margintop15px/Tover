@@ -122,7 +122,7 @@
 
 
 (defn- opening
-  "Accepted opening of 10 `item` in `warehouse` on the 1st and its cutover baseline."
+  "Accepted opening of 10 `item` in `warehouse` on the 1st."
   {:malli/schema [:=> [:cat :string :string] [:vector [:tuple :qualified-keyword :map]]]}
   [item warehouse]
   (let [record (str "opening-" item "-" warehouse)
@@ -132,10 +132,7 @@
      [::acceptance/inventory-record-accepted {:record-revision-id rid       :record-id   record :revision 1 :acceptance-id (str "a-" rid)
                                               :kind               "opening" :occurred-at day    :sequence 0 :cancelled     false}]
      [::acceptance/inventory-record-line-accepted {:record-line-id (acceptance/record-line-id rid 0) :record-revision-id rid :position 0
-                                                   :stock-item-id  item :warehouse-id warehouse :quantity-change 10 :unit-cost "350.00"}]
-     [::provenance/cutover-baseline-established {:baseline-id    (provenance/baseline-id c item warehouse) :connection-id c :stock-item-id item
-                                                 :warehouse-id   warehouse :instant "2026-11-01T00:00:00Z"                  :record-id     record
-                                                 :established-at "2026-11-02T00:00:00Z"}]]))
+                                                   :stock-item-id  item :warehouse-id warehouse :quantity-change 10 :unit-cost "350.00"}]]))
 
 
 (defn- execute!
@@ -158,7 +155,7 @@
 
 (defn setup!
   "A connected workspace: listings 100 (red) and 200 (blue) confirmed, the seller warehouse confirmed as Home and
-  the FBO hub as Ozon 7, each item with 10 in each warehouse from the 1st, its cutover."
+  the FBO hub as Ozon 7, each item with 10 in each warehouse from the 1st."
   {:malli/schema [:=> [:cat :any] :map]}
   [repo]
   (let [marketplace  {:dirty (atom {}) :swept (atom nil)}
@@ -193,51 +190,44 @@
     (execute! ctx ::products/confirm-product-mapping "confirm"
               {:rows [{:external-product-id (str c ":100") :listing-revision 1 :stock-item-id "red" :item-revision 1}
                       {:external-product-id (str c ":200") :listing-revision 1 :stock-item-id "blue" :item-revision 1}]})
-    {:ctx          ctx
-     :system       system
-     :marketplace  marketplace
-     :as-connector as-connector
-     :source-id    source-id
-     :entry-of     entry-of
-     :observe!     (fn [op] (seed! ctx ::sync/source-operation-observed op))
-     :intake!      (fn []
+    {:ctx             ctx
+     :system          system
+     :marketplace     marketplace
+     :as-connector    as-connector
+     :source-id       source-id
+     :entry-of        entry-of
+     :observe!        (fn [op] (seed! ctx ::sync/source-operation-observed op))
+     :intake!         (fn []
                      ;; As `runtime/run-processors!` runs this processor, with a full sweep each time.
-                     (reset! (:swept marketplace) nil)
-                     (let [found (runtime/coeffect ::operations/operations-to-propose {:bel/system system} {})]
-                       (doseq [request (map operations/marketplace-operation-intake found)]
-                         (runtime/execute! (merge (:scope request) {:bel/system system           :bel/service ::operations/marketplace-operation-intake
-                                                                    :user-id    (:actor request)})
-                                           (:id request)
-                                           {:command-id (runtime/processor-command-id ::operations/marketplace-operation-intake request)
-                                            :input      (:input request)}))
-                       (count found)))
-     :automatic!   (fn []
-                     ;; As `runtime/run-processors!` runs Automatic Acceptance, with a full sweep each time; a refused
-                     ;; request is counted, never thrown. The number of acceptances it sent.
-                     (reset! (:swept marketplace) nil)
-                     (let [found (runtime/coeffect ::operations/operations-to-accept {:bel/system system} {})]
-                       (doseq [request (map operations/automatic-acceptance found)]
-                         (try (runtime/execute! (merge (:scope request) {:bel/system system           :bel/service ::operations/automatic-acceptance
-                                                                         :user-id    (:actor request)})
-                                                (:id request)
-                                                {:command-id (runtime/processor-command-id ::operations/automatic-acceptance request)
-                                                 :input      (:input request)})
-                              (catch clojure.lang.ExceptionInfo _ nil)))
-                       (count found)))
-     :accept-auto! (fn [command-id input]
-                     (execute! (assoc as-connector :bel/service ::operations/automatic-acceptance)
-                               ::operations/accept-imported-operation-automatically command-id input))
-     :propose!     (fn [command-id input]
-                     (execute! as-connector ::operations/propose-imported-operation command-id input))
-     :entry        (fn [id] (some #(when (= id (:entry-id %)) %) (records-of ctx ::entries/entries :entry-id)))
-     :pending      (fn [id] (some #(when (= id (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {})))
-     :import       (fn [id] (some #(when (= id (:source-operation-id %)) %) (records-of ctx ::provenance/imports :source-operation-id)))
-     :balance      (fn [item warehouse]
-                     (let [{:keys [records lines]} (runtime/coeffect ::acceptance/history ctx {})]
-                       (get-in (valuation/replay records lines) [:balances [item warehouse] :quantity] 0)))
-     :classify     (fn [& ids] (let [facts (operations/load-facts ctx c)
-                                     found (mapv #(:next-step (steps/classify facts (get-in facts [:operations %]))) ids)]
-                                 (if (next ids) found (first found))))}))
+                        (reset! (:swept marketplace) nil)
+                        (let [found (runtime/coeffect ::operations/operations-to-propose {:bel/system system} {})]
+                          (doseq [request (map operations/marketplace-operation-intake found)]
+                            (runtime/execute! (merge (:scope request) {:bel/system system           :bel/service ::operations/marketplace-operation-intake
+                                                                       :user-id    (:actor request)})
+                                              (:id request)
+                                              {:command-id (runtime/processor-command-id ::operations/marketplace-operation-intake request)
+                                               :input      (:input request)}))
+                          (count found)))
+     :accept-imports! (fn []
+                        ;; A member checks every pending import entry and submits them together. The number accepted.
+                        (let [found (sort-by :entry-id (filter (comp provenance/import-entry-id? :entry-id) (runtime/coeffect ::entries/pending ctx {})))
+                              input {:selection (mapv #(select-keys % [:entry-id :revision]) found) :order (mapv :entry-id found)}]
+                          (when (seq found)
+                            (let [review (runtime/read-model ctx ::acceptance/inventory-review input)]
+                              (execute! ctx ::acceptance/accept-reviewed-inventory-changes (str "accept-" (random-uuid))
+                                        (merge input {:workspace-id workspace :acceptance-id (str "acc-" (random-uuid)) :fingerprint (:fingerprint review)}))))
+                          (count found)))
+     :propose!        (fn [command-id input]
+                        (execute! as-connector ::operations/propose-imported-operation command-id input))
+     :entry           (fn [id] (some #(when (= id (:entry-id %)) %) (records-of ctx ::entries/entries :entry-id)))
+     :pending         (fn [id] (some #(when (= id (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {})))
+     :import          (fn [id] (some #(when (= id (:source-operation-id %)) %) (records-of ctx ::provenance/imports :source-operation-id)))
+     :balance         (fn [item warehouse]
+                        (let [{:keys [records lines]} (runtime/coeffect ::acceptance/history ctx {})]
+                          (get-in (valuation/replay records lines) [:balances [item warehouse] :quantity] 0)))
+     :finished        (fn [& ids] (let [facts (operations/load-facts ctx c)
+                                        found (mapv #(steps/finished facts (get-in facts [:operations %])) ids)]
+                                    (if (next ids) found (first found))))}))
 
 
 (defn- save!
@@ -265,7 +255,7 @@
   (support/with-store
     (fn [repo _]
       (let [{:keys [observe! intake! pending import balance source-id entry-of]} (setup! repo)]
-        (testing "Given a delivered posting without a handover date, mapped and baselined"
+        (testing "Given a delivered posting without a handover date, mapped"
           (observe! (operation "P1" 1 :occurred-at nil :complete false :missing (observations/write-json ["actual time"])))
           (is (= 1 (intake!)))
           (testing "then a pending Sale missing \"actual time\" is listed"
@@ -301,7 +291,7 @@
   (support/with-store
     (fn [repo _]
       (let [{:keys [observe! intake! pending entry-of]} (setup! repo)]
-        (testing "Given a posting before the cutover, then it is proposed: no cutover gate"
+        (testing "Given a posting dated long before the first sync, then it is proposed"
           (observe! (operation "P0" 1 :occurred-at "2026-10-20T09:00:00Z"))
           (is (= 1 (intake!)))
           (is (= "sale" (:kind (pending (entry-of "P0"))))))))))
@@ -310,8 +300,8 @@
 (deftest nothing-matched-yet
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx intake! source-id classify]} (setup! repo)
-            skus (map #(str (+ 900 %)) (range 12))]
+      (let [{:keys [ctx intake!]} (setup! repo)
+            skus                  (map #(str (+ 900 %)) (range 12))]
         (testing "Given 340 postings naming 12 unmatched listings"
           (seed-all! ctx (concat (for [sku skus] [::sync/external-product-observed (listing sku (str "Listing " sku))])
                                  (for [n (range 340)]
@@ -321,14 +311,13 @@
             (let [imported (filter (comp provenance/import-entry-id? :entry-id) (runtime/coeffect ::entries/pending ctx {}))]
               (is (= 340 (count imported)))
               (is (= (set (map #(str "Listing " %) skus)) (set (map (comp :product-name first :lines) imported))))
-              (is (every? #(nil? (:stock-item-id (first (:lines %)))) imported)))
-            (is (= {"match product" 340} (frequencies (apply classify (map #(source-id (str "U" %)) (range 340))))))))))))
+              (is (every? #(nil? (:stock-item-id (first (:lines %)))) imported)))))))))
 
 
 (deftest fbo-return-received-by-ozon
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx observe! intake! pending classify]} (setup! repo)
+      (let [{:keys [ctx observe! intake! pending]} (setup! repo)
             sale (str c ":fbo-posting:F0")
             return (str c ":return:R1")]
         (testing "Given an FBO return received by Ozon whose sale left warehouse W"
@@ -344,8 +333,7 @@
           (testing "then a pending Customer return is prefilled with W and waits for a member"
             (let [entry (pending (provenance/import-entry-id return))]
               (is (= "customer-return" (:kind entry)))
-              (is (= ["ozon-7"] (map :warehouse-id (:lines entry)))))
-            (is (= "confirm return warehouse" (classify return)))))))))
+              (is (= ["ozon-7"] (map :warehouse-id (:lines entry)))))))))))
 
 
 ;; Propose Imported Operation · rules and rejections
@@ -380,7 +368,7 @@
 (deftest newer-revision-over-an-edit-is-a-conflict
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx observe! intake! propose! pending import source-id entry-of classify]} (setup! repo)
+      (let [{:keys [ctx observe! intake! propose! pending import source-id entry-of]} (setup! repo)
             id (entry-of "P1")]
         (observe! (operation "P1" 1))
         (intake!)
@@ -394,8 +382,7 @@
           (let [entry (pending id)]
             (is (= [2 member [1]] [(:revision entry) (:saved-by entry) (mapv :quantity (:lines entry))]))))
         (testing "and a source conflict is recorded"
-          (is (= [2 1 true] ((juxt :revision :entry-revision :source-conflict) (import (source-id "P1")))))
-          (is (= "resolve conflict" (classify (source-id "P1")))))
+          (is (= [2 1 true] ((juxt :revision :entry-revision :source-conflict) (import (source-id "P1"))))))
         (is (= 0 (intake!)) "recorded once")))))
 
 
@@ -466,7 +453,7 @@
 (deftest unmapped-warehouse-unedited-entry-names-it
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx observe! intake! pending source-id entry-of classify]} (setup! repo)]
+      (let [{:keys [ctx observe! intake! pending source-id entry-of]} (setup! repo)]
         (observe! (operation "P1" 1))
         (observe! (operation "P2" 1 :lines (lines "200" "1")))
         (intake!)
@@ -476,8 +463,7 @@
         (is (= 1 (intake!)) "only the unedited entry follows")
         (testing "the unedited entry names the Ozon warehouse"
           (is (= [["pending" connector 2]] [((juxt :status :saved-by :revision) (pending (entry-of "P1")))]))
-          (is (= [{:warehouse-name "Seller 3"}] (map #(select-keys % [:warehouse-id :warehouse-name]) (:lines (pending (entry-of "P1"))))))
-          (is (= "match warehouse" (classify (source-id "P1")))))
+          (is (= [{:warehouse-name "Seller 3"}] (map #(select-keys % [:warehouse-id :warehouse-name]) (:lines (pending (entry-of "P1")))))))
         (testing "a member's edit is kept"
           (is (= member (:saved-by (pending (entry-of "P2"))))))
         (testing "matched again, it takes the warehouse again"
@@ -638,7 +624,7 @@
 (deftest not-tracked-stock
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx marketplace intake! entry pending import balance source-id entry-of classify]} (setup! repo)
+      (let [{:keys [ctx marketplace intake! entry pending import balance source-id entry-of finished]} (setup! repo)
             ids (mapv #(str "B" %) (range 20))
             rows (fn [] (mapv #(hash-map :source-operation-id (source-id %) :revision 1) ids))]
         (testing "Given 20 operations of a listing the business does not track"
@@ -654,7 +640,7 @@
               (is (every? #(nil? (import (source-id %))) ids))
               (is (= [true "Not tracked" (str member) 1 (entry-of "B0")]
                      ((juxt :aside :reason :set-by :revision :removed-entry-id) (aside-row ctx (source-id "B0")))))
-              (is (= {"set aside" 20} (frequencies (apply classify (map source-id ids)))))
+              (is (= {"set aside" 20} (frequencies (apply finished (map source-id ids)))))
               (is (= 0 (intake!))))
             (testing "stock is unchanged"
               (is (= 10 (balance "blue" "home"))))
@@ -668,14 +654,14 @@
 (deftest new-revision-stays-aside
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx observe! intake! pending source-id entry-of classify]} (setup! repo)]
+      (let [{:keys [ctx observe! intake! pending source-id entry-of finished]} (setup! repo)]
         (observe! (operation "P1" 1))
         (intake!)
         (set-aside! ctx "aside" [{:source-operation-id (source-id "P1") :revision 1}] true)
         (observe! (operation "P1" 2 :lines (lines "100" "2")))
         (is (= 0 (intake!)) "a new source revision keeps the operation aside")
         (is (nil? (pending (entry-of "P1"))))
-        (is (= "set aside" (classify (source-id "P1"))))
+        (is (= "set aside" (finished (source-id "P1"))))
         (is (= :stale (failure #(set-aside! ctx "late" [{:source-operation-id (source-id "P1") :revision 1}] false)))
             "a row reviewed at the old revision is stale")
         (set-aside! ctx "back" [{:source-operation-id (source-id "P1") :revision 2}] false)
@@ -686,7 +672,7 @@
 (deftest discarding-sets-aside
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx marketplace observe! intake! pending import source-id entry-of classify]} (setup! repo)
+      (let [{:keys [ctx marketplace observe! intake! pending import source-id entry-of finished]} (setup! repo)
             id (entry-of "P1")]
         (testing "Given a pending imported entry"
           (observe! (operation "P1" 1))
@@ -698,7 +684,7 @@
             (testing "then its operation is set aside in the same commit"
               (is (= [true (str member) id] ((juxt :aside :set-by :removed-entry-id) (aside-row ctx (source-id "P1")))))
               (is (nil? (import (source-id "P1"))))
-              (is (= "set aside" (classify (source-id "P1")))))
+              (is (= "set aside" (finished (source-id "P1")))))
             (testing "and is not proposed again until brought back"
               (is (= 0 (intake!)))
               (is (nil? (pending id)))
@@ -901,338 +887,3 @@
         (is (= [:validation message]
                (take 2 (rejection #(save! ctx id 1 {:amends "m1#1" :cancel true :reason "wrong"})))))
         (is (= [1 connector] ((juxt :revision :saved-by) (pending id))) "the entry is unchanged")))))
-
-
-;; Board 45 slices 3 and 4 · Check automatic-acceptance eligibility, and Accept the imported operation automatically
-
-
-(defn- auto-input
-  {:malli/schema [:=> [:cat :string [:* :any]] :map]}
-  [source-operation-id & {:keys [revision entry-revision] :or {revision 1 entry-revision 1}}]
-  {:source-operation-id source-operation-id :revision revision
-   :entry-id            (provenance/import-entry-id source-operation-id) :entry-revision entry-revision})
-
-
-(defn- accepted-sources
-  {:malli/schema [:=> [:cat :map] [:set :string]]}
-  [ctx]
-  (set (map :source-operation-id (records-of ctx ::provenance/source-acceptances :source-operation-id))))
-
-
-(defn- eligibility
-  {:malli/schema [:=> [:cat :map :string] [:vector :map]]}
-  [ctx connection-id]
-  (runtime/read-model ctx ::operations/imported-proposals-and-acceptance-eligibility {:connection-id connection-id}))
-
-
-(deftest short-stock
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! pending balance classify source-id entry-of]} (setup! repo)]
-        (testing "Given balance 2"
-          (observe! (operation "P0" 1 :occurred-at "2026-11-05T09:00:00Z" :lines (lines "100" "8")))
-          (intake!)
-          (automatic!)
-          (is (= 2 (balance "red" "home"))))
-        (testing "and an imported Sale of 3"
-          (observe! (operation "P1" 1))
-          (intake!)
-          (is (= [{:entry-id (entry-of "P1") :source-operation-id (source-id "P1") :occurred-at (java.time.Instant/parse "2026-11-10T09:00:00Z")
-                   :eligible false           :failing-conditions  []}]
-                 (eligibility ctx c)))
-          (automatic!)
-          (testing "then it is not accepted and its next step is `fix shortage`"
-            (is (= 2 (balance "red" "home")))
-            (is (some? (pending (entry-of "P1"))))
-            (is (not (contains? (accepted-sources ctx) (source-id "P1"))))
-            (is (= "fix shortage" (classify (source-id "P1"))))))))))
-
-
-(deftest supply
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! pending balance classify]} (setup! repo)
-            id (str c ":supply:S1")]
-        (testing "Given a supply with every fact entered"
-          (observe! (operation "S1" 1 :source-operation-id id :entity-id id :source-revision-id (str id "#1") :kind "supply"
-                               :status "completed" :from-warehouse seller :to-warehouse hub))
-          (is (= 1 (intake!)))
-          (is (= "transfer" (:kind (pending (provenance/import-entry-id id)))))
-          (testing "then it still waits for a member"
-            (is (= 0 (automatic!)))
-            (is (= [false ["kind"]] ((juxt :eligible :failing-conditions) (first (eligibility ctx c)))))
-            (is (= "accept" (classify id)))
-            (is (= [10 10] [(balance "red" "home") (balance "red" "ozon-7")]))
-            (is (empty? (accepted-sources ctx)))))))))
-
-
-(deftest retry
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! accept-auto! balance source-id]} (setup! repo)
-            input (auto-input (source-id "P1"))
-            rows #(count (records-of ctx ::provenance/source-acceptances :source-operation-id))]
-        (observe! (operation "P1" 1))
-        (intake!)
-        (testing "Given a lost response"
-          (let [first-result (accept-auto! "auto-1" input)]
-            (testing "when the same attempt is sent again, then the first result is returned"
-              (is (= first-result (accept-auto! "auto-1" input)))
-              (is (= 7 (balance "red" "home")) "no further effects")
-              (is (= 1 (rows))))))
-        (testing "another attempt at the same source revision is refused: the acceptance id is fixed by it"
-          (is (some? (failure #(accept-auto! "auto-2" input))))
-          (is (= 7 (balance "red" "home")))
-          (is (= 1 (rows))))))))
-
-
-(deftest race-with-a-member
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! accept-auto! balance source-id entry-of]} (setup! repo)
-            id (entry-of "P1")
-            input (auto-input (source-id "P1"))
-            selection {:selection [{:entry-id id :revision 1}] :order [id]}]
-        (observe! (operation "P1" 1))
-        (intake!)
-        (let [review (runtime/read-model ctx ::acceptance/inventory-review selection)
-              ready  (java.util.concurrent.CountDownLatch. 2)
-              plan   acceptance/plan]
-          (testing "Given a member accepts the same entry at the same moment"
-            ;; Both decisions read their facts before either commits.
-            (with-redefs [acceptance/plan (fn [& args]
-                                            (.countDown ready)
-                                            (.await ready 10 java.util.concurrent.TimeUnit/SECONDS)
-                                            (apply plan args))]
-              (let [jobs    [(future (try (accept-auto! "auto" input) (catch Exception error error)))
-                             (future (try (execute! ctx ::acceptance/accept-reviewed-inventory-changes "by-member"
-                                                    (merge selection {:workspace-id workspace :acceptance-id "acc-m" :fingerprint (:fingerprint review)}))
-                                          (catch Exception error error)))]
-                    results (mapv #(deref % 20000 ::timeout) jobs)]
-                (is (not-any? #{::timeout} results))
-                ;; The other is refused; a member's attempt gets a retryable conflict.
-                (is (= 1 (count (filter map? results))) (pr-str (map #(if (map? %) % (ex-data %)) results)))))
-            (testing "then exactly one acceptance wins"
-              (is (= 1 (count (records-of ctx ::provenance/source-acceptances :source-operation-id))))
-              (is (= 1 (count (filter #(= id (:record-id %)) (:records (runtime/coeffect ::acceptance/history ctx {}))))))
-              (is (= 7 (balance "red" "home"))))))))))
-
-
-(deftest paused-just-before
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! accept-auto! balance source-id]} (setup! repo)]
-        (observe! (operation "P1" 1))
-        (intake!)
-        (testing "Given the connection was paused"
-          (seed! ctx ::connections/marketplace-connection-paused
-                 {:connection-id c :sync-state "paused" :reason "manager" :paused-by (str member) :paused-at at})
-          (testing "then nothing is accepted"
-            (is (= :not-eligible (failure #(accept-auto! "auto" (auto-input (source-id "P1"))))))
-            (is (= [:not-eligible ["connection state"]]
-                   (try (accept-auto! "auto-b" (auto-input (source-id "P1"))) nil
-                        (catch clojure.lang.ExceptionInfo error ((juxt :type :conditions) (ex-data error))))))
-            (is (= 0 (automatic!)))
-            (is (= 10 (balance "red" "home")))
-            (is (empty? (accepted-sources ctx)))))))))
-
-
-(deftest one-failure-does-not-block-the-next
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! accept-auto! balance classify source-id]} (setup! repo)]
-        (testing "Given a short sale first and an independent sale after it"
-          (observe! (operation "P1" 1 :lines (lines "100" "11")))
-          (observe! (operation "P2" 1 :occurred-at "2026-11-11T09:00:00Z" :lines (lines "200" "2")))
-          (is (= 2 (intake!)))
-          (is (= :not-eligible (failure #(accept-auto! "auto-p1" (auto-input (source-id "P1"))))))
-          (automatic!)
-          (testing "then the later one is accepted and the short one waits"
-            (is (= #{(source-id "P2")} (accepted-sources ctx)))
-            (is (= [10 8] [(balance "red" "home") (balance "blue" "home")]))
-            (is (= "fix shortage" (classify (source-id "P1"))))))))))
-
-
-(def c2 "00000000-0000-0000-0000-00000000c046")
-
-
-(defn- connect-second!
-  "A second Ozon account in the workspace, its listing 100 confirmed as red and its seller warehouse as Home, with its
-  own baseline on red at Home."
-  {:malli/schema [:=> [:cat :map] :nil]}
-  [ctx]
-  (let [seller-2 (str c2 ":fbs:3")]
-    (seed-all! ctx [[::connections/marketplace-account-connected
-                     {:connection-id     c2       :workspace-id     (str workspace) :provider         "ozon"     :provider-account-id "456"    :account-label "Second"
-                      :secret-ref        "secret" :account-currency "RUB"           :readable-domains "products" :sync-state          "active"
-                      :credentials-state "valid"  :connected-by     (str member)    :connected-at     at}]
-                    [::sync/external-product-observed (listing-of c2 "100" "Mug red")]
-                    [::sync/external-warehouse-observed
-                     {:external-warehouse-id seller-2 :entity-id seller-2 :connection-id c2 :source-id "3" :revision 1
-                      :payload-hash          (apply str (repeat 64 "b"))  :adapter-version "test"     :observed-at    at    :last-observed-at at
-                      :source-revision-id    (str seller-2 "#1")          :name            "Seller 3" :warehouse-type "fbs" :active           true
-                      :facts                 (observations/write-json {})}]
-                    [::warehouses/external-warehouse-mapped (assoc (warehouse-mapped seller-2 "fbs" "home") :connection-id c2)]
-                    [::provenance/cutover-baseline-established
-                     {:baseline-id    (provenance/baseline-id c2 "red" "home") :connection-id c2                 :stock-item-id "red" :warehouse-id "home"
-                      :instant        "2026-11-01T00:00:00Z"                   :record-id     "opening-red-home"
-                      :established-at "2026-11-02T00:00:00Z"}]])
-    (execute! ctx ::products/confirm-product-mapping "confirm-2"
-              {:rows [{:external-product-id (str c2 ":100") :listing-revision 1 :stock-item-id "red" :item-revision 1}]})
-    nil))
-
-
-(deftest two-accounts-short-of-one-item
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! balance source-id]} (setup! repo)
-            other (str c2 ":fbs-posting:Q1")]
-        (connect-second! ctx)
-        (testing "Given balance 3 of red at Home"
-          (observe! (operation "P0" 1 :occurred-at "2026-11-05T09:00:00Z" :lines (lines "100" "7")))
-          (intake!)
-          (automatic!)
-          (is (= 3 (balance "red" "home"))))
-        (testing "and a sale of 2 by each account, both proposed and eligible"
-          (observe! (operation "P1" 1 :lines (lines "100" "2")))
-          (observe! (operation-of c2 "Q1" 1 :occurred-at "2026-11-11T09:00:00Z" :lines (lines "100" "2")))
-          (is (= 2 (intake!)))
-          (is (= [true true] (map :eligible (concat (eligibility ctx c) (eligibility ctx c2))))))
-        (automatic!)
-        (testing "then one is accepted and the other's next step is `fix shortage`"
-          (let [accepted (disj (accepted-sources ctx) (source-id "P0"))
-                step     (fn [connection-id id]
-                           (let [facts (operations/load-facts ctx connection-id)]
-                             (:next-step (steps/classify facts (get-in facts [:operations id])))))]
-            (is (= 1 (count accepted)))
-            (is (= 1 (balance "red" "home")))
-            (is (= "fix shortage" (if (contains? accepted other) (step c (source-id "P1")) (step c2 other))))))))))
-
-
-(deftest never-registers
-  (testing "the command declares no catalogue registration, item change or mapping confirmation"
-    (let [emits (get-in (bel/operations) [:commands ::operations/accept-imported-operation-automatically :emits])]
-      (is (seq emits))
-      (is (not-any? operations/registering emits))
-      (is (not-any? #(= "tover.marketplace.products.model" (namespace %)) emits))))
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! accept-auto! balance source-id]} (setup! repo)
-            plan acceptance/plan]
-        (observe! (operation "P1" 1))
-        (intake!)
-        (testing "an acceptance that would register a record is refused and commits nothing"
-          (with-redefs [acceptance/plan (fn [& args]
-                                          (update (apply plan args) :events conj
-                                                  {:type :tover.catalogues.warehouses.model/warehouse-registered
-                                                   :data {:warehouse-id "new" :name "New" :status "active" :revision 1}}))]
-            (is (= :not-eligible (failure #(accept-auto! "auto" (auto-input (source-id "P1")))))))
-          (is (= 10 (balance "red" "home")))
-          (is (empty? (accepted-sources ctx))))))))
-
-
-(deftest actor-is-the-connector
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! pending balance source-id entry-of]} (setup! repo)]
-        (observe! (operation "P1" 1))
-        (intake!)
-        (is (= [true []] ((juxt :eligible :failing-conditions) (first (eligibility ctx c)))))
-        (is (= 1 (automatic!)))
-        (testing "the Sale is accepted without a member, as the connector"
-          (is (= 7 (balance "red" "home")))
-          (is (nil? (pending (entry-of "P1"))))
-          (let [row        (some #(when (= (source-id "P1") (:source-operation-id %)) %)
-                                 (records-of ctx ::provenance/source-acceptances :source-operation-id))
-                acceptance (some #(when (= (str "auto/" (source-id "P1") "#1") (:acceptance-id %)) %)
-                                 (records-of ctx ::acceptance/acceptances :acceptance-id))]
-            (is (= [(str connector) false (entry-of "P1")] ((juxt :accepted-by :edited :record-id) row)))
-            (is (= connector (:actor acceptance)))
-            (is (= "Ozon · Shop" (:actor-label (first (actors/enrich ctx [{:actor (str (:actor acceptance))}])))))))
-        (testing "and nothing is left to accept"
-          (is (= [] (eligibility ctx c)))
-          (is (= 0 (automatic!))))))))
-
-
-(deftest remapped-product-makes-the-entry-stale
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! accept-auto! pending balance source-id entry-of]} (setup! repo)]
-        (observe! (operation "P1" 1))
-        (intake!)
-        (testing "Given a member moves listing 100 from red to blue before intake replaces the entry"
-          (execute! ctx ::products/change-product-mapping "remap"
-                    {:external-product-id (str c ":100") :mapping-revision 1 :stock-item-id "blue" :item-revision 1})
-          (is (= ["red"] (map :stock-item-id (:lines (pending (entry-of "P1"))))))
-          (testing "then the entry on red is stale, and automatic acceptance accepts nothing"
-            (is (= :stale (failure #(accept-auto! "auto" (auto-input (source-id "P1"))))))
-            (automatic!)
-            (is (empty? (accepted-sources ctx)))
-            (is (= [10 10] [(balance "red" "home") (balance "blue" "home")])))
-          (testing "and once intake proposes it again on blue, blue is sold"
-            (is (= 1 (intake!)))
-            (is (= 1 (automatic!)))
-            (is (= [10 7] [(balance "red" "home") (balance "blue" "home")]))))))))
-
-
-(deftest remapped-warehouse-makes-the-entry-stale
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! automatic! accept-auto! pending balance source-id entry-of]} (setup! repo)]
-        (observe! (operation "P1" 1))
-        (seed-all! ctx (into [[:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id "back" :name "Back room" :status "active" :revision 1}]]
-                             (opening "red" "back")))
-        (intake!)
-        (testing "Given a member moves the seller warehouse from Home to Back room before intake replaces the entry"
-          (execute! ctx ::warehouses/change-warehouse-mapping "remap" {:external-warehouse-id seller :mapping-revision 1 :warehouse-id "back"})
-          (is (= ["home"] (map :warehouse-id (:lines (pending (entry-of "P1"))))))
-          (testing "then the entry at Home is stale, and automatic acceptance accepts nothing"
-            (is (= :stale (failure #(accept-auto! "auto" (auto-input (source-id "P1"))))))
-            (automatic!)
-            (is (empty? (accepted-sources ctx)))
-            (is (= [10 10] [(balance "red" "home") (balance "red" "back")])))
-          (testing "and once intake proposes it again in Back room, Back room is sold from"
-            (is (= 1 (intake!)))
-            (is (= 1 (automatic!)))
-            (is (= [10 7] [(balance "red" "home") (balance "red" "back")]))))))))
-
-
-(defn- sync-to-an-empty-queue!
-  "12 listings matched to items with a cutover of 100 at Home and `n` postings of 1, round-robin over them; intake
-  and automatic acceptance run until both send nothing. Returns `[balance-of-the-first-item rounds]`."
-  {:malli/schema [:=> [:cat :any :int] [:tuple :int :int]]}
-  [repo n]
-  (let [{:keys [ctx intake! automatic! balance]} (setup! repo)
-        skus (mapv #(str (+ 900 %)) (range 12))
-        item #(str "item-" %)
-        quiet (fn [] (loop [rounds 1] (if (and (zero? (intake!)) (zero? (automatic!))) rounds (recur (inc rounds)))))]
-    (seed-all! ctx (concat (for [sku skus]
-                             [:tover.inventory.stock-items.model/stock-item-registered
-                              {:stock-item-id (item sku) :product-id "mug" :variant-label sku :unit "pcs" :condition "regular"
-                               :status        "active"   :revision   1}])
-                           (for [sku skus] [::sync/external-product-observed (listing sku (str "Listing " sku))])
-                           (mapcat #(update-in (opening (item %) "home") [2 1] assoc :quantity-change 100) skus)))
-    (execute! ctx ::products/confirm-product-mapping "match"
-              {:rows (mapv #(hash-map :external-product-id (str c ":" %) :listing-revision 1 :stock-item-id (item %) :item-revision 1) skus)})
-    (seed-all! ctx (for [i (range n)]
-                     [::sync/source-operation-observed
-                      (operation (str "U" i) 1 :lines (lines (nth skus (mod i 12)) "1")
-                                 :occurred-at (str (.plusSeconds (java.time.Instant/parse "2026-11-10T00:00:00Z") (* 60 i))))]))
-    (let [rounds (quiet)]
-      (is (= n (count (records-of ctx ::provenance/source-acceptances :source-operation-id))) "every sale is accepted once")
-      (is (empty? (filter (comp provenance/import-entry-id? :entry-id) (runtime/coeffect ::entries/pending ctx {}))))
-      [(balance (item (first skus)) "home") rounds])))
-
-
-(deftest first-sync-to-an-empty-queue
-  (support/with-store
-    (fn [repo _]
-      (testing "36 postings over 12 matched listings with a cutover: all accepted as the connector, in three rounds"
-        (is (= [(- 100 3) 3] (sync-to-an-empty-queue! repo 36)))))))
-
-
-(deftest ^:perf first-sync-of-340-operations
-  ;; Plan 4 Task 5 Step 5's timing run; skipped by the default suite (`tests.edn`), run with `--focus-meta :perf`.
-  (support/with-store
-    (fn [repo _]
-      (is (= [(- 100 29) 3] (sync-to-an-empty-queue! repo 340)) "29 of the 340 sell listing 900"))))

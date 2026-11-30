@@ -1,20 +1,21 @@
 (ns tover.marketplace.transit-test
-  "Board chapter 46 slice 1 · Read shipments in transit: postings and returns after their cutover, each line with
+  "Board chapter 46 slice 1 · Read shipments in transit: postings and returns, each line with
   its state, whether it counts in the totals, and its actual and observation times. Transit never holds stock: a
   Sale deducts once, delivery deducts nothing more, an accepted Customer return restores once."
   (:require
     [bel.core :as bel]
     [bel.core-test :as bel-test]
     [bel.runtime :as runtime]
+    [bel.store :as store]
     [clojure.test :refer [are deftest is testing use-fixtures]]
     [tover.inventory.acceptance.model :as acceptance]
     [tover.inventory.entries.model :as entries]
     [tover.marketplace.corrections-test :as corrections-test]
     [tover.marketplace.guard-test :as guard-test]
     [tover.marketplace.operations.model :as operations]
-    [tover.marketplace.products.guard :as guard]
     [tover.marketplace.products.model :as products]
     [tover.marketplace.provenance :as provenance]
+    [tover.marketplace.sync.observations :as observations]
     [tover.marketplace.transit.model :as transit]
     [tover.support :as support])
   (:import
@@ -75,12 +76,12 @@
 
 
 (defn- accepted-sale!
-  "P1 observed with `fields`, proposed and accepted automatically."
+  "P1 observed with `fields`, proposed and accepted by a member."
   {:malli/schema [:=> [:cat :map [:* :any]] :nil]}
-  [{:keys [observe! intake! automatic! accepted]} & fields]
+  [{:keys [observe! intake! accept-imports! accepted]} & fields]
   (observe! (apply posting fields))
   (intake!)
-  (is (= 1 (automatic!)))
+  (is (= 1 (accept-imports!)))
   (is (some? (accepted sale)))
   nil)
 
@@ -96,7 +97,6 @@
             (testing "then P is listed as awaiting facts, out of the totals"
               (is (= [[sale "1" "red" 2 "awaiting facts" false]] (rows read)))
               (is (= ["actual time"] (:missing (first (:shipments read)))))
-              (is (= "waiting for Ozon" (:next-step (first (:shipments read)))))
               (is (= {} (:totals read))))
             (testing "and W shows 10"
               (is (= 10 (balance "red" "home"))))))))))
@@ -152,7 +152,6 @@
             (let [read (read-transit ctx)]
               (is (= [[sale "1" "red" 2 "delivered" true] [return "1" "red" 1 "returning" true]] (rows read)))
               (is (= {"delivered" 2 "returning" 1} (:totals read)))
-              (is (= "confirm return warehouse" (:next-step (second (:shipments read)))))
               (is (= {"red" [return]} (transit/blocking-items (:shipments read))))
               (is (= 7 (balance "red" "home")))))
           (testing "When a member accepts the Customer return"
@@ -391,19 +390,32 @@
           (is (= [] (archive-blockers ctx))))))))
 
 
+(defn- suspend!
+  "Listing 100's mapping suspended, as the retired Mapping Guard left some in the store."
+  {:malli/schema [:=> [:cat :map] :any]}
+  [ctx]
+  (let [id      (str c ":100")
+        mapping (get (runtime/coeffect ::products/mappings-by-id ctx {:ids [id]}) id)]
+    (store/with-store (assoc ctx :bel/definitions (bel/operations)) :catalogue :serializable
+      (fn [tx]
+        (runtime/apply-event! tx {:type ::products/product-mapping-suspended
+                                  :data (assoc (select-keys mapping [:external-product-id :connection-id :stock-item-id :listing-revision
+                                                                     :item-revision :identity-basis])
+                                               :mapping-revision-id (str id "#2") :mapping-revision 2 :change "suspended" :state "suspended"
+                                               :reasons (observations/write-json [{:rule "listing-identity-changed" :before "1" :after "2"}])
+                                               :changed-by (str "connector:" c) :changed-at "2026-11-21T00:00:00Z")})))))
+
+
 ;; Transit follows the accepted record, never today's mapping
 
 
 (deftest suspended-mapping-keeps-the-accepted-sale
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx as-connector] :as s} (setup! repo)]
+      (let [{:keys [ctx] :as s} (setup! repo)]
         (accepted-sale! s :status "delivering" :terminal false :quantity "2")
-        (testing "Given the Mapping Guard suspended listing 100 after the Sale was accepted"
-          (runtime/execute! as-connector ::guard/suspend-product-mapping
-                            {:command-id "suspend"
-                             :input      {:external-product-id (str c ":100") :mapping-revision 1
-                                          :reasons             [{:rule "listing-identity-changed" :before "1" :after "2"}]}})
+        (testing "Given listing 100's mapping suspended after the Sale was accepted"
+          (suspend! ctx)
           (let [read (read-transit ctx)]
             (testing "then the posting is still travelling with the accepted item"
               (is (= [[sale "1" "red" 2 "travelling" true]] (rows read)))
@@ -444,16 +456,6 @@
             (is (= [[sale "1" "red" 2 "travelling" true]] (rows (read-transit ctx))))))))))
 
 
-(defn- suspend!
-  "The Mapping Guard suspends listing 100, as the connector does."
-  {:malli/schema [:=> [:cat :map] :any]}
-  [as-connector]
-  (runtime/execute! as-connector ::guard/suspend-product-mapping
-                    {:command-id "suspend"
-                     :input      {:external-product-id (str c ":100") :mapping-revision 1
-                                  :reasons             [{:rule "listing-identity-changed" :before "1" :after "2"}]}}))
-
-
 (defn- remap!
   "A member moves listing 100 from red to blue."
   {:malli/schema [:=> [:cat :map] :any]}
@@ -492,7 +494,7 @@
   (support/with-store
     (fn [repo _]
       (testing "Given listing 100 suspended after the Sale of 2 red mugs, then a return of 1 of them"
-        (return-follows-the-sale repo (fn [{:keys [as-connector]}] (suspend! as-connector)))))))
+        (return-follows-the-sale repo (fn [{:keys [ctx]}] (suspend! ctx)))))))
 
 
 (deftest a-line-added-at-acceptance-has-its-own-key

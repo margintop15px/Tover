@@ -1,26 +1,19 @@
 (ns tover.marketplace.guard-test
-  "Board chapter 42 · the Mapping Guard (slices 9, a, b): the rules over given facts, Suspend Product Mapping
-  decisions, and the processor through a store from confirmation to suspension, reconfirmation and remapping."
+  "Board chapter 42 · the Mapping Guard's rules over given facts."
   (:require
     [bel.core :as bel]
     [bel.core-test :as bel-test]
     [bel.runtime :as runtime]
-    [bel.store :as store]
-    [clojure.test :refer [deftest is testing use-fixtures]]
+    [clojure.test :refer [deftest is use-fixtures]]
     [tover.catalogues.products.model]
     [tover.catalogues.stores.model]
     [tover.catalogues.warehouses.model]
     [tover.inventory.stock-items.model]
-    [tover.marketplace.connections.model :as connections]
     [tover.marketplace.products.candidates :as candidates]
     [tover.marketplace.products.guard :as guard]
-    [tover.marketplace.products.model :as products]
-    [tover.marketplace.sync.model :as sync]
     [tover.marketplace.sync.observations :as observations]
     [tover.support :as support]
-    [tover.workspaces.currency.model])
-  (:import
-    [java.time Instant]))
+    [tover.workspaces.currency.model]))
 
 
 (defn register
@@ -162,190 +155,21 @@
       "an archived product archives its items"))
 
 
-;; Slice a · Suspend the mapping
-
-
-(def connector (sync/connector-actor c))
-(def pack {:rule "listing-identity-changed" :before "1" :after "2"})
-(def moved {:rule "barcode-moved" :before "4600000000017 · Mug" :after "4600000000017 · Plate"})
-
-
-(defn suspend
-  {:malli/schema [:=> [:cat :map [:* :any]] :map]}
-  [input & {:as facts}]
-  (runtime/decide ::guard/suspend-product-mapping
-                  (merge {:scope support/scope :actor connector :now (Instant/parse at) :mappings {id mapping}} facts)
-                  (merge {:external-product-id id :mapping-revision 1 :reasons [pack]} input)))
-
-
-(defn suspended-data
-  {:malli/schema [:=> [:cat :map] [:maybe :map]]}
-  [plan]
-  (some #(when (= ::products/product-mapping-suspended (:type %)) (:data %)) (:events plan)))
-
-
-(defn rejection
-  {:malli/schema [:=> [:cat [:fn fn?]] [:maybe :keyword]]}
-  [f]
-  (try (f) nil (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))
-
-
-(deftest suspend-keeps-the-basis-and-names-the-reasons
-  (let [data (suspended-data (suspend {}))]
-    (is (= {:mapping-revision 2       :mapping-revision-id (str id "#2")        :state "suspended" :change "suspended"
-            :stock-item-id    "mug-1" :changed-by          (str "connector:" c)}
-           (select-keys data [:mapping-revision :mapping-revision-id :state :change :stock-item-id :changed-by])))
-    (is (= (:identity-basis mapping) (:identity-basis data)))
-    (is (= [pack] (observations/read-json (:reasons data))))))
-
-
-(deftest suspend-rejections
-  (is (= :stale (rejection #(suspend {:mapping-revision 2}))) "the mapping changed since it was compared")
-  (is (= :stale (rejection #(suspend {} :mappings {}))))
-  (is (= :stale (rejection #(suspend {} :mappings {id (assoc mapping :state "removed")}))))
-  (is (= :not-permitted (rejection #(suspend {} :actor (sync/connector-actor "00000000-0000-0000-0000-00000000c002"))))
-      "the connector acts for its own connection only"))
-
-
-(deftest already-suspended-gains-the-new-reason
-  (let [suspended (assoc mapping :state "suspended" :mapping-revision 2 :reasons (observations/write-json [moved]))]
-    (is (= [moved pack]
-           (observations/read-json (:reasons (suspended-data (suspend {:mapping-revision 2 :reasons [moved pack]}
-                                                                      :mappings {id suspended}))))))
-    (is (empty? (:events (suspend {:mapping-revision 2 :reasons [moved]} :mappings {id suspended})))
-        "a reason it already names adds nothing")))
-
-
-;; Through a store: processor, reconfirmation, remapping and the suspended read
-
-
-(defn seed!
-  {:malli/schema [:=> [:cat :map :keyword :map] :nil]}
-  [ctx type data]
-  (store/with-store (assoc ctx :bel/definitions (bel/operations)) :catalogue :serializable
-    #(runtime/apply-event! % {:type type :data data})))
-
-
-(defn observed
-  {:malli/schema [:=> [:cat :int :string] :map]}
-  [revision pack]
-  {:external-product-id id :entity-id id :connection-id c :source-id "1" :revision revision
-   :payload-hash        (apply str (repeat 64 (str revision))) :adapter-version "test" :observed-at at :last-observed-at at
-   :source-revision-id  (str id "#" revision) :name "Mug" :archived false :unit-and-pack pack
-   :identifiers         (observations/write-json [{:type "barcode" :value "4600000000017" :active true}])
-   :attributes          (observations/write-json [])
-   :facts               (observations/write-json {:base {:name "Mug"}})})
-
-
-(defn setup!
-  "A connected workspace with Mug (mug-1, mug-2) and listing 1 confirmed to mug-1. Returns the tools."
-  {:malli/schema [:=> [:cat :any] :map]}
-  [repo]
-  (let [marketplace {:dirty (atom {}) :swept (atom nil)}
-        system      (support/bel-system {:repo repo :marketplace marketplace})
-        ctx         (runtime/prepare-context {:bel/system  system :repo repo :workspace-id workspace :user-id member
-                                              :memberships [{:workspace-id workspace :role :member}]})]
-    (seed! ctx ::connections/marketplace-account-connected
-           {:connection-id     c        :workspace-id     (str workspace) :provider         "ozon"     :provider-account-id "123"    :account-label "Shop"
-            :secret-ref        "secret" :account-currency "RUB"           :readable-domains "products" :sync-state          "active"
-            :credentials-state "valid"  :connected-by     (str member)    :connected-at     at})
-    (seed! ctx :tover.catalogues.products.model/product-registered {:product-id "mug" :name "Mug" :status "active" :revision 1})
-    (doseq [item ["mug-1" "mug-2"]]
-      (seed! ctx :tover.inventory.stock-items.model/stock-item-registered
-             {:stock-item-id item :product-id "mug" :unit "pcs" :condition "regular" :status "active" :revision 1}))
-    (seed! ctx :tover.inventory.stock-items.model/stock-item-barcode-assigned
-           {:barcode-id "b1" :stock-item-id "mug-1" :barcode "4600000000017"})
-    (seed! ctx ::sync/external-product-observed (observed 1 "1"))
-    (runtime/execute! ctx ::products/confirm-product-mapping
-                      {:command-id "confirm-1" :input {:rows [{:external-product-id id :listing-revision 1 :stock-item-id "mug-1" :item-revision 1}]}})
-    {:ctx         ctx
-     :marketplace marketplace
-     :guard!      (fn []
-                    ;; As `runtime/run-processors!` runs this processor, with a full sweep each time.
-                    (reset! (:swept marketplace) nil)
-                    (let [found (runtime/coeffect ::guard/mappings-to-suspend {:bel/system system} {})]
-                      (doseq [request (map guard/mapping-guard found)]
-                        (runtime/execute! (merge (:scope request) {:bel/system system :bel/service ::guard/mapping-guard :user-id (:actor request)})
-                                          (:id request)
-                                          {:command-id (runtime/processor-command-id ::guard/mapping-guard request) :input (:input request)}))
-                      (count found)))
-     :details     #(runtime/read-model ctx ::products/mapping-details-and-source-evidence {:external-product-id id})
-     :suspended   #(:rows (runtime/read-model ctx ::guard/suspended-mappings-awaiting-review {:connection-id c}))}))
-
-
-(deftest running-twice-emits-once
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx guard! details suspended]} (setup! repo)]
-        (is (= 0 (guard!)) "a fresh confirmation matches no rule")
-        (seed! ctx ::sync/external-product-observed (observed 2 "2"))
-        (is (= 1 (guard!)))
-        (is (= 0 (guard!)) "the second run finds nothing new")
-        (is (= [["mapped" 1] ["suspended" 2]] (mapv (juxt :change :mapping-revision) (:history (details)))))
-        (is (= "suspended" (:state (details))))
-        (testing "Slice b · the suspended read names the change and the item"
-          (is (= [{:external-product-id id :name                   "Mug" :listing-revision 2 :mapping-revision 2
-                   :stock-item          {:stock-item-id "mug-1" :product-name "Mug"}
-                   :reasons             [pack] :waiting-operations nil}]
-                 (mapv #(dissoc % :suspended-at) (suspended)))
-              "this store has no imported operations' reads: the waiting count is unknown, never 0"))))))
-
-
-(deftest reconfirm-makes-current-values-the-basis
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx guard! details suspended]} (setup! repo)]
-        (seed! ctx ::sync/external-product-observed (observed 2 "2"))
-        (guard!)
-        (runtime/execute! ctx ::products/reconfirm-product-mapping
-                          {:command-id "reconfirm-1"
-                           :input      {:external-product-id id :mapping-revision 2 :listing-revision 2 :item-revision 1}})
-        (is (= 0 (guard!)) "pack 2 is the basis now")
-        (is (= {:state "confirmed" :pack "2"}
-               (let [m (:mapping (details))] {:state (:state m) :pack (get-in m [:identity-basis :pack])})))
-        (is (= [] (suspended)))))))
-
-
-(deftest remap-clears-reasons
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx guard! details suspended]} (setup! repo)]
-        (seed! ctx ::sync/external-product-observed (observed 2 "2"))
-        (guard!)
-        (runtime/execute! ctx ::products/change-product-mapping
-                          {:command-id "change-1" :input {:external-product-id id :mapping-revision 2 :stock-item-id "mug-2" :item-revision 1}})
-        (is (= {:state "confirmed" :stock-item-id "mug-2"} (select-keys (:mapping (details)) [:state :stock-item-id :reasons])))
-        (is (= 0 (guard!)))
-        (is (= [] (suspended)))))))
-
-
 ;; Fails closed on long values and unreadable bases
 
 
-(deftest long-values-and-many-attributes-still-suspend
+(deftest long-values-and-many-attributes-are-fitted
   (let [long-value (apply str (repeat 2500 "x"))
         attributes (into [{:attribute-id "10096" :values [{:value long-value}]}]
                          (for [n (range 250)] {:attribute-id (str "9" n) :values [{:value "v"}]}))
-        found      (guard/fit (reasons #(assoc % :attributes attributes :revision 2) identity))
-        plan       (suspend {:reasons found})]
+        found      (guard/fit (reasons #(assoc % :attributes attributes :revision 2) identity))]
     (is (= guard/max-reasons (count found)))
     (is (= "+152 more" (:after (peek found))) "251 attribute changes: 99 kept, the rest merged")
     (is (every? #(<= (count (or (:after %) "")) guard/max-text) found))
-    (is (= \… (last (:after (first found)))) "a long value is cut and marked")
-    (is (= "suspended" (:state (suspended-data plan))))
-    (is (= found (observations/read-json (:reasons (suspended-data plan)))))
-    (is (nil? (guard/suspended-reasons (assoc mapping :state "suspended" :reasons (:reasons (suspended-data plan))) found))
-        "the fitted reasons are not new the next time")))
+    (is (= \… (last (:after (first found)))) "a long value is cut and marked")))
 
 
-(deftest unreadable-basis-suspends-and-never-stops-the-others
-  (let [other   (assoc listing :external-product-id (str c ":2") :unit-and-pack "2")
-        corrupt (assoc mapping :identity-basis "{not json" :reasons "[also not")
-        fine    (assoc mapping :external-product-id (str c ":2"))
-        found   (guard/pending {:listings [listing other] :mappings {id corrupt (str c ":2") fine} :catalogue catalogue}
-                               (str workspace) c)]
-    (is (= [id (str c ":2")] (mapv :external-product-id found)))
-    (is (some #{{:rule "listing-identity-changed" :before nil :after "1"}} (:reasons (first found)))
-        "an unreadable basis is empty, so the listing differs from it")
-    (is (= "suspended" (:state (suspended-data (suspend {:reasons (:reasons (first found))} :mappings {id corrupt}))))
-        "unreadable stored reasons count as none")))
+(deftest unreadable-basis-differs-from-the-listing
+  (is (some #{{:rule "listing-identity-changed" :before nil :after "1"}}
+            (guard/reasons {:listing listing :catalogue catalogue} (assoc mapping :identity-basis "{not json")))
+      "an unreadable basis is empty, so the listing differs from it"))

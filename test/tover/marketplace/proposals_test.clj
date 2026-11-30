@@ -291,7 +291,7 @@
 
 
 (deftest posting-without-handover-time
-  (testing "a delivered posting without a handover date, mapped and baselined: a Sale missing the actual time"
+  (testing "a delivered posting without a handover date, mapped: a Sale missing the actual time"
     (let [{:keys [entry missing]} (proposal (assoc handed-over-posting :occurred-at nil :handed-over-at nil :complete false
                                                    :missing (observations/write-json ["actual time"])))]
       (is (= "sale" (:kind entry)))
@@ -302,7 +302,7 @@
 (deftest no-baseline-still-proposed
   (testing "an operation older than any baseline, or without one, is proposed"
     (is (= "sale" (get-in (proposal (assoc handed-over-posting :occurred-at "2026-10-30T09:00:00Z")) [:entry :kind])))
-    (is (= "transfer" (get-in (proposal (dissoc facts :baselines) supply) [:entry :kind])))))
+    (is (= "transfer" (get-in (proposal facts supply) [:entry :kind])))))
 
 
 (deftest nothing-matched-yet

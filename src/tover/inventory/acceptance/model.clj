@@ -388,8 +388,8 @@
 (defn fingerprint
   "What the review saw: the selection and order, the selected entries, referenced and same-named catalogue records
   (suppliers and stores included), owners of the barcodes and articles used, accepted lines on the affected pairs with
-  every revision of their records, the revisions of the amended records, the currency, and the import rows, source
-  acceptances and baselines of the selection. `replaced` are the accepted lines of the amended records."
+  every revision of their records, the revisions of the amended records, the currency, and the import rows and source
+  acceptances of the selection. `replaced` are the accepted lines of the amended records."
   {:malli/schema [:=> [:cat :map Selection [:sequential :map] [:sequential :map] [:sequential :map]] :string]}
   [{:keys [products warehouses stock-items barcodes history currency entries suppliers] :as facts} selection lines changes replaced]
   (let [ids      (fn [k] (set (concat (keep k lines) (keep k changes))))
@@ -581,9 +581,6 @@
    :move-conflict         [:move-conflict "The move would make a value belong to two products."]
    :restore-needs-product [:restore-needs-product "Restore the product first."]
    :archive-blocked       [:archive-blocked "The item has stock or other pending work."]
-   :cutover-date-fixed    [:cutover-date-fixed "Cutover date is fixed"]
-   :baseline-exists       [:baseline-exists "This stock already has a cutover baseline."]
-   :baseline-cancelled    [:baseline-cancelled "A cutover baseline cannot be cancelled."]
    :fbo-warehouse-taken   [:validation "Already used for another Ozon warehouse."]
    :already-accepted      [:already-accepted "This operation is already accepted."]})
 
@@ -641,8 +638,7 @@
                                               (update stock-item-id merge (select-keys data [:unit :variant-label :revision]))))
                                     (by :stock-item-id (:stock-items (:catalogue facts)))
                                     item-events)
-          ;; Each accepted scope's baseline, each accepted source operation, and the links its lines resolve, are
-          ;; recorded in the same commit.
+          ;; Each accepted source operation and the links its lines resolve are recorded in the same commit.
           provenance-events (provenance/acceptance-events (assoc (:provenance (review-input facts)) :items items)
                                                           picked lines (:records records) actor now)]
       {:events (vec (concat
@@ -673,7 +669,7 @@
              ::stock-items/stock-item-barcode-removed
              :tover.catalogues.products.model/product-registered :tover.catalogues.warehouses.model/warehouse-registered
              :tover.catalogues.suppliers.model/supplier-registered
-             :tover.inventory.entries.model/shared-inventory-entry-accepted ::provenance/cutover-baseline-established
+             :tover.inventory.entries.model/shared-inventory-entry-accepted
              ::provenance/source-operation-accepted ::provenance/source-correction-accepted
              :tover.marketplace.products.model/external-product-mapped :tover.marketplace.products.model/product-mapping-changed
              :tover.marketplace.warehouses.model/external-warehouse-mapped

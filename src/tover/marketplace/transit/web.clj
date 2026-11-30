@@ -15,7 +15,6 @@
     [tover.identity.access :as access]
     [tover.inventory.operations.web :as operations]
     [tover.marketplace.connections.model :as connections]
-    [tover.marketplace.cutover.web :as cutover-web]
     [tover.marketplace.grid :as grid]
     [tover.marketplace.moves.web :as moves-web]
     [tover.marketplace.products.web :as products-web]
@@ -99,29 +98,27 @@
    {:key :state :label "State" :type :text :width 130}
    {:key :counted :label "In totals" :type :text :width 90}
    {:key :actual-time :label "Actual time" :type :text :width 190}
-   {:key :observed-at :label "Observed by Tover" :type :text :width 190}
-   {:key :next-step :label "Next step" :type :text :width 190}])
+   {:key :observed-at :label "Observed by Tover" :type :text :width 190}])
 
 
 (defn rows
   "One row per shipment line of `shipments`, opening the shipment's details."
   {:malli/schema [:=> [:cat ifn? [:sequential transit/Shipment]] [:vector grid/Row]]}
   [label shipments]
-  (vec (for [{:keys [source-operation-id connection-id line-key stock-item-id quantity state counted actual-time observed-at missing next-step]}
+  (vec (for [{:keys [source-operation-id connection-id line-key stock-item-id quantity state counted actual-time observed-at missing]}
              shipments]
          (cond-> {:id    (str source-operation-id "|" line-key) :revision 1 :label (label stock-item-id stock-item-id) :selectable? false
                   :href  (shipment-path connection-id source-operation-id)
-                  :cells {:shipment  (provenance/shipment-label source-operation-id) :item        (label stock-item-id stock-item-id)
-                          :quantity  (some-> quantity str) :state (i18n/t (state-labels state state))
-                          :counted   (i18n/t (if counted "Yes" "No"))                :actual-time actual-time :observed-at observed-at
-                          :next-step (operations/step-label next-step)}}
+                  :cells {:shipment (provenance/shipment-label source-operation-id) :item        (label stock-item-id stock-item-id)
+                          :quantity (some-> quantity str) :state (i18n/t (state-labels state state))
+                          :counted  (i18n/t (if counted "Yes" "No"))                :actual-time actual-time :observed-at observed-at}}
            (seq missing) (assoc :findings {:state (i18n/t "Missing: {facts}" {:facts (str/join ", " (map i18n/t missing))})})))))
 
 
 (defn- labels
   {:malli/schema [:=> [:cat :map] ifn?]}
   [context]
-  (cutover-web/names (runtime/read-model context :tover.inventory.references/draft-catalogue {})))
+  (moves-web/names (runtime/read-model context :tover.inventory.references/draft-catalogue {})))
 
 
 (defn table

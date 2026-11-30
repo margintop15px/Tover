@@ -94,7 +94,7 @@
   (units or amount), then in Preview the row's occurrence time and reason, and the row actions. Outside Preview the row
   is read-only: its actions are History and Edit, which opens it in Preview. Preview is always in units."
   {:malli/schema [:=> [:cat :map :map] :map]}
-  [{:keys [mode currency warehouses preview? stores fixed?] :or {fixed? (constantly false)}}
+  [{:keys [mode currency warehouses preview? stores]}
    {:keys [id className product-cells label label-cell details details-editable? base locked? accepted lines item correction correction-id
            default-warehouse operations replaced]}]
   (let [money?      (and (= "money" mode) (not preview?))
@@ -117,9 +117,7 @@
         ;; A pending amendment of an accepted opening replaces its accepted lines (chapter 14 § Opening amendment).
         pend-q      (- (reduce + 0 (keep (comp decimal :quantity) lines)) (:quantity replaced 0))
         amending    (filter :amends lines)
-        ;; A baseline's opening keeps its warehouse and date (chapter 44): it is amended in its own cell only.
-        mover       (when (and (= 1 (count amending)) (not (fixed? (first amending)))) (first amending))
-        date-fixed? (or (some fixed? lines) (and correction (fixed? correction)))
+        mover       (when (= 1 (count amending)) (first amending))
         costs       (distinct (keep (comp decimal :unit-cost) lines))
         pend-v      (- (reduce + 0M (for [l lines :let [q (decimal (:quantity l)) c (decimal (:unit-cost l))] :when (and q c)] (* q c)))
                        (:value replaced 0M))
@@ -197,8 +195,6 @@
                      "reason"      (or (:reason (first lines)) (:reason correction))}
         describe    (fn [path editor]
                       (cond
-                        (and date-fixed? (= "occurred-at" path))
-                        {:value (or (described path) "") :readOnly true :title (i18n/t "Cutover date is fixed")}
                         (seq row-entries)
                         {:value  (or (described path) "") :editor editor
                          :target {:type "stock-describe-row" :id id :rowId id :path path :field path :entries row-entries}}
@@ -360,12 +356,6 @@
                        (i18n/t "The move conflicts with {p0}, kept by {p1}." {:p0 what :p1 (get item other other)})
                        (i18n/t "The move conflicts with {p0}." {:p0 what})))
     :field-conflict (i18n/t "Another pending entry changes this field.")
-    ;; Chapter 44 · Cutover Review: the observation frozen with a pending cutover entry and what it changes.
-    :cutover (let [{:keys [observed-quantity proposed-quantity balance difference]} related]
-               (i18n/t "Cutover: observed {observed}, proposed {proposed}, difference {difference} from Tover's {balance} at proposal."
-                       {:observed   (if observed-quantity (str observed-quantity) "—") :proposed proposed-quantity
-                        :difference (cond->> (str (abs difference)) (pos? difference) (str "+") (neg? difference) (str "−"))
-                        :balance    (or balance 0)}))
     (i18n/t (problem-text code "Check this value."))))
 
 
@@ -483,11 +473,10 @@
   "The stock table as one grid: a row per stock item under its product (merged with the product's category), its store,
   the item's details, a column per warehouse, Total and the row actions. Outside Preview it is read-only; Edit opens a
   row in Preview (`:editing` in the scope), where every cell is editable and each product offers a new stock item row.
-  Pending openings and corrections show in their cells. Draft `findings` mark the cells they concern, and so does
-  each pending cutover entry of `:cutover` (`provenance/review-rows`) with its observation; `:sort`,
+  Pending openings and corrections show in their cells. Draft `findings` mark the cells they concern; `:sort`,
   `:direction` and `:filters` order and narrow the products."
   {:malli/schema [:=> [:cat :map [:map [:mode [:enum "units" "money"]]]] :map]}
-  [{:keys [warehouses products currency]} {:keys [mode scope entries findings stock-items categories stores cutover baseline-records] :as options}]
+  [{:keys [warehouses products currency]} {:keys [mode scope entries findings stock-items categories stores] :as options}]
   (let [{:keys [productId itemId productName newRow pending addTo newRowId]} scope
         editing (set (:editing scope))
         lines (pending-lines (filter #(= "opening" (:kind % "opening")) entries))
@@ -505,14 +494,10 @@
         replaced (update-vals (group-by :stock-item-id (for [{:keys [kind replaces]} entries :when (= "opening" kind) l replaces] l))
                               (fn [ls] {:quantity (reduce + 0 (keep :quantity-change ls))
                                         :value    (reduce + 0M (for [l ls :when (:unit-cost l)] (* (:quantity-change l 0) (bigdec (:unit-cost l)))))}))
-        ;; A pending cutover correction keeps its scope and instant (chapter 44), so outside the connection's Cutover
-        ;; Review a new count of the row opens a Correction of its own; the cutover entry still keeps its row shown.
-        cutover? #(and (not (:cutover scope)) (provenance/cutover-entry? (:entry-id %)))
-        corrected (into {} (for [{:keys [lines changes] :as c} (reverse (remove cutover? corrections))
+        corrected (into {} (for [{:keys [lines changes] :as c} (reverse corrections)
                                  :let [item (or (:stock-item-id (first lines)) (:stock-item-id (first changes)))]
                                  :when item]
                              [item c]))
-        held (into #{} (comp (filter cutover?) (keep (comp :stock-item-id first :lines))) corrections)
         known (set (map :id warehouses))
         warehouses (cond-> (vec warehouses)
                      (not-every? (comp known :warehouse-id) lines) (conj {:id no-warehouse :name (i18n/t "No warehouse")}))
@@ -521,11 +506,7 @@
         group-of #(or (:product-id %) (str "name:" (key (:product-name %))))
         new-lines (group-by group-of (remove :stock-item-id lines))
         preview? (boolean pending)
-        ;; Chapter 44: a cutover entry and an amendment of a baseline's opening keep their date and warehouse.
-        baseline-records (set baseline-records)
-        fixed? (fn [{:keys [entry-id amends]}]
-                 (or (provenance/cutover-entry? entry-id) (boolean (some-> amends provenance/record-id baseline-records))))
-        ctx {:mode mode :currency currency :warehouses warehouses :preview? preview? :stores stores :fixed? fixed?}
+        ctx {:mode mode :currency currency :warehouses warehouses :preview? preview? :stores stores}
         category-name (into {} (map (juxt :category-id :name)) categories)
         choices (fn [rows id-key] (into [{:value "" :label ""}]
                                         (for [r (sort-by (comp records/name-key :name) rows) :when (= "active" (:status r))]
@@ -571,7 +552,6 @@
                                              :operations    (group-by :warehouse-id (operations stock-item-id))
                                              :replaced      (replaced stock-item-id)
                                              :item          (assoc item :product-id product-id) :correction correction
-                                             :held?         (contains? held stock-item-id)
                                              :correction-id (or (:entry-id correction) (str "correction-" (random-uuid)))})
                                           (when-not itemId (new-rows product-id #(hash-map "product-id" product-id "variant" %)))
                                           (when (and (blank? product-id) (not archived?)) [(blank-row product-id {"product-id" product-id} taken)]))]
@@ -597,7 +577,7 @@
                   :rows  [(blank-row "new" {"product" productName} #{})]}])
         ;; The product being created comes first; it does not filter the table.
         named? (fn [{:keys [named]}] (and productName named (= (key productName) (key named))))
-        real? (fn [row] (or (seq (:lines row)) (:correction row) (:held? row) (editing (:id row))))
+        real? (fn [row] (or (seq (:lines row)) (:correction row) (editing (:id row))))
         groups (cond->> (let [all (concat created fresh existing)] (concat (filter named? all) (remove named? all)))
                  preview? (keep (fn [{:keys [id rows named] :as group}]
                                   (when (or named (some real? rows) (editing (str "product:" id)) (some #(= newRowId (:id %)) rows))
@@ -641,10 +621,7 @@
                             column-keys
                             ;; What blocks review marks its cell too, so a refused Submit points at what to fill in.
                             (concat findings (for [{:keys [entry-id blockers]} entries b blockers :when (:line-id b)]
-                                               (assoc b :entry-id entry-id :level :error))
-                                    ;; Chapter 44 · Cutover Review: observed, proposed and the difference on the entry's cell.
-                                    (for [{:keys [entry-id line-id] :as row} cutover]
-                                      {:entry-id entry-id :line-id line-id :field :quantity :level :info :code :cutover :related row}))
+                                               (assoc b :entry-id entry-id :level :error)))
                             row-of names)
         merges (second (reduce (fn [[start acc] group]
                                  [(+ start (count group))
@@ -821,15 +798,10 @@
    (let [table     (read-or-nil context ::stock/stock-table (cond-> {:hide-empty? hide-empty?} show-archived? (assoc :show-archived? true)))
          work      (read-or-nil context ::entries/pending-entries {})
          catalogue (read-or-nil context ::references/draft-catalogue {})
-         cutover   (read-or-nil context ::provenance/cutover-review {})
-         ;; Chapter 44 · Cutover Review: the scope's `:cutover` connection narrows the draft to its cutover entries.
-         entries   (if-let [cid (:cutover scope)]
-                     (filterv #(str/starts-with? (:entry-id %) (provenance/entry-prefix cid)) (:entries work))
-                     (:entries work))]
+         entries   (:entries work)]
      (when (and table work catalogue)
        (assoc (stock-grid table (merge order {:mode        mode :scope scope :entries entries :findings (:findings work)
-                                              :cutover     (:rows cutover)          :baseline-records (:baseline-records cutover)
-                                              :stock-items (:stock-items catalogue) :categories       (:categories catalogue)
+                                              :stock-items (:stock-items catalogue) :categories (:categories catalogue)
                                               :stores      (:stores catalogue)}))
               ;; Move offers every active product, also those the table hides for having no stock items.
               :moveTargets (vec (for [{:keys [product-id name status]} (sort-by (comp records/name-key :name) (:products catalogue))
@@ -1053,11 +1025,9 @@
 
 (defn query-page
   {:malli/schema [:=> [:cat :map :map] :map]}
-  [{:keys [request] :as context} {:keys [cutover]}]
-  (let [scope (when cutover {:pending true :cutover cutover})]
-    (cond-> {:workspace-id (get-in request [:tover/identity :workspace-id])
-             :model        (table-model context "units" true scope)}
-      scope (assoc :scope scope))))
+  [{:keys [request] :as context} _]
+  {:workspace-id (get-in request [:tover/identity :workspace-id])
+   :model        (table-model context "units" true nil)})
 
 
 (defn mode-switch
@@ -1080,24 +1050,23 @@
 
 (defn workbench
   {:malli/schema [:=> [:cat :map] schema/Hiccup]}
-  [{:keys [workspace-id model scope]}]
+  [{:keys [workspace-id model]}]
   (let [options {:requestCancellation "cleanup" :retry "never" :retryMaxCount 0}]
     [:stock-workbench.stock-workbench.catalogue-workbench
-     (cond-> {:data-workspace-id       (str workspace-id)
-              :data-model              (json model)
-              :data-on:stock-query     (->expr (.catch (@view ::table evt.detail ~options) (fn [_] (.requestFailed el "table"))))
-              :data-on:stock-suggest   (->expr (.catch (@view ::suggest evt.detail ~options) (fn [_] (.requestFailed el "suggest"))))
-              :data-on:stock-review    (->expr (.catch (@view ::review evt.detail ~options) (fn [_] (.requestFailed el "review"))))
-              :data-on:stock-history   (->expr (.catch (@view ::history evt.detail ~options) (fn [_] (.requestFailed el "history"))))
-              :data-on:stock-save      (->expr (.catch (@action ::save-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
-              :data-on:stock-describe  (->expr (.catch (@action ::describe-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
-              :data-on:stock-amend     (->expr (.catch (@action ::amend-opening evt.detail ~options) (fn [_] (.requestFailed el "save"))))
-              :data-on:stock-discard   (->expr (.catch (@action ::discard-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
-              :data-on:stock-accept    (->expr (.catch (@action ::accept evt.detail ~options) (fn [_] (.requestFailed el "save"))))
-              :data-signals__ifmissing (json {:_stockTableJson   "null" :_stockSuggestJson "null" :_stockReviewJson "null"
-                                              :_stockHistoryJson "null" :_stockSaveJson    "null" :inventoryChanged ""})
-              :data-effect             "el.tableResponse=JSON.parse($_stockTableJson); el.suggestResponse=JSON.parse($_stockSuggestJson); el.reviewResponse=JSON.parse($_stockReviewJson); el.historyResponse=JSON.parse($_stockHistoryJson); el.saveResponse=JSON.parse($_stockSaveJson); el.changed=$inventoryChanged"}
-       scope (assoc :data-scope (json scope) :data-scope-label (i18n/t "Cutover entries")))
+     {:data-workspace-id       (str workspace-id)
+      :data-model              (json model)
+      :data-on:stock-query     (->expr (.catch (@view ::table evt.detail ~options) (fn [_] (.requestFailed el "table"))))
+      :data-on:stock-suggest   (->expr (.catch (@view ::suggest evt.detail ~options) (fn [_] (.requestFailed el "suggest"))))
+      :data-on:stock-review    (->expr (.catch (@view ::review evt.detail ~options) (fn [_] (.requestFailed el "review"))))
+      :data-on:stock-history   (->expr (.catch (@view ::history evt.detail ~options) (fn [_] (.requestFailed el "history"))))
+      :data-on:stock-save      (->expr (.catch (@action ::save-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
+      :data-on:stock-describe  (->expr (.catch (@action ::describe-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
+      :data-on:stock-amend     (->expr (.catch (@action ::amend-opening evt.detail ~options) (fn [_] (.requestFailed el "save"))))
+      :data-on:stock-discard   (->expr (.catch (@action ::discard-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
+      :data-on:stock-accept    (->expr (.catch (@action ::accept evt.detail ~options) (fn [_] (.requestFailed el "save"))))
+      :data-signals__ifmissing (json {:_stockTableJson   "null" :_stockSuggestJson "null" :_stockReviewJson "null"
+                                      :_stockHistoryJson "null" :_stockSaveJson    "null" :inventoryChanged ""})
+      :data-effect             "el.tableResponse=JSON.parse($_stockTableJson); el.suggestResponse=JSON.parse($_stockSuggestJson); el.reviewResponse=JSON.parse($_stockReviewJson); el.historyResponse=JSON.parse($_stockHistoryJson); el.saveResponse=JSON.parse($_stockSaveJson); el.changed=$inventoryChanged"}
      [:div.smart-entry.stock-search
       [:smart-entry#stock-smart {:data-ignore-morph "" :data-input-class "stock-search-input"}]
       [:button.stock-filter-chip {:type "button" :hidden true :aria-label (i18n/t "Clear filter")}]
@@ -1116,9 +1085,8 @@
 
 
 (defpage page
-  {:route  "/" :title "Stock · Tover" :parent :tover.shared.web.core/shell :route-data access :query query-page
-   ;; `cutover`: a connection's Cutover Review, Preview narrowed to its cutover entries.
-   :schema [:map [:cutover {:optional true} [:string {:min 1 :max 100}]]]}
+  {:route  "/"    :title "Stock · Tover" :parent :tover.shared.web.core/shell :route-data access :query query-page
+   :schema [:map]}
   [{:keys [model] :as props}]
   {:type :elements
    :html (if model

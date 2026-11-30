@@ -2,7 +2,7 @@
   "Board chapter 45 slices 1 and 2 · Notice a new source operation and Propose the imported operation.
 
   `Marketplace Operation Intake` evaluates every source operation of a marked connection (sync batches, mappings,
-  baselines, resumes and its own saves mark it, and inventory edits reach it through the sweep; every connection is swept once a minute) and acts as the
+  resumes and its own saves mark it, and inventory edits reach it through the sweep; every connection is swept once a minute) and acts as the
   connector. Every operation with an inventory effect that is not accepted or set aside becomes a pending shared
   entry `import:<source-operation-id>`, saved by the connector; lines and warehouses Tover cannot resolve keep the
   Ozon names. An unedited entry follows its operation: a newer revision or a changed mapping replaces it, and an
@@ -10,13 +10,8 @@
   is kept. Edited means the stored entry's `:saved-by` is not the connector.
 
   The command decides from its own facts at commit; its input names only what intake read, so a change since then
-  is refused as stale and evaluated again in the next round.
-
-  Slices 3 and 4 · `Automatic Acceptance` accepts, as the connector, each pending proposal whose next step is
-  `automatic`, in occurrence order per connection. `Accept Imported Operation Automatically` rechecks eligibility on
-  the facts of its own commit and plans exactly what `Accept Reviewed Inventory Changes` would, without review
-  fingerprint; its acceptance id is fixed by the source operation and revision, so a source revision is accepted at
-  most once."
+  is refused as stale and evaluated again in the next round. Nothing is accepted automatically: a member accepts
+  every proposal."
   (:require
     [bel.core :as bel :refer [defcommand defprocessor defreadmodel]]
     [bel.runtime :as runtime]
@@ -47,9 +42,7 @@
    :already-accepted  "This operation is already accepted."
    :set-aside         "This operation is set aside."
    :not-resolvable    "This operation has no inventory effect."
-   :still-resolvable  "This operation is still resolvable."
-   :not-eligible      "This operation waits for a member."
-   :registers         "Automatic acceptance never registers or changes catalogue records."})
+   :still-resolvable  "This operation is still resolvable."})
 
 
 (defn- fail!
@@ -74,7 +67,7 @@
 
 
 (defn load-facts
-  "Everything `steps/classify` and the decision read for one connection."
+  "Everything intake, moves and transit read for one connection."
   {:malli/schema [:=> [:cat :map :string] steps/Facts]}
   [context connection-id]
   (let [input      {:connection-id connection-id}
@@ -86,9 +79,8 @@
      :guard-facts         (runtime/coeffect ::products/catalogue context input)
      :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
      :external-warehouses (external-warehouses context input)
-     ;; As acceptance reads it, so eligibility applies the import rules acceptance applies.
+     ;; As acceptance reads it.
      :provenance          provenance
-     :baselines           (:baselines provenance)
      :imports             (by-source (records/all-records context ::provenance/imports :source-operation-id))
      :acceptances         (by-source (records/all-records context ::provenance/source-acceptances :source-operation-id))
      :aside               (by-source (records/all-records context ::provenance/asides :source-operation-id))
@@ -97,8 +89,6 @@
                                              (records/all-records context ::sync/source-operations :source-operation-id)))
      :catalogue           (runtime/coeffect ::entries/catalogue context {})
      :history             history
-     ;; Every operation of the connection is classified: each review replays only the pairs it touches.
-     :history-index       (steps/index-history history)
      :entries             (runtime/coeffect ::entries/pending context {})
      :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))}))
 
@@ -118,7 +108,7 @@
   "`load-facts` for one operation's command: the same connection-wide facts (listings, mappings, guard catalogue,
   warehouse mappings, catalogue, history, currency), but only the operation and its related one, their import,
   acceptance and aside rows, its own pending entry, and `::provenance/facts` of that entry, each loaded by id. What
-  `steps/classify`, `assess` and acceptance of this operation read is the same; the cost no longer grows with the
+  `assess` and acceptance of this operation read is the same; the cost no longer grows with the
   connection's other operations and entries."
   {:malli/schema [:=> [:cat :map [:maybe :map]] [:maybe steps/Facts]]}
   [context {:keys [source-operation-id connection-id related-operation]}]
@@ -137,7 +127,6 @@
        :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
        :external-warehouses (external-warehouses context input)
        :provenance          prov
-       :baselines           (:baselines prov)
        :imports             (sync/load-rows context ::provenance/imports ids)
        :acceptances         (sync/load-rows context ::provenance/source-acceptances ids)
        :aside               (sync/load-rows context ::provenance/asides ids)
@@ -553,179 +542,6 @@
   {:todo ::operations-to-propose}
   [{:keys [workspace-id connection-id command input]}]
   {:type  :command :id command :scope {:workspace-id (parse-uuid workspace-id)}
-   :actor (sync/connector-actor connection-id)
-   :input input})
-
-
-;; Slices 3 and 4 · Check automatic-acceptance eligibility, and Accept the imported operation automatically
-
-
-(def registering
-  "What automatic acceptance never emits: catalogue registrations and stock item changes. It confirms no mapping
-  either; no mapping event is declared."
-  #{:tover.catalogues.products.model/product-registered :tover.catalogues.warehouses.model/warehouse-registered
-    :tover.catalogues.suppliers.model/supplier-registered :tover.inventory.stock-items.model/stock-item-registered
-    :tover.inventory.stock-items.model/stock-item-barcode-assigned :tover.inventory.stock-items.model/stock-item-updated
-    :tover.inventory.stock-items.model/stock-item-moved :tover.inventory.stock-items.model/stock-item-archived
-    :tover.inventory.stock-items.model/stock-item-restored :tover.inventory.stock-items.model/stock-item-barcode-removed})
-
-
-(defn acceptance-id
-  "The acceptance an automatic attempt creates, fixed by the source operation and revision: a second attempt at
-  the same revision can never accept it again."
-  {:malli/schema [:=> [:cat :string :int] :string]}
-  [source-operation-id revision]
-  (str "auto/" source-operation-id "#" revision))
-
-
-(def EligibilityRow
-  [:map
-   [:entry-id :string]
-   [:source-operation-id :string]
-   [:occurred-at {:optional true} inst?]
-   [:eligible :boolean]
-   [:failing-conditions [:vector :string]]
-   [:revision [:int {:min 1}]]
-   [:entry-revision [:int {:min 1}]]])
-
-
-(defn eligibility
-  "Board `Imported Proposals and Acceptance Eligibility`: the connection's pending imported proposals in occurrence
-  order (time, then source operation id; one without a time last), each eligible or not with its failing conditions,
-  and the revisions an automatic attempt names."
-  {:malli/schema [:=> [:cat steps/Facts] [:vector EligibilityRow]]}
-  [{:keys [operations imports entries] :as facts}]
-  (let [pending (into {} (map (juxt :entry-id identity)) entries)]
-    (->> (for [[id {:keys [entry-id]}] imports
-               :let                    [operation (get operations id) entry (get pending entry-id)]
-               :when                   (and operation entry (= entry-id (provenance/import-entry-id id)))
-               :let                    [{:keys [next-step failing-conditions]} (steps/classify facts operation)]
-               :when                   next-step]
-           (cond-> {:entry-id entry-id :source-operation-id id
-                    :eligible (= "automatic" next-step)       :failing-conditions failing-conditions
-                    :revision (get-in imports [id :revision]) :entry-revision     (:revision entry)}
-             (:occurred-at entry) (assoc :occurred-at (instant (:occurred-at entry)))))
-         (sort-by (juxt (comp nil? :occurred-at) :occurred-at :source-operation-id))
-         vec)))
-
-
-(defreadmodel imported-proposals-and-acceptance-eligibility
-  {:input  [:map [:connection-id :string]]
-   :output [:vector :map]
-   :policy ::records/workspace-member
-   :cofx   [[:facts ::facts (fn [_ input] (select-keys input [:connection-id]))]
-            [:clock ::acceptance/now (constantly {})]]}
-  [{:keys [facts clock]} _]
-  (mapv #(select-keys % [:entry-id :source-operation-id :occurred-at :eligible :failing-conditions])
-        (eligibility (assoc facts :now clock))))
-
-
-(def AcceptImportedOperationAutomatically
-  "Board `Accept Imported Operation Automatically`: the attempt is named by the source operation and revision, and
-  exactly one entry at the revision eligibility read."
-  [:map
-   [:source-operation-id provenance/SourceOperationId]
-   [:revision [:int {:min 1}]]
-   [:entry-id records/Id]
-   [:entry-revision [:int {:min 1}]]])
-
-
-(defn automatic-acceptance-plan
-  "The events and effects of accepting one eligible proposal as the connector, decided on `facts` loaded inside
-  the commit (`command-facts`, with the entry's `::provenance/facts`) at `now`. Refused when unknown, not the actor's
-  connection, accepted already, stale (the operation or its entry changed, the entry is gone, or intake would
-  propose it differently now, as after a changed product or warehouse mapping), not eligible
-  (naming the failing conditions), when it would register or change a catalogue record, or as `Accept Reviewed
-  Inventory Changes` refuses it."
-  {:malli/schema [:=> [:cat :map [:maybe :map] steps/Facts AcceptImportedOperationAutomatically :uuid inst?]
-                  [:map [:events [:vector :map]] [:fx [:vector :any]]]]}
-  [scope operation facts {:keys [source-operation-id revision entry-id entry-revision]} actor now]
-  (when-not operation (fail! :not-found))
-  (when (not= actor (sync/connector-actor (:connection-id operation))) (fail! :not-permitted))
-  (when (contains? (:acceptances facts) source-operation-id) (fail! :already-accepted))
-  (let [facts (assoc facts :now now)
-        entry (some #(when (= entry-id (:entry-id %)) %) (:entries facts))]
-    (when (or (not= revision (:revision operation)) (not= revision (get-in facts [:imports source-operation-id :revision]))
-              (not= entry-id (provenance/import-entry-id source-operation-id)) (not= entry-revision (:revision entry)))
-      (fail! :stale))
-    ;; The entry must be what intake proposes under the current facts: a remap since intake saved it would otherwise
-    ;; book the sale on the item or warehouse a member just moved it from.
-    (let [{:keys [propose withdraw]} (assess facts operation {:entry entry :lines (:lines entry)} now)]
-      (when (or (seq propose) withdraw) (fail! :stale)))
-    (let [{:keys [next-step failing-conditions]} (steps/classify facts operation)]
-      (when-not (= "automatic" next-step)
-        (records/fail! :not-eligible (messages :not-eligible) {:conditions failing-conditions :next-step next-step})))
-    (let [result (acceptance/plan {:scope        scope :now now
-                                   :entries      (:entries facts)              :catalogue  (:catalogue facts)
-                                   :history      (:history facts)              :provenance (:provenance facts)
-                                   :currency-row {:currency (:currency facts)}}
-                                  {:acceptance-id (acceptance-id source-operation-id revision)
-                                   :selection     [{:entry-id entry-id :revision entry-revision}] :order [entry-id]}
-                                  {:actor actor :fingerprint? false})]
-      (when (some (comp registering :type) (:events result))
-        (records/fail! :not-eligible (messages :registers) {:conditions ["validation"] :next-step "accept"}))
-      result)))
-
-
-(defcommand accept-imported-operation-automatically
-  ;; Board 45 slice 4: the validation and events of `Accept Reviewed Inventory Changes`, as the connector, with every
-  ;; eligibility condition rechecked on the facts of this commit. Retries of one attempt return its first result.
-  {:input  AcceptImportedOperationAutomatically
-   :policy ::sync/connector-principal
-   :cofx   [[:operation ::operation (fn [_ input] (select-keys input [:source-operation-id]))]
-            [:facts ::command-facts (fn [{:keys [operation]} _] {:operation operation})]]
-   :emits  #{::acceptance/inventory-changes-accepted ::acceptance/inventory-record-accepted
-             ::acceptance/inventory-record-line-accepted ::entries/shared-inventory-entry-accepted
-             ::provenance/source-operation-accepted}}
-  [{:keys [scope actor now operation facts]} input]
-  (automatic-acceptance-plan scope operation facts input actor (instant now)))
-
-
-(def AcceptanceItem
-  [:map [:workspace-id :string] [:connection-id :string] [:input AcceptImportedOperationAutomatically]])
-
-
-(defn acceptances-to-send
-  "Automatic Acceptance over one connection's facts: an attempt for each eligible proposal, in occurrence order.
-  Each is rechecked at its commit, after those before it, so a later one validates against what they accepted and a
-  refused one blocks none after it. A connection that is not active sends none."
-  {:malli/schema [:=> [:cat steps/Facts :string :string] [:vector AcceptanceItem]]}
-  [facts workspace-id connection-id]
-  (if (not= "active" (get-in facts [:connection :sync-state]))
-    []
-    (vec (for [row (eligibility facts) :when (:eligible row)]
-           {:workspace-id workspace-id :connection-id connection-id
-            :input        (select-keys row [:source-operation-id :revision :entry-id :entry-revision])}))))
-
-
-(defmethod runtime/coeffect ::operations-to-accept
-  [_ {:keys [bel/system]} _]
-  (if-let [marketplace (get-in system [:resources :marketplace])]
-    (let [owned (for [workspace-id (sync/workspace-ids system)
-                      connection   (sync/workspace-connections system workspace-id)]
-                  [workspace-id (:connection-id connection)])
-          now   (if-let [clock (:clock marketplace)] (Instant/ofEpochMilli (clock)) (Instant/now))
-          dirty (sync/take-dirty! marketplace :automatic-acceptance (set (map second owned)) now)]
-      (vec (for [[workspace-id connection-id] owned
-                 :when (contains? dirty connection-id)
-                 item (try (let [context {:bel/system system :scope {:workspace-id workspace-id}}]
-                             (acceptances-to-send (assoc (load-facts context connection-id) :now now) (str workspace-id) connection-id))
-                           (catch InterruptedException error (throw error))
-                           (catch Exception error
-                             ;; The minute sweep tries the connection again.
-                             (mu/log ::acceptance-skipped :connection-id connection-id
-                                     :error-type (or (:type (ex-data error)) (.getName (class error))))
-                             []))]
-             item)))
-    []))
-
-
-(defprocessor ^{:malli/schema [:=> [:cat AcceptanceItem] bel/ProcessorRequest]} automatic-acceptance
-  ;; Board `Automatic Acceptance`: wakes on the connection's marks (new proposals, confirmed mappings, new baselines,
-  ;; resumed connections, acceptances) and the minute sweep.
-  {:todo ::operations-to-accept}
-  [{:keys [workspace-id connection-id input]}]
-  {:type  :command :id ::accept-imported-operation-automatically :scope {:workspace-id (parse-uuid workspace-id)}
    :actor (sync/connector-actor connection-id)
    :input input})
 

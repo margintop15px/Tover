@@ -4,12 +4,12 @@
   event. Dispatched units left the warehouse with the accepted Sale; delivery closes transit without another
   deduction; a physical return restores stock once, through its own accepted Customer return.
 
-  One row per line of each posting and return after its cutover; an operation set aside, before its cutover or of
-  no effect is left out, and so is a line without a confirmed mapping and baseline. A return's quantities leave its
+  One row per line of each posting and return; an operation set aside or of no effect is left out, and so is a line
+  without a confirmed mapping. A return's quantities leave its
   posting's lines of the same stock item, so no unit is shown twice. A posting whose Sale is not accepted (or was
   cancelled in Tover) is not `counted`: its units are still in warehouse stock. Without an accepted Sale it is
-  `awaiting facts` while facts are missing, else in the state its status names, with its next step. A return counts
-  once its posting's Sale is accepted, or when its posting is history or was never read; it is `returned` only with
+  `awaiting facts` while facts are missing, else in the state its status names. A return counts
+  once its posting's Sale is accepted, or when its posting was never read; it is `returned` only with
   an accepted Customer return. An operation with a live accepted record shows what was accepted: each record line's
   stock item and quantity, never today's mapping or source quantity. A travelling or returning shipment Tover has not
   observed for 30 days is `unknown` (sync re-reads unfinished shipments every run), as is one with a status Tover does
@@ -45,13 +45,12 @@
 (def Shipment
   "Board `Shipments in Transit`: one line of a posting or return. `counted` when its quantity is part of the totals;
   `actual-time` the operation's actual time (dispatch, or a return's receipt), apart from `observed-at`, when Tover
-  observed its current status; `missing` the facts an `awaiting facts` Sale lacks; `next-step` that of an operation
-  not accepted yet."
+  observed its current status; `missing` the facts an `awaiting facts` Sale lacks."
   [:map
    [:source-operation-id :string] [:connection-id Ref] [:kind :string] [:line-key :string] [:stock-item-id :string]
    [:quantity {:optional true} :int] [:state State] [:counted :boolean]
    [:actual-time {:optional true} :string] [:observed-at :string]
-   [:missing {:optional true} [:vector :string]] [:next-step {:optional true} steps/NextStep]])
+   [:missing {:optional true} [:vector :string]]])
 
 
 (def Facts
@@ -201,14 +200,13 @@
 
 (defn- sale-decided?
   "Whether a return's units left the warehouse with a Sale Tover holds: its posting's Sale is accepted and not
-  cancelled, its posting is history, or Tover never read its posting."
+  cancelled, or Tover never read its posting."
   {:malli/schema [:=> [:cat :map :map [:maybe :string]] :boolean]}
   [facts records related]
   (let [posting (get-in facts [:operations related])]
     (boolean
       (or (nil? posting)
-          (live-record facts records related)
-          (= "history" (steps/finished facts posting (proposals/resolve-lines facts posting)))))))
+          (live-record facts records related)))))
 
 
 ;; Shipments
@@ -220,18 +218,18 @@
   [facts records now {:keys [source-operation-id kind related-operation] :as operation}]
   (let [accepted (contains? (:acceptances facts) source-operation-id)
         lines    (proposals/resolve-lines facts operation)]
-    (when (or accepted (nil? (steps/finished facts operation lines)))
-      (let [record (live-record facts records source-operation-id)
-            {:keys [missing next-step]} (when-not accepted (steps/classify facts operation))
-            by-status                   (let [s (status-state kind (:status operation))]
-                                          (if (and (#{"travelling" "returning"} s) (stale? operation now)) "unknown" s))
-            state (cond (return? kind) (if record "returned" by-status)
-                        (and (not accepted) (seq missing)) "awaiting facts"
-                        :else by-status)
-            counted (if (return? kind) (sale-decided? facts records related-operation) (some? record))
+    (when (or accepted (nil? (steps/finished facts operation)))
+      (let [record     (live-record facts records source-operation-id)
+            missing    (when-not accepted (steps/missing facts operation))
+            by-status  (let [s (status-state kind (:status operation))]
+                         (if (and (#{"travelling" "returning"} s) (stale? operation now)) "unknown" s))
+            state      (cond (return? kind) (if record "returned" by-status)
+                             (and (not accepted) (seq missing)) "awaiting facts"
+                             :else by-status)
+            counted    (if (return? kind) (sale-decided? facts records related-operation) (some? record))
             ;; Even when cancelled since: what a member entered at acceptance fills what the source does not state.
-            accepted-r                  (some->> (get-in facts [:acceptances source-operation-id :record-id]) records)
-            actual (or (:occurred-at operation) (:occurred-at accepted-r))]
+            accepted-r (some->> (get-in facts [:acceptances source-operation-id :record-id]) records)
+            actual     (or (:occurred-at operation) (:occurred-at accepted-r))]
         ;; What was accepted left the warehouse: a mapping suspended or changed since, or a quantity edited at
         ;; acceptance, never moves a live record's units, or a return of them, to another item or quantity.
         (vec (for [[position {:keys [line-key stock-item-id] :as line}]
@@ -246,7 +244,6 @@
                  quantity (assoc :quantity quantity)
                  actual (assoc :actual-time (str actual))
                  (seq missing) (assoc :missing (vec missing))
-                 next-step (assoc :next-step next-step)
                  (return? kind) (assoc ::related related-operation))))))))
 
 
@@ -276,8 +273,7 @@
 
 
 (defn shipments
-  "Board `Shipments in Transit` of one connection at `now`: every line of its postings and returns after their
-  cutover, ordered by operation and line."
+  "Board `Shipments in Transit` of one connection at `now`: every line of its postings and returns, ordered by operation and line."
   {:malli/schema [:=> [:cat Facts inst?] [:vector Shipment]]}
   [facts now]
   (let [records (record-index (:history facts))]

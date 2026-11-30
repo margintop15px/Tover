@@ -1,6 +1,6 @@
 (ns tover.marketplace.moves-test
   "Board chapter 45 slice b · Read stock differences: Ozon's finished stock-by-warehouse snapshots compared with
-  Tover's balance at each snapshot's observation time, per item and FBO warehouse with a baseline; the item's state,
+  Tover's balance at each snapshot's observation time, per mapped item and matched FBO warehouse; the item's state,
   its last agreeing snapshot and, when moved, its moves. Roadmap decision 4: only the last 30 finished passes keep
   their figures."
   (:require
@@ -113,7 +113,7 @@
 (defn- setup!
   "Plan 4's connected workspace: red and blue mugs (listings 100 and 200), the seller warehouse as Home, the FBO
   hub 7 as Ozon 7, and here also hub 8 as Ozon 8 and hub 9 as Ozon 9. Red has 10 in Home, Ozon 7 and Ozon 8 from
-  the 1st, each its cutover; Ozon 9 has no baseline."
+  the 1st; Ozon 9 is matched and holds none."
   {:malli/schema [:function [:=> [:cat :any] :map] [:=> [:cat :any ifn?] :map]]}
   ([repo] (setup! repo operations-test/setup!))
   ([repo base]
@@ -229,11 +229,8 @@
       (let [{:keys [ctx observe! pass! differences source-id]} (setup! repo)]
         (pass! "D1" (day 21) equal)
         (pass! "D2" (day 22) moved-5)
-        (testing "History before the cutover counts as decided"
-          (observe! (operation "P0" 1 :occurred-at "2026-10-20T09:00:00Z"))
-          (is (= "moved" (:state (item (differences) "red")))))
-        (testing "An undecided operation of the item after its cutover: waiting, never a move"
-          (observe! (operation "P1" 1))
+        (testing "An undecided operation of the item, whatever its date: waiting, never a move"
+          (observe! (operation "P1" 1 :occurred-at "2026-10-20T09:00:00Z"))
           (let [red (item (differences) "red")]
             (is (= "waiting for operations" (:state red)))
             (is (nil? (:moves red)))
@@ -245,18 +242,18 @@
           (is (= "moved" (:state (item (differences) "red")))))))))
 
 
-(deftest warehouse-without-baseline
+(deftest matched-warehouses-are-compared
   (support/with-store
     (fn [repo _]
       (let [{:keys [pass! differences]} (setup! repo)]
-        (testing "Given Ozon holds red in Ozon 9, which has no baseline"
+        (testing "Given Ozon holds red in Ozon 9, which is matched, with nothing in Tover"
           (pass! "D1" (day 21) (assoc equal ["100" hub-9] 2))
-          (testing "then the item is not compared"
-            (is (nil? (item (differences) "red")))))
-        (testing "nor when the warehouse holding it is not matched"
+          (testing "then it is compared there, no baseline needed"
+            (is (= [["ozon-7" 10 10 0] ["ozon-8" 10 10 0] ["ozon-9" 2 0 2]] (rows (item (differences) "red"))))))
+        (testing "but not when a warehouse holding it is not matched"
           (pass! "D2" (day 22) (assoc equal ["100" (str c ":fbo:404")] 1))
           (is (nil? (item (differences) "red"))))
-        (testing "Blue has no FBO baseline at all"
+        (testing "Blue is held in no FBO warehouse"
           (is (nil? (item (differences) "blue"))))))))
 
 
@@ -417,10 +414,10 @@
 (defn- accepted-fbo-sale!
   "Given P1 accepted automatically as a sale of 3 from Ozon 7, and a snapshot D1 that agrees with it."
   {:malli/schema [:=> [:cat :map] :nil]}
-  [{:keys [observe! intake! automatic! accepted source-id pass! differences balance]}]
+  [{:keys [observe! intake! accept-imports! accepted source-id pass! differences balance]}]
   (observe! (fbo-sale "7"))
   (intake!)
-  (is (= 1 (automatic!)))
+  (is (= 1 (accept-imports!)))
   (is (some? (accepted (source-id "P1"))))
   (is (= 7 (balance "red" "ozon-7")))
   (pass! "D1" (day 21) {["100" hub-7] 7 ["100" hub-8] 10})
@@ -540,6 +537,22 @@
             (is (= [5 15] [(balance "red" "ozon-7") (balance "red" "ozon-8")]))
             (is (= "equal" (:state (item (differences) "red"))))
             (is (= 0 (detect!)) "nothing more to propose")))))))
+
+
+(deftest move-detected-without-baseline
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [accept! pass! detect! pending]} (detection (setup! repo))
+            id (str "move:" c "|blue|D1|ozon-7|ozon-8")]
+        (testing "Given blue, mapped, with 10 in Ozon 7 and Ozon 8 and no baseline in either"
+          (accept! "blue-7" "opening" "2026-11-01T00:00:00Z" [["blue" "ozon-7" 10]])
+          (accept! "blue-8" "opening" "2026-11-01T00:00:00Z" [["blue" "ozon-8" 10]]))
+        (testing "and two snapshots that agree, then 5 moving from Ozon 7 to Ozon 8"
+          (pass! "D1" (day 21) {["200" hub-7] 10 ["200" hub-8] 10})
+          (pass! "D2" (day 22) {["200" hub-7] 5 ["200" hub-8] 15})
+          (testing "then one pending Transfer of 5 is proposed"
+            (detect!)
+            (is (= ["transfer" "ozon-7" "ozon-8" "2026-11-21T06:00:01Z" connector [["blue" 5]]] (transfer (pending id))))))))))
 
 
 (deftest still-there-next-day

@@ -29,7 +29,7 @@
                           'tover.marketplace.operations.model 'tover.marketplace.operations.corrections
                           'tover.marketplace.transit.model 'tover.workspaces.currency.model
                           'tover.shared.web.core 'tover.marketplace.grid 'tover.marketplace.products.web
-                          'tover.marketplace.cutover.web 'tover.marketplace.transit.web])
+                          'tover.marketplace.moves.web 'tover.marketplace.transit.web])
     (f))
   guard-test/unit-authority)
 
@@ -50,10 +50,10 @@
   "P1's Sale of 2 red mugs accepted while delivering, P1 delivered since, and a return of 1 received by Ozon; every
   observation's facts name the buyer."
   {:malli/schema [:=> [:cat :map] :nil]}
-  [{:keys [observe! intake! automatic!]}]
+  [{:keys [observe! intake! accept-imports!]}]
   (observe! (posting :status "delivering" :terminal false :quantity "2" :buyer buyer))
   (intake!)
-  (is (= 1 (automatic!)))
+  (is (= 1 (accept-imports!)))
   (observe! (posting :quantity "2" :buyer buyer))
   (observe! (return-of :buyer buyer))
   (intake!)

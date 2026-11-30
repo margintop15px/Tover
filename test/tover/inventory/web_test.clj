@@ -2,7 +2,6 @@
   "Board chapters 13, 14, 16, 17 and 32a on the stock page: grid models and one command descriptor per action."
   (:require
     [bel.runtime :as runtime]
-    [clojure.string :as str]
     [clojure.test :refer [deftest is testing]]
     [tover.inventory.acceptance.model :as acceptance]
     [tover.inventory.entries.model :as entries]
@@ -270,19 +269,12 @@
     (is (= [{:entry-id "c" :revision 2 :rowId "tee-m"}] (:pending model)))))
 
 
-(deftest a-pending-cutover-correction-is-not-the-rows-correction
+(deftest a-stored-cutover-correction-is-an-ordinary-correction
   (let [cutover (assoc correction :entry-id "cutover:c-1|tee-m|main#1" :revision 1)
-        model   (web/stock-grid counted {:mode "units" :entries [cutover] :scope {:pending true}})
-        main    (column model "tee-m" "main")]
-    (testing "outside the connection's Cutover Review a new count opens a Correction of its own"
-      (is (some? main) "the row stays in Preview")
-      (is (str/starts-with? (get-in main [:target :entry]) "correction-"))
-      (is (= 0 (get-in main [:target :revision])))
-      (is (nil? (:target (column model "tee-m" "occurred-at"))) "the occurrence time does not write into the cutover entry"))
-    (testing "in the Cutover Review the cutover entry is the row's correction, so its count is edited"
-      (let [review (column (web/stock-grid counted {:mode "units" :entries [cutover] :scope {:pending true :cutover "c-1"}}) "tee-m" "main")]
-        (is (= ["5 → " "7"] ((juxt :prefix :value) review)))
-        (is (= ["cutover:c-1|tee-m|main#1" 1] ((juxt :entry :revision) (:target review))))))))
+        main    (column (web/stock-grid counted {:mode "units" :entries [cutover] :scope {:pending true}}) "tee-m" "main")]
+    (testing "a cutover entry saved before Marketplace 7 is the row's correction, so its count is edited"
+      (is (= ["5 → " "7"] ((juxt :prefix :value) main)))
+      (is (= ["cutover:c-1|tee-m|main#1" 1] ((juxt :entry :revision) (:target main)))))))
 
 
 (deftest item-fields-propose-changes
@@ -535,20 +527,6 @@
     (is (= [{:entry "x" :revision 1}] (map #(select-keys % [:entry :revision]) (get-in (column model "tee-m" "unit-cost") [:target :entries])))
         "unit cost edits the amendment")
     (is (= "stock-describe-row" (get-in (column model "tee-m" "occurred-at") [:target :type])) "and so does the date")))
-
-
-(deftest a-baseline-opening-amendment-keeps-its-warehouse-and-date
-  (let [model (web/stock-grid table {:mode "units" :entries [amendment] :baseline-records ["o"] :scope {:pending true :editing ["tee-m"]}})
-        main  (column model "tee-m" "main")
-        shop  (column model "tee-m" "shop")
-        at    (column model "tee-m" "occurred-at")]
-    (is (= ["x" 1 "o#1"] [(get-in main [:target :entry]) (get-in main [:target :revision]) (get-in main [:target :values "amends"])])
-        "the count is still edited")
-    (is (= [{:entry "x" :revision 1}] (map #(select-keys % [:entry :revision]) (get-in (column model "tee-m" "unit-cost") [:target :entries])))
-        "and the cost")
-    (is (not= "x" (get-in shop [:target :entry])) "another warehouse's cell does not move the opening")
-    (is (nil? (get-in shop [:target :values "amends"])))
-    (is (= [true "Cutover date is fixed" nil] [(:readOnly at) (:title at) (:target at)]) "the date is read-only")))
 
 
 (deftest an-amendment-keeps-its-target

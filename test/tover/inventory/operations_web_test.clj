@@ -539,16 +539,3 @@
     (is (= [["" false] ["imported" false] ["c-1" true]] (map (fn [[_ {:keys [value selected]}]] [value selected]) (drop 2 select))))
     (is (= "Ozon · Shop" (last (last select))) "the connection reads as its rows do")
     (is (nil? (operations/source-select {:connections []})))))
-
-
-(deftest set-aside-sends-what-was-seen
-  (is (= {:type  :command :id :tover.marketplace.operations.model/set-source-operations-aside :command-id "c1"
-          :input {:aside      true :reason "Not tracked"
-                  :operations [{:source-operation-id "c:fbs-posting:P1" :revision 1 :entry-revision 0}
-                               {:source-operation-id "c:fbs-posting:P9" :revision 1 :entry-revision 2}]}
-          :then  {:type :view :id ::web/saved :input {:commandId "c1"}}
-          :catch {:type :view :id ::web/failed :input {:commandId "c1"}}}
-         (operations/set-aside-operations {} {:workspaceId workspace :aside true :reason "Not tracked" :commandId "c1"
-                                              :operations  [{:sourceOperationId "c:fbs-posting:P1" :revision 1}
-                                                            {:sourceOperationId "c:fbs-posting:P9" :revision 1 :entryRevision 2}]}))
-      "a row without an entry revision is sent as one that saw no entry"))

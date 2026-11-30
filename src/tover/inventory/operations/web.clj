@@ -810,50 +810,11 @@
                     (operation-input catalogue (stocked table) workspaceId entryId revision values saved))))
 
 
-(defn correction-entry-id
-  "The entry of the correction proposed for an imported operation's shortage."
-  {:malli/schema [:=> [:cat :string] :string]}
-  [entry-id]
-  (str "fix:" entry-id))
-
-
-(defaction set-aside-operations
-  "Board 45 slice a · Set aside or Bring back the selected imported operations, each at the revisions its row
-  showed. A row without an entry revision saw no entry and says so (0): a member's later edit makes it stale
-  instead of being discarded."
-  {:route-data access
-   :schema     [:map [:workspaceId :uuid] [:aside :boolean] [:reason {:optional true} [:maybe [:string {:max 500}]]]
-                [:operations [:vector {:min 1 :max 500} [:map [:sourceOperationId [:string {:min 1 :max 700}]] [:revision [:int {:min 1}]]
-                                                         [:entryRevision {:optional true} [:maybe [:int {:min 0}]]]]]]
-                [:commandId [:string {:min 1 :max 100}]]]}
-  [_ {:keys [aside reason operations commandId]}]
-  (web/descriptor :tover.marketplace.operations.model/set-source-operations-aside commandId
-                  (cond-> {:aside      aside
-                           :operations (mapv (fn [{:keys [sourceOperationId revision entryRevision]}]
-                                               {:source-operation-id sourceOperationId :revision revision :entry-revision (or entryRevision 0)})
-                                             operations)}
-                    (not (str/blank? reason)) (assoc :reason reason))))
-
-
-(defaction add-correction
-  "Board 45 slice 5 · Fix shortage: saves the proposed correction, a count just before the operation, as a pending
-  entry beside it, so one acceptance takes both."
-  {:route-data access
-   :schema     [:map [:workspaceId :uuid] [:entryId [:string {:min 1 :max 490}]] [:stockItemId [:string {:min 1 :max 500}]]
-                [:warehouseId [:string {:min 1 :max 500}]] [:instant [:string {:min 1 :max 40}]] [:count [:int {:min 0}]]
-                [:commandId [:string {:min 1 :max 100}]]]}
-  [_ {:keys [workspaceId entryId stockItemId warehouseId instant count commandId]}]
-  (let [id (correction-entry-id entryId)]
-    (web/descriptor ::entries/save-shared-inventory-entry commandId
-                    {:workspace-id workspaceId :entry-id id :kind "correction" :occurred-at instant
-                     :lines        [{:line-id (str id "-0") :stock-item-id stockItemId :warehouse-id warehouseId :quantity count}]})))
-
-
 ;; Page
 
 
 (defn marketplace-path
-  "The matching and cutover views of one connection, under the operations page."
+  "The marketplace views of one connection, under the operations page."
   {:malli/schema [:=> [:cat :string] :string]}
   [connection-id]
   (str "/operations/marketplace/" (codec/url-encode connection-id)))
@@ -879,8 +840,8 @@
 
 (defn operations-views
   "The views of the operations page: the table of operations, then each connection's Product matching, Warehouse
-  matching, Cutover, Stock differences and Transit. `current` is `:operations`, `[:products connection-id]`,
-  `[:warehouses connection-id]`, `[:cutover connection-id]`, `[:differences connection-id]` or
+  matching, Stock differences and Transit. `current` is `:operations`, `[:products connection-id]`,
+  `[:warehouses connection-id]`, `[:differences connection-id]` or
   `[:transit connection-id]`. Without connections
   there is nothing to switch to."
   {:malli/schema [:=> [:cat [:map [:current [:or :keyword [:tuple :keyword :string]]] [:connections [:sequential :map]]]] [:maybe schema/Hiccup]]}
@@ -890,7 +851,7 @@
      (for [[view href label] (cons [:operations "/operations" (i18n/t "Operations")]
                                    (for [{:keys [connection-id account-label]} connections
                                          [kind segment title]                  [[:products "products" "Product matching"] [:warehouses "warehouses" "Warehouse matching"]
-                                                                                [:cutover "cutover" "Cutover"] [:differences "differences" "Stock differences"]
+                                                                                [:differences "differences" "Stock differences"]
                                                                                 [:transit "transit" "Transit"]]]
                                      [[kind connection-id] (str (marketplace-path connection-id) "/" segment) (str (i18n/t title) " · " account-label)]))]
        [:a (nav/link href {:aria-current (when (= current view) "page")}) label])]))

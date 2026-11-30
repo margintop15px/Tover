@@ -12,7 +12,6 @@
     [ring.util.codec :as codec]
     [tover.inventory.operations.web :as operations]
     [tover.marketplace.connections.model :as connections]
-    [tover.marketplace.cutover.web :as cutover-web]
     [tover.marketplace.grid :as grid]
     [tover.marketplace.moves.model :as moves]
     [tover.marketplace.products.web :as products-web]
@@ -21,6 +20,18 @@
 
 (def ^:private access
   {:tover/access :workspace})
+
+
+(defn names
+  "Display names of stock items (`Product / variant`) and warehouses."
+  {:malli/schema [:=> [:cat [:maybe :map]] :map]}
+  [{:keys [products stock-items warehouses]}]
+  (let [product (into {} (map (juxt :product-id :name)) products)]
+    (merge (into {} (map (juxt :warehouse-id :name)) warehouses)
+           (into {} (map (fn [{:keys [stock-item-id product-id variant-label]}]
+                           [stock-item-id (str (product product-id product-id)
+                                               (when-let [v (some-> variant-label str/trim not-empty)] (str " / " v)))]))
+                 stock-items))))
 
 
 (defn differences-path
@@ -117,7 +128,7 @@
   (products-web/read-or-nil
     #(let [read (runtime/read-model context ::moves/stock-differences {:connection-id connection-id})
            proposed (:proposals (runtime/read-model context ::moves/detected-move-proposals {:connection-id connection-id}))
-           label (cutover-web/names (runtime/read-model context :tover.inventory.references/draft-catalogue {}))]
+           label (names (runtime/read-model context :tover.inventory.references/draft-catalogue {}))]
        {:id   "marketplace-differences"                 :label "Stock differences" :columns columns
         :read (select-keys read [:run-id :observed-at])
         :rows (rows label read proposed)})))
