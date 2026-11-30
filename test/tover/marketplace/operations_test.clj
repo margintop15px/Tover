@@ -864,3 +864,43 @@
         (is (= [:validation message]
                (take 2 (rejection #(save! ctx id 1 {:amends "m1#1" :cancel true :reason "wrong"})))))
         (is (= [1 connector] ((juxt :revision :saved-by) (pending id))) "the entry is unchanged")))))
+
+
+;; Marketplace 7 · the selection check's cost
+
+
+(defn- timed
+  "Milliseconds `f` takes, best of `n` runs after one warm-up, with its last result."
+  {:malli/schema [:=> [:cat :int fn?] [:tuple :double :any]]}
+  [n f]
+  (f)
+  (reduce (fn [[best _] _]
+            (let [start  (System/nanoTime)
+                  result (f)]
+              [(min best (/ (- (System/nanoTime) start) 1e6)) result]))
+          [Double/MAX_VALUE nil] (range n)))
+
+
+(deftest ^:perf selection-check-of-1000-pending-imports
+  ;; Marketplace 7 Task 7's timing run; skipped by the default suite (`tests.edn`), run with
+  ;; `clojure -M:dev:test --profile :perf --focus-meta :perf`. No target: it prints both timings.
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx intake!]} (setup! repo)
+            n 1000]
+        (seed-all! ctx (for [i (range n)]
+                         [::sync/source-operation-observed
+                          (operation (format "S%04d" i) 1 :lines (lines (if (even? i) "100" "200") "1")
+                                     :occurred-at (str (.plusSeconds (java.time.Instant/parse "2026-11-10T00:00:00Z") (* 60 i))))]))
+        (intake!)
+        (let [pending (sort-by :entry-id (filter (comp provenance/import-entry-id? :entry-id) (runtime/coeffect ::entries/pending ctx {})))
+              check   (fn [entries]
+                        (let [input {:selection (mapv #(select-keys % [:entry-id :revision]) entries) :order (mapv :entry-id entries)}]
+                          (runtime/read-model ctx ::acceptance/inventory-review input)))]
+          (is (= n (count pending)) "every operation waits as a pending import entry")
+          (let [[ms-50 review-50]     (timed 3 #(check (take 50 pending)))
+                [ms-1000 review-1000] (timed 3 #(check pending))]
+            (println (format "selection check of 50 of %d pending imports: %.1f ms" n ms-50))
+            (println (format "selection check of all %d pending imports: %.1f ms" n ms-1000))
+            (is (some? (:fingerprint review-50)))
+            (is (some? (:fingerprint review-1000)))))))))

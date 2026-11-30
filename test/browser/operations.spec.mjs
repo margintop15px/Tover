@@ -419,7 +419,8 @@ test('edit, copy and cancel an accepted operation', async ({ page }) => {
 
 // Marketplace 7 · Unified preview: a connector's entries (import:, move:, correction:) start unchecked in Preview, a
 // member's start checked; ticking rows checks them, and their problems and warnings mark the rows. The stock suite has
-// no connection, so the imported sale is saved here under an `import:` id, as intake would; Task 7 seeds real ones.
+// no connection, so the imported sale is saved here under an `import:` id, as intake would; marketplace.spec.mjs runs
+// the same journey on synced operations its own server seeds.
 async function importedSale(page, id) {
   await page.locator('operations-workbench').evaluate((node, id) => node.edit({ entry: id, revision: 0, kind: 'sale', field: 'create',
     value: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), target: null }), id);
