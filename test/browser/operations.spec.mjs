@@ -416,3 +416,107 @@ test('edit, copy and cancel an accepted operation', async ({ page }) => {
   await expect.poll(() => stock.evaluate((node, key) => node.model.rows.map(row => String(row.cells[node.model.columns.findIndex(column => column.key === key)]?.value)), warehouse)).toContain('4');
   expect(errors).toEqual([]);
 });
+
+// Marketplace 7 · Unified preview: a connector's entries (import:, move:, correction:) start unchecked in Preview, a
+// member's start checked; ticking rows checks them, and their problems and warnings mark the rows. The stock suite has
+// no connection, so the imported sale is saved here under an `import:` id, as intake would; Task 7 seeds real ones.
+async function importedSale(page, id) {
+  await page.locator('operations-workbench').evaluate((node, id) => node.edit({ entry: id, revision: 0, kind: 'sale', field: 'create',
+    value: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), target: null }), id);
+  await idle(page, 'operations-workbench');
+  await expect.poll(() => page.locator('operations-workbench').evaluate((node, id) => node.model.pending.some(entry => entry['entry-id'] === id), id)).toBe(true);
+}
+
+async function discardAll(page, ids) {
+  for (const id of ids) {
+    await page.locator('operations-workbench').evaluate((node, id) => {
+      const entry = node.model.pending.find(candidate => candidate['entry-id'] === id);
+      if (entry) node.discard({ id, revision: Math.max(entry.revision, node.revisions.get(id) ?? 0) });
+    }, id);
+    await idle(page, 'operations-workbench');
+  }
+}
+
+test('connector rows start unchecked', async ({ page }) => {
+  page.on('dialog', dialog => dialog.accept());
+  await signIn(page);
+  await page.goto('/operations');
+  const grid = page.locator('#operations-grid');
+  await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
+  const member = (await addOperation(page, 'purchase')).group.slice(0, -1);
+  const imported = `import:browser-test:fbs-posting:U${Date.now()}`;
+  await importedSale(page, imported);
+  await expect(grid.locator(`input[data-review-entry="${imported}"]`)).not.toBeChecked();
+  await expect(grid.locator(`input[data-review-entry="${member}"]`)).toBeChecked();
+  // Leaving and entering Preview again starts over the same way.
+  await page.locator('.stock-pending-filter').click();
+  await idle(page, 'operations-workbench');
+  await page.locator('.stock-pending-filter').click();
+  await idle(page, 'operations-workbench');
+  await expect(grid.locator(`input[data-review-entry="${imported}"]`)).not.toBeChecked();
+  await expect(grid.locator(`input[data-review-entry="${member}"]`)).toBeChecked();
+  await discardAll(page, [imported, member]);
+});
+
+test('ticking a row shows its problems', async ({ page }) => {
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  page.on('dialog', dialog => dialog.accept());
+  await signIn(page);
+  const suffix = Date.now();
+  await registerCatalogueRecord(page, '/catalogues/warehouses', `Shelf ${suffix}`);
+  await registerCatalogueRecord(page, '/catalogues', `Kettle ${suffix}`);
+
+  // Opening stock: 1, through the stock page.
+  await page.goto('/');
+  const stock = page.locator('#stock-grid');
+  await expect.poll(() => stock.evaluate(node => Boolean(node.worksheet))).toBe(true);
+  await page.locator('.stock-search-input').fill(`Kettle ${suffix}`);
+  await expect(page.locator('.stock-option-product')).toHaveCount(1);
+  await page.locator('.stock-search-input').press('Enter');
+  const productId = await page.locator('stock-workbench').evaluate(node => node.scope.productId);
+  const warehouse = await stock.evaluate((node, name) => node.model.columns.find(column => column.label === name).key, `Shelf ${suffix}`);
+  const stockCell = async (rowId, column, value) => {
+    const input = await editor(stock, rowId, column, '.inventory-cell-editor > input');
+    await input.fill(value); await input.press('Enter');
+    await expect.poll(() => page.locator('stock-workbench').evaluate(node => !node.pending && node.queued.size === 0)).toBe(true);
+  };
+  await stockCell(`new-row:${productId}`, 'item', 'L');
+  await stockCell(`new-row:${productId}`, warehouse, '1');
+  await stockCell(`new:${productId}:L`, 'unit-cost', '100');
+  const unit = await editor(stock, `new:${productId}:L`, 'unit', '.inventory-cell-editor > select');
+  await unit.selectOption({ label: 'pcs' }); await unit.press('Enter');
+  await expect.poll(() => page.locator('stock-workbench').evaluate(node => !node.pending && node.queued.size === 0)).toBe(true);
+  const opened = new Date(Date.now() - 2 * 86_400_000);
+  const pad = value => String(value).padStart(2, '0');
+  await stockCell(`new:${productId}:L`, 'occurred-at', `${opened.getFullYear()}-${pad(opened.getMonth() + 1)}-${pad(opened.getDate())}T10:00`);
+  await page.locator('.stock-submit').click();
+  await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
+
+  // An imported sale of 3 of the 1 in stock, unchecked: nothing marks it.
+  await page.goto('/operations');
+  const grid = page.locator('#operations-grid');
+  await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
+  await page.locator('.stock-pending-filter').click();
+  await idle(page, 'operations-workbench');
+  const imported = `import:browser-test:fbs-posting:N${suffix}`;
+  await importedSale(page, imported);
+  const line = await grid.evaluate((node, id) => node.model.rows.find(row => row.entry === id).id, imported);
+  await choose(page, line, 'item', `Kettle ${suffix} / L`, '.inventory-goods-choice');
+  await choose(page, line, 'warehouse', `Shelf ${suffix}`);
+  await type(page, line, 'quantity', '3');
+  const quantity = grid.locator(`tr[data-row-id="${line}"] td[data-column-key="quantity"]`);
+  await expect(quantity).not.toHaveClass(/stock-finding/);
+
+  // Only the imported row ticked: the check warns on its quantity, and Submit stays available.
+  const others = await page.locator('operations-workbench').evaluate(node => node.selected.filter(id => !id.startsWith('import:')));
+  for (const id of others) await grid.locator(`input[data-review-entry="${id}"]`).uncheck();
+  await grid.locator(`input[data-review-entry="${imported}"]`).check();
+  await expect(quantity).toHaveClass(/stock-finding-warning/);
+  await expect(quantity).toHaveAttribute('title', /Stock would go below zero\./);
+  await expect(page.locator('.stock-submit')).toBeEnabled();
+  // Unticked, the row shows no check.
+  await grid.locator(`input[data-review-entry="${imported}"]`).uncheck();
+  await expect(quantity).not.toHaveClass(/stock-finding/);
+  await discardAll(page, [imported]);
+  expect(errors).toEqual([]);
+});

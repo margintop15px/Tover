@@ -25,7 +25,6 @@
     [tover.marketplace.products.web :as products-web]
     [tover.marketplace.sync.model :as sync]
     [tover.marketplace.sync.observations :as observations]
-    [tover.shared.i18n :as i18n]
     [tover.shared.web.core]
     [tover.support :as support]))
 
@@ -137,12 +136,6 @@
         (let [row (row-of (needing-review ctx) (source-id "P1"))]
           (is (= "fix shortage" (:next-step row)))
           (is (= {:stock-item-id "red" :warehouse-id "home" :instant "2026-11-10T08:59:59Z" :count 3} (:suggested-correction row)))
-          (testing "the page highlights the proposed correction before its sale"
-            (let [shown (model ctx {:source "imported"})
-                  ids   (mapv :id (remove :header (:rows shown)))
-                  fix   (some #(when (str/includes? (or (:className %) "") "operations-suggested") %) (:rows shown))]
-              (is (some? fix))
-              (is (< (.indexOf ^java.util.List ids (:id fix)) (.indexOf ^java.util.List ids (str (entry-of "P1") "|" (source-id "P1") "/1"))))))
           (testing "When the member takes the proposed correction and accepts both"
             (act ctx ::operations-web/add-correction
                  (merge {:workspaceId workspace :entryId (entry-of "P1")}
@@ -168,13 +161,10 @@
         (observe! (operation "P1" 1))
         (observe! (operation "P2" 1 :lines (lines "999" "1")))
         (is (= 2 (intake!)) "an unmatched listing is proposed too")
-        (let [shown  (model ctx {:source c})
-              chosen (:imported shown)]
-          (testing "the page names every imported row's revisions, with the entry's revision when it shows one"
-            (is (= {:sourceOperationId (source-id "P1") :revision 1 :entryRevision 1 :aside false} (get chosen (keyword id))))
-            (is (= {:sourceOperationId (source-id "P2") :revision 1 :entryRevision 1 :aside false}
-                   (get chosen (keyword (str "import:" (source-id "P2"))))))
-            (is (every? #(some :selection (:cells %)) (filter :entry (:rows shown))) "imported rows are selectable outside Preview"))
+        (let [shown (model ctx {:source c})]
+          (testing "Marketplace 7 · the source filter shows the connection's entries as ordinary rows, selectable only in Preview"
+            (is (= #{id (str "import:" (source-id "P2"))} (set (keep :entry (:rows shown)))))
+            (is (not-any? #(some :selection (:cells %)) (:rows shown))))
           (testing "a member's edit after the page read is never discarded silently"
             (execute! ctx ::entries/save-shared-inventory-entry "edit"
                       {:workspace-id workspace :entry-id id :kind "sale" :occurred-at "2026-11-10T09:00:00Z" :expected-revision 1
@@ -194,8 +184,6 @@
           (is (nil? (pending id)))
           (let [result (needing-review ctx)]
             (is (= ["set aside" "set aside"] (mapv #(:next-step (row-of result (source-id %))) ["P1" "P2"]))))
-          (let [chosen (:imported (model ctx {:source c :filters {"next-step" [{:type "eq" :value "Set aside"}]}}))]
-            (is (= [true true] (mapv #(:aside (get chosen (keyword (str "import:" (source-id %))))) ["P1" "P2"]))))
           (act ctx ::operations-web/set-aside-operations
                {:workspaceId workspace :aside false
                 :operations  [{:sourceOperationId (source-id "P1") :revision 1} {:sourceOperationId (source-id "P2") :revision 1}]})
@@ -217,20 +205,9 @@
               at    #(.indexOf ^java.util.List (mapv :key (:columns shown)) %)
               row   (fn [group] (some #(when (= group (:groupId %)) %) (:rows shown)))]
           (is (= #{"manual" (entry-of "P1") (entry-of "P2")} (set (keep :groupId (:rows shown)))) "an unmatched operation has an entry too")
-          (is (= ["Ozon · Shop" "Waiting for Ozon"] (mapv #(get-in (row (entry-of "P1")) [:cells (at %) :value]) ["source" "next-step"])))
-          (is (= ["" ""] (mapv #(get-in (row "manual") [:cells (at %) :value]) ["source" "next-step"]))))))))
-
-
-(deftest a-group-opens-matching-with-its-listing
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe!]} (ot/setup! repo)]
-        (observe! (operation "P2" 1 :lines (lines "999" "1")))
-        (seed! ctx ::sync/external-product-observed (listing "999" "Spoon"))
-        (let [header (some #(when (:header %) %) (:rows (model ctx {:source "imported"})))]
-          (is (= "Match Spoon – 1 operation" (get-in header [:cells 0 :value])))
-          (is (= (str "/operations/marketplace/" c "/products?listing=" (java.net.URLEncoder/encode (str c ":999") "UTF-8"))
-                 (get-in header [:cells 0 :actions 0 :href]))))))))
+          (is (neg? (at "next-step")) "Marketplace 7: no next-step column")
+          (is (= "Ozon · Shop" (get-in (row (entry-of "P1")) [:cells (at "source") :value])))
+          (is (= "" (get-in (row "manual") [:cells (at "source") :value]))))))))
 
 
 (deftest waiting-operations-of-listings-and-scopes
@@ -268,11 +245,7 @@
         (observe! (operation "P1" 1 :lines (lines "999" "1")))
         (testing "the read model carries the message that names the decision"
           (is (= {:label "Match Spoon" :label-key "Match {name}" :label-args {:name "Spoon"}}
-                 (select-keys (first (:groups (needing-review ctx))) [:label :label-key :label-args]))))
-        (testing "and the Operations page reads it in Russian"
-          (is (= ["Сопоставить Spoon – 1 операция"]
-                 (binding [i18n/*locale* "ru"]
-                   (keep #(when (:header %) (get-in % [:cells 0 :value])) (:rows (model ctx {:source "imported"})))))))))))
+                 (select-keys (first (:groups (needing-review ctx))) [:label :label-key :label-args]))))))))
 
 
 (deftest no-buyer-data-on-the-page

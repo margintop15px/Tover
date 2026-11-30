@@ -478,10 +478,17 @@
                                         (units-required facts usable changes)
                                         (when-not ordered? (ties usable))
                                         (changes/problems facts usable changes after))))
-        ;; A balance below zero never blocks acceptance; the member is told about it.
+        ;; A balance below zero never blocks acceptance; the member is told about it, on the selected line that
+        ;; takes it there (else one on that stock, else the first entry).
         warnings (vec (when-let [{:keys [stock-item-id warehouse-id occurred-at]} (:error after)]
-                        [{:entry-id     (first order) :line-id     nil         :code :negative-balance :stock-item-id stock-item-id
-                          :warehouse-id warehouse-id  :occurred-at occurred-at}]))]
+                        (let [step     (some #(when (neg? (:balance-after % 0)) %) (:steps after))
+                              record   (some #(when (= (:record-revision-id step) (:record-revision-id %)) %) (:records proposed))
+                              entry-id (some #(when (= (:record-id record) (get-in % [:target :record-id] (:entry-id %))) (:entry-id %)) picked)
+                              line     (if entry-id
+                                         (nth (filter #(= entry-id (:entry-id %)) usable) (:position step) nil)
+                                         (some #(when (= [stock-item-id warehouse-id] [(:stock-item-id %) (:warehouse-id %)]) %) usable))]
+                          [{:entry-id      (or entry-id (:entry-id line) (first order)) :line-id (:line-id line) :code :negative-balance
+                            :stock-item-id stock-item-id :warehouse-id warehouse-id :occurred-at occurred-at}])))]
     {:valid?        (and (empty? problems) (seq selection) (= (set order) (set (map :entry-id selection))))
      :effects       (vec (for [[item warehouse :as pair] pairs
                                :let [b (get-in before [:balances pair]) a (get-in after [:balances pair])]]

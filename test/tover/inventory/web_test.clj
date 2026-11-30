@@ -426,6 +426,12 @@
       (is (= "Set the stock item's unit first." (web/problem-message {:entry-id "c" :line-id "l" :code :unit-required} names))))))
 
 
+(deftest the-fbo-rejection-names-the-warehouse
+  (is (= "Already used for another Ozon warehouse: Main."
+         (web/problem-message {:entry-id "e" :line-id "l" :code :fbo-warehouse-taken :warehouse-id "main"}
+                              {:warehouse {"main" "Main"} :entry {"e" "Sale · T-shirt / M"}}))))
+
+
 (deftest entry-names-describe-pending-work
   (is (= {"o" "Opening · T-shirt / M · Main · 5" "c" "Correction · T-shirt / M"}
          (web/entry-names [{:entry-id "o" :kind "opening" :lines [{:stock-item-id "tee-m" :warehouse-id "main" :quantity 5}]}

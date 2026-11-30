@@ -7,6 +7,20 @@ export const prefs = {
   set(key, value) { try { localStorage.setItem(`tover.inventory.${key}`, value); } catch { /* storage unavailable */ } },
 };
 
+// What a review says of each entry: problems at level `error`, warnings at `warning`. Ties (Submit asks for the
+// order) and a selection that changed since (checked again) mark nothing.
+export const reviewMarks = review => {
+  const marks = new Map();
+  const add = (item, level) => {
+    if (!item['entry-id']) return;
+    marks.set(item['entry-id'], [...(marks.get(item['entry-id']) ?? []),
+      { level, code: item.code, line: item['line-id'] ?? null, field: item.field ?? null, message: item.message ?? '' }]);
+  };
+  for (const problem of review?.problems ?? []) if (!['order-required', 'entry-changed'].includes(problem.code)) add(problem, 'error');
+  for (const warning of review?.warnings ?? []) add(warning, 'warning');
+  return marks;
+};
+
 export const element = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
   node.append(...children.filter(child => child !== null && child !== undefined));
@@ -203,7 +217,8 @@ export class InventoryWorkbench extends HTMLElement {
       if (request.kind === 'accept') {
         this.leavePreview();
       }
-      this.setStatus('Saved');
+      // A warning the review gave stays readable once the changes are saved.
+      this.setStatus('Saved', request.warnings ?? '');
     } else {
       this.setStatus('Failed', response.message);
     }
@@ -252,10 +267,21 @@ export class InventoryWorkbench extends HTMLElement {
   forget(id) {
     for (const [slot] of this.values) if (slot.startsWith(id)) this.values.delete(slot);
   }
+  // Reviews `rows` (whole entries, each at the newest revision this page knows) in their order; Submit and the
+  // selection check both ask through here. Returns the request id the answer carries.
+  check(rows, requestId = crypto.randomUUID(), more = {}) {
+    this.emit('stock-review', { requestId, selection: rows.map(row => ({ 'entry-id': row['entry-id'], revision: Math.max(row.revision, this.revisions.get(row['entry-id']) ?? 0) })), order: rows.map(row => row['entry-id']), ...more });
+    return requestId;
+  }
   requestReview() {
-    const rows = this.reviewed;
-    this.reviewRequest = crypto.randomUUID();
-    this.emit('stock-review', { requestId: this.reviewRequest, selection: rows.map(row => ({ 'entry-id': row['entry-id'], revision: Math.max(row.revision, this.revisions.get(row['entry-id']) ?? 0) })), order: rows.map(row => row['entry-id']) });
+    this.reviewRequest = this.check(this.reviewed);
+  }
+  // A page that checks its selection shows the marks here; the stock page has none.
+  showCheck() {}
+  // A selection check's answer: only the newest request's counts.
+  set checkResponse(response) {
+    if (!this.grid || !response || response.requestId !== this.checkRequest || !this.fresh(response)) return;
+    this.showCheck(reviewMarks(response.review));
   }
   set reviewResponse(response) {
     if (!this.grid || !response || response.requestId !== this.reviewRequest || !this.fresh(response)) return;
@@ -263,9 +289,10 @@ export class InventoryWorkbench extends HTMLElement {
     if (!review) { this.setStatus('Failed', t('Could not check the pending changes. Try again.')); return; }
     const ties = review.problems.filter(problem => problem.code === 'order-required');
     if (ties.length && ties.length === review.problems.length) { this.chooseOrder(response, ties); return; }
-    if (!review['valid?']) { this.setStatus('Failed', review.problems.map(problem => problem.message).join(' ')); return; }
-    this.pending = { kind: 'accept', commandId: crypto.randomUUID() };
-    this.setStatus('Saving', (review.warnings ?? []).map(warning => warning.message).join(' '));
+    if (!review['valid?']) { this.showCheck(reviewMarks(review)); this.setStatus('Failed', review.problems.map(problem => problem.message).join(' ')); return; }
+    const warnings = (review.warnings ?? []).map(warning => warning.message).join(' ');
+    this.pending = { kind: 'accept', commandId: crypto.randomUUID(), warnings };
+    this.setStatus('Saving', warnings);
     this.emit('stock-accept', { workspaceId: this.workspaceId, selection: response.selection, order: response.order, ordered: response.ordered, fingerprint: review.fingerprint, commandId: this.pending.commandId });
   }
   // Entries on one stock at the same second need the member's order (chapter 17): they are listed in the order

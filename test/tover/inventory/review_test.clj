@@ -452,6 +452,15 @@
     (is (= ["tee-m" "main" (day 19)] ((juxt :stock-item-id :warehouse-id :occurred-at) (first (:warnings result)))))))
 
 
+(deftest the-negative-warning-names-its-entry-and-line
+  (testing "Marketplace 7 · the selection check marks the row that goes below zero, not the first one reviewed"
+    (let [result (review (facts [(operation "purchase" "p" {:supplier-id "tex"} {:stock-item-id "tee-m" :warehouse-id "back" :unit-cost "1.00"})
+                                 (operation "sale" "s" {} {:stock-item-id "tee-m" :quantity 6})]
+                                (assoc suppliers :history opened-5 :warehouses (conj (:warehouses catalogue) {:warehouse-id "back" :name "Back" :status "active" :revision 1})))
+                         "p" "s")]
+      (is (= [{:code :negative-balance :entry-id "s" :line-id "s-0"}] (map #(select-keys % [:code :entry-id :line-id]) (:warnings result)))))))
+
+
 (deftest backdated-sale-breaks-a-later-one
   (let [history (-> opened-5
                     (update :records conj {:record-revision-id "s#1"    :record-id "s" :revision  1     :acceptance-id "a"      :kind "sale"

@@ -679,7 +679,12 @@
                    {:p0 (get (:item names) (:stock-item-id p) (:stock-item-id p)) :p1 (get (:warehouse names) (:warehouse-id p) (:warehouse-id p))
                     :p2 (str/replace (subs (str negative) 0 16) "T" " ")}))
       (let [text (i18n/t (or (problem-text (:cause p)) (problem-text code) (second (acceptance/rejection code)) "Check this value."))]
-        (if-let [entry (get (:entry names) (:entry-id p))] (str entry ": " text) text)))))
+        (cond
+          ;; The rule names the Tover warehouse another Ozon warehouse already maps to.
+          (= :fbo-warehouse-taken code) (i18n/t "Already used for another Ozon warehouse: {warehouse}."
+                                                {:warehouse (get (:warehouse names) (:warehouse-id p) (:warehouse-id p))})
+          (get (:entry names) (:entry-id p)) (str (get (:entry names) (:entry-id p)) ": " text)
+          :else text)))))
 
 
 (defn- same-name?
@@ -887,16 +892,17 @@
 (defview review
   {:route-data access
    :schema     [:map [:requestId :string] [:selection [:vector [:map [:entry-id :string] [:revision :int]]]] [:order [:vector :string]]
-                [:ordered {:optional true} :boolean]]
+                [:ordered {:optional true} :boolean] [:check {:optional true} :boolean]]
    :query      (fn [context input] {:context context :input input})}
-  [{:keys [context] {:keys [requestId selection order ordered]} :input}]
+  ;; Marketplace 7: a selection check answers on its own signal, so it never overwrites Submit's answer.
+  [{:keys [context] {:keys [requestId selection order ordered check]} :input}]
   (let [result    (read-or-nil context ::acceptance/inventory-review {:selection selection :order order :ordered? (boolean ordered)})
         catalogue (read-or-nil context ::references/draft-catalogue {})
         work      (read-or-nil context ::entries/pending-entries {})
         label     (when (and result catalogue) (labels catalogue (:registrations result)))
         currency  (or (:currency (read-or-nil context ::currency/workspace-currency {})) "EUR")]
     {:type :signals
-     :data {:_stockReviewJson
+     :data {(if check :_stockCheckJson :_stockReviewJson)
             (json {:requestId  requestId :selection selection :order order :ordered (boolean ordered)
                    :entryNames (when (and label work) (entry-names (:entries work) label label))
                    :review     (when label

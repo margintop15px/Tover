@@ -7,8 +7,7 @@
     [clojure.test :refer [deftest is testing]]
     [tover.inventory.entries.model :as entries]
     [tover.inventory.operations.web :as operations]
-    [tover.inventory.web :as web]
-    [tover.shared.i18n :as i18n])
+    [tover.inventory.web :as web])
   (:import
     [java.time Instant]))
 
@@ -135,7 +134,12 @@
         cell  (fn [row key] (get (:cells (some #(when (= row (:id %)) %) (:rows model))) (.indexOf ^java.util.List (mapv :key (:columns model)) key)))]
     (is (re-find #"stock-finding-error" (:className (cell "p|p-0" "supplier"))))
     (is (= "Choose a supplier." (:title (cell "p|p-0" "supplier"))))
-    (is (re-find #"stock-finding-warning" (:className (cell "p|p-1" "quantity"))))))
+    (is (re-find #"stock-finding-warning" (:className (cell "p|p-1" "quantity"))))
+    (testing "Marketplace 7 · in Preview only the selection check marks rows, so an unchecked row shows nothing"
+      (let [model (operations/operations-grid {:catalogue catalogue :currency "RUB" :preview? true :accepted []
+                                               :pending   [(assoc purchase :supplier-id nil :blockers [{:line-id nil :field :supplier-id :code :supplier-missing}])]
+                                               :findings  [{:entry-id "p" :line-id "p-1" :field :quantity :code :insufficient-stock :level :error}]})]
+        (is (not-any? #(re-find #"stock-finding" (or (:className %) "")) (mapcat :cells (:rows model))))))))
 
 
 (deftest one-edit-saves-one-field
@@ -313,12 +317,12 @@
     (is (= ["3" "2"] ((juxt :before :value) (cell model "s|s#1-0" "quantity"))))
     (is (nil? (:before (cell model "s|s#1-0" "price"))) "150 is 150.00")
     (is (re-find #"stock-cell-pending" (:className (cell model "s|e-1" "item"))) "an added line")
-    (is (re-find #"stock-finding" (:className (cell model "s|s#1-0" "quantity"))))
     (is (= ["Remove line" "Revisions" "Discard pending changes"] (labels model)))
     (is (= "e" (get-in model [:rows 0 :cells 0 :selection :id]))))
   (testing "outside Preview it is in the operation's place, read-only"
-    (let [model (amended edited sale)]
+    (let [model (amended edited sale :findings [{:entry-id "e" :line-id "s#1-0" :field :quantity :code :insufficient-stock :level :warning}])]
       (is (= ["3" "2"] ((juxt :before :value) (cell model "s|s#1-0" "quantity"))))
+      (is (re-find #"stock-finding" (:className (cell model "s|s#1-0" "quantity"))))
       (is (not-any? #(or (:editor %) (:target %)) (mapcat :cells (:rows model))))
       (is (= ["Revisions" "Edit" "Copy" "Cancel operation"] (labels model)))
       (is (= ["450.00" "300.00"] ((juxt :before :value) (cell (amended edited sale :mode "money") "s|s#1-0" "quantity"))))))
@@ -428,55 +432,42 @@
    :lines    [{:line-id "c:fbs-posting:P9/1" :stock-item-id "tee-m" :warehouse-id "main" :quantity 1}]})
 
 
-(defn- imported-row
-  {:malli/schema [:=> [:cat :string :string [:* :any]] :map]}
-  [id step & {:as more}]
-  (merge {:source-operation-id (str "c:fbs-posting:" id) :connection-id "c"         :connection-label "Ozon · Shop"          :kind     "fbs-posting"
-          :entry-kind          "sale"                    :status        "delivered" :occurred-at      "2026-11-18T10:00:00Z" :revision 1             :next-step step
-          :missing             [] :findings [] :lines [{:label "Mug red" :quantity 1}]}
-         more))
+(def ^:private sources
+  [{:connection-id "c" :account-label "Shop"}])
 
 
-(def review-groups
-  {:groups [{:decision   "match product" :id "c:100" :label "Match Mug red" :count 2 :connection-id "c" :listing-state "unmatched"
-             :operations [(imported-row "P1" "match product") (imported-row "P2" "match product" :lines [{:label "Mug red" :quantity 2}])]}
-            {:decision   "accept" :id "accept" :label "Accept" :count 1 :connection-id "c"
-             :operations [(imported-row "P9" "accept" :entry-id (:entry-id import-sale) :entry-revision 1)]}
-            {:decision   "history" :id "history" :label "History" :count 1 :connection-id "c"
-             :operations [(imported-row "P0" "history")]}]})
-
-
-(defn- imported
+(defn- connected
   {:malli/schema [:=> [:cat :map] :map]}
   [view]
-  (shown (merge {:pending [purchase import-sale] :imported review-groups :sources [{:connection-id "c" :account-label "Shop"}]} view)))
+  (shown (merge {:pending [purchase import-sale] :sources sources} view)))
 
 
-(deftest the-imported-filter-groups-most-operations-first
-  (let [model (imported {:source "imported"})]
-    (is (= ["Match Mug red – 2 operations" "Accept – 1 operation"] (keep #(when (:header %) (get-in % [:cells 0 :value])) (:rows model))))
-    (is (= ["header" "c:fbs-posting:P1" "c:fbs-posting:P2" "header" (:entry-id import-sale)]
-           (map #(if (:header %) "header" (:groupId %)) (:rows model)))
-        "only imported rows; an operation with an entry is the entry's own row")
-    (is (= ["Ozon · Shop" "Match product" "Mug red" "2"]
-           (map #(column model "c:fbs-posting:P2|0" %) ["source" "next-step" "item" "quantity"])))
-    (is (not-any? #(or (:editor %) (:target %)) (:cells (some #(when (= "c:fbs-posting:P1|0" (:id %)) %) (:rows model))))
-        "a row without an entry is read-only")
-    (is (some #(= {:colspan (count (:columns model)) :row 0 :col 0} (select-keys % [:colspan :row :col])) (:merges model))
-        "the decision spans the table")))
+(defn- cell-at
+  {:malli/schema [:=> [:cat :map :string :string] :any]}
+  [model row key]
+  (get-in (some #(when (= row (:id %)) %) (:rows model)) [:cells (.indexOf ^java.util.List (mapv :key (:columns model)) key)]))
 
 
-(deftest hidden-steps-show-only-when-filtered
-  (is (not-any? #(= "c:fbs-posting:P0" (:groupId %)) (:rows (imported {:source "imported"}))))
-  (is (= ["c:fbs-posting:P0"] (keep #(when-not (:header %) (:groupId %)) (:rows (imported {:source "imported" :filters {"next-step" [{:type "eq" :value "History"}]}}))))))
+(deftest no-next-step-column
+  (testing "Marketplace 7 · an imported operation is an ordinary row: its connection badge, no next step and no decision groups"
+    (is (= ["kind" "source" "occurred-at" "supplier" "store" "reason" "item"] (take 7 (map :key (:columns (connected {}))))))
+    (is (= ["select" "kind" "source" "occurred-at"] (take 4 (map :key (:columns (connected {:preview? true}))))))
+    (is (not-any? #{"next-step"} (map :key (:columns (connected {:source "imported"})))))
+    (is (not-any? :header (:rows (connected {:source "imported"}))))
+    (is (= "warehouse" (get-in (connected {}) [:findingColumns :warehouse-name])) "the page marks a checked problem on its cell")))
 
 
-(deftest imported-entries-carry-their-connection-and-next-step
-  (let [model (imported {})]
+(deftest imported-entries-carry-their-connection
+  (let [model (connected {})]
     (is (= ["p" (:entry-id import-sale) "s"] (distinct (map :groupId (:rows model)))))
-    (is (= ["Ozon · Shop" "Accept"] (map #(column model (str (:entry-id import-sale) "|c:fbs-posting:P9/1") %) ["source" "next-step"])))
-    (is (= ["" ""] (map #(column model "p|p-0" %) ["source" "next-step"])))
-    (is (nil? (some :selection (mapcat :cells (:rows model)))) "outside the filter nothing is selected outside Preview")))
+    (is (= "Ozon · Shop" (column model (str (:entry-id import-sale) "|c:fbs-posting:P9/1") "source")))
+    (is (= "" (column model "p|p-0" "source")))
+    (is (nil? (:imported model)))
+    (is (nil? (some :selection (mapcat :cells (:rows model)))) "nothing is selected outside Preview")
+    (testing "the source filter keeps the operations of that source"
+      (is (= [(:entry-id import-sale)] (distinct (map :groupId (:rows (connected {:source "imported"}))))))
+      (is (= [(:entry-id import-sale)] (distinct (map :groupId (:rows (connected {:source "c"}))))))
+      (is (= [(:entry-id import-sale)] (map :entry-id (:pending (connected {:source "c" :preview? true}))))))))
 
 
 (def ^:private move-transfer
@@ -486,25 +477,13 @@
 
 
 (deftest a-detected-move-carries-its-connection-and-evidence
-  (let [model (imported {:pending [purchase move-transfer]
-                         :moves   [{:entry-id         (:entry-id move-transfer) :connection-id "c"                    :last-agreeing-run "D1" :current-run "D2"
-                                    :last-agreeing-at "2026-11-21T06:00:00Z"    :current-at    "2026-11-22T06:00:00Z"}]})
-        row   (str (:entry-id move-transfer) "|1")
-        cell  (fn [key] (get-in (some #(when (= row (:id %)) %) (:rows model))
-                                [:cells (.indexOf ^java.util.List (mapv :key (:columns model)) key)]))]
-    (testing "A Transfer the connector proposed shows its connection, not as one a member entered"
-      (is (= ["Ozon · Shop" "Detected move"] (map #(column model row %) ["source" "next-step"]))))
-    (testing "and the snapshots it was found between, with a link to the Stock differences view"
-      (is (= "Last agreeing snapshot 2026-11-21T06:00:00Z · current snapshot 2026-11-22T06:00:00Z" (:title (cell "next-step"))))
-      (is (= [{:type "operations-open" :href "/operations/marketplace/c/differences"}]
-             (map #(select-keys % [:type :href]) (:actions (cell "next-step"))))))
-    (testing "in Russian"
-      (let [model (binding [i18n/*locale* "ru"]
-                    (imported {:pending [move-transfer]
-                               :moves   [{:entry-id (:entry-id move-transfer) :connection-id "c" :last-agreeing-run "D1" :current-run "D2"}]}))]
-        (is (= "Найденное перемещение" (column model row "next-step")))))
-    (testing "without its evidence, it still shows its connection"
-      (is (= ["Ozon · Shop" "Detected move"] (map #(column (imported {:pending [move-transfer]}) row %) ["source" "next-step"]))))))
+  (let [model (connected {:pending [purchase move-transfer]
+                          :moves   [{:entry-id         (:entry-id move-transfer) :connection-id "c"                    :last-agreeing-run "D1" :current-run "D2"
+                                     :last-agreeing-at "2026-11-21T06:00:00Z"    :current-at    "2026-11-22T06:00:00Z"}]})
+        row   (str (:entry-id move-transfer) "|1")]
+    (is (= "Ozon · Shop" (column model row "source")) "a Transfer the connector proposed shows its connection")
+    (is (= "Last agreeing snapshot 2026-11-21T06:00:00Z · current snapshot 2026-11-22T06:00:00Z" (:title (cell-at model row "source"))))
+    (is (= "Ozon · Shop" (column (connected {:pending [move-transfer]}) row "source")) "without its evidence it still shows its connection")))
 
 
 (deftest the-table-is-unchanged-without-connections
@@ -513,70 +492,56 @@
   (is (nil? (:imported (grid false)))))
 
 
-(deftest the-proposed-correction-fits-its-columns-in-preview
-  (let [short  (imported-row "P9" "fix shortage" :entry-id (:entry-id import-sale) :entry-revision 1
-                             :suggested-correction {:stock-item-id "tee-m" :warehouse-id "main" :instant "2026-11-19T09:59:59Z" :count 3})
-        review {:groups [{:decision "fix shortage" :id "tee-m|main" :label "Fix shortage of T-shirt M" :count 1 :connection-id "c" :operations [short]}]}
-        model  (imported {:source "imported" :imported review :preview? true})
-        fix    (some #(when (re-find #"operations-suggested" (or (:className %) "")) %) (:rows model))]
-    (is (= "select" (:key (first (:columns model)))))
-    (is (= (count (:columns model)) (count (:cells fix))) "one cell under each column, the include column first")
-    (is (= ["Correction" "Ozon · Shop" "T-shirt / M" "Main" "3"] (map #(column model (:id fix) %) ["kind" "source" "item" "warehouse" "quantity"])))
-    (is (= "operation-correction" (get-in (last (:cells fix)) [:actions 0 :type])) "the action stays in the last column")))
+(def ^:private import-unknown
+  {:entry-id "import:c:fbo-posting:P7" :revision 1 :kind "sale" :occurred-at (.plusSeconds at 90) :status "pending"
+   :lines    [{:line-id        "c:fbo-posting:P7/1" :product-name "Футболка M" :article "F-1" :barcodes ["4600000000099"] :unit "pcs"
+               :warehouse-name "Хоругвино"          :quantity     2}]})
 
 
-(deftest decision-labels-translate-from-their-key
-  (testing "the page translates the decision from its message key, not from the English label"
-    (is (= "Сопоставить Mug red – 48 операций"
-           (binding [i18n/*locale* "ru"]
-             (operations/decision-label {:decision "match product" :label "Pair Mug red" :label-key "Match {name}" :label-args {:name "Mug red"}} 48))))
-    (is (= "Задать дату перехода – 1 операция"
-           (binding [i18n/*locale* "ru"]
-             (operations/decision-label {:decision "set cutover" :label "Set cutover" :label-key "Set cutover" :label-args {}} 1))))))
+(def ^:private import-supply
+  {:entry-id            "import:c:supply:S1" :revision 1       :kind "transfer" :occurred-at (.plusSeconds at 100) :status "pending"
+   :from-warehouse-name "Хоругвино" :to-warehouse-name "Тверь"
+   :lines               [{:line-id "c:supply:S1/1" :stock-item-id "tee-m" :quantity 3}]})
 
 
-(deftest accept-the-sale-first-points-at-the-sale
-  (let [return (imported-row "R1" "accept the sale first" :kind "return")
-        review {:groups [{:decision   "accept the sale first" :id    "c:fbs-posting:P0" :label         "Accept sale P0" :label-key  "Accept sale {name}"
-                          :label-args {:name "P0"}            :count 1                  :connection-id "c"              :operations [return]}]}
-        model  (imported {:source "imported" :imported review})
-        header (first (filter :header (:rows model)))]
-    (is (re-find #"^Accept sale P0 – 1 operation$" (get-in header [:cells 0 :value])))
-    (is (= {:type "operations-focus" :groups ["import:c:fbs-posting:P0" "c:fbs-posting:P0"]}
-           (select-keys (get-in header [:cells 0 :actions 0]) [:type :groups]))
-        "Open moves to the sale's own rows on the page")))
+(deftest import-row-shows-will-be-created
+  (doseq [preview? [true false]]
+    (testing (str "a product and a warehouse Submit will create are labelled, preview " preview?)
+      (let [model (connected {:pending [import-unknown import-supply] :preview? preview?})
+            row   (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")
+            leg   (str (:entry-id import-supply) "|c:supply:S1/1")]
+        (is (= ["Футболка M (will be created)" "Хоругвино (will be created)"] (map #(column model row %) ["item" "warehouse"])))
+        (is (= ["Хоругвино (will be created)" "Тверь (will be created)"] [(column model leg "warehouse") (column model (str leg "|in") "warehouse")]))
+        (is (= "T-shirt / M" (column model leg "item")) "a resolved line has no label"))))
+  (let [model (connected {:pending [import-unknown] :preview? true})
+        row   (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")]
+    (is (= ["Футболка M" ""] [(:value (cell-at model row "item")) (:value (cell-at model row "warehouse"))]) "editors start from the name and no choice")))
 
 
-(deftest accept-the-sale-first-says-when-the-sale-is-set-aside
-  (let [sale   (imported-row "P0" "set aside")
-        return (imported-row "R1" "accept the sale first" :kind "return")
-        review {:groups [{:decision "set aside" :id "aside" :label "Set aside" :count 1 :connection-id "c" :operations [sale]}
-                         {:decision   "accept the sale first" :id    "c:fbs-posting:P0" :label         "Accept sale P0" :label-key  "Accept sale {name}"
-                          :label-args {:name "P0"}            :count 1                  :connection-id "c"              :operations [return]}]}
-        model  (imported {:source "imported" :imported review})
-        header (first (filter #(and (:header %) (re-find #"P0" (get-in % [:cells 0 :value]))) (:rows model)))]
-    (is (re-find #"^Bring back sale P0 first – 1 operation$" (get-in header [:cells 0 :value])))
-    (is (nil? (get-in header [:cells 0 :actions])) "there is nothing on the page to open")))
+(deftest picking-clears-the-ozon-name
+  (let [line-id (:line-id (first (:lines import-unknown)))
+        line    #(first (:lines (input % import-unknown)))]
+    (is (= {:line-id line-id :stock-item-id "tee-m" :warehouse-name "Хоругвино" :quantity "2"}
+           (line {"field" "item" "line-id" line-id "value" "tee-m"}))
+        "an item replaces the listing; the Ozon warehouse is kept, never prefilled over")
+    (is (= {:line-id line-id :product-name "Футболка M" :article "F-1" :barcodes ["4600000000099"] :unit "pcs" :warehouse-id "back" :quantity "2"}
+           (line {"field" "warehouse" "line-id" line-id "value" "back"}))))
+  (let [entry #(input % import-supply)]
+    (is (= ["main" nil "Тверь"] ((juxt :from-warehouse-id :from-warehouse-name :to-warehouse-name) (entry {"field" "from-warehouse" "value" "main"}))))
+    (is (= [nil "Хоругвино" "back" nil] ((juxt :from-warehouse-id :from-warehouse-name :to-warehouse-id :to-warehouse-name) (entry {"field" "to-warehouse" "value" "back"}))))
+    (is (= ["Хоругвино" "Тверь"] ((juxt :from-warehouse-name :to-warehouse-name) (entry {"field" "quantity" "line-id" "c:supply:S1/1" "value" "4"})))
+        "another edit keeps the Ozon warehouses")))
 
 
-(deftest the-source-select-and-the-aside-actions-are-one-node-each
-  (let [select (operations/source-select {:connections [{:connection-id "c-1" :account-label "Shop"}] :source "c-1"})
-        aside  (operations/aside-actions)]
+(deftest the-source-select-is-one-node
+  (let [select (operations/source-select {:connections [{:connection-id "c-1" :account-label "Shop"}] :source "c-1"})]
     (is (= :select.operations-source (first select)))
     (is (= [["" false] ["imported" false] ["c-1" true]] (map (fn [[_ {:keys [value selected]}]] [value selected]) (drop 2 select))))
     (is (= "Ozon · Shop" (last (last select))) "the connection reads as its rows do")
-    (is (= :span.operations-aside (first aside)))
     (is (nil? (operations/source-select {:connections []})))))
 
 
-(deftest selected-rows-name-what-was-seen
-  (let [model (imported {:source "imported"})]
-    (is (= {"import:c:fbs-posting:P1" {:sourceOperationId "c:fbs-posting:P1" :revision 1 :aside false}
-            "import:c:fbs-posting:P2" {:sourceOperationId "c:fbs-posting:P2" :revision 1 :aside false}
-            (:entry-id import-sale)   {:sourceOperationId "c:fbs-posting:P9" :revision 1 :entryRevision 1 :aside false}}
-           (:imported model)))
-    (is (= ["import:c:fbs-posting:P1" "import:c:fbs-posting:P2" (:entry-id import-sale)]
-           (keep #(get-in % [:cells 0 :selection :id]) (:rows model)))))
+(deftest set-aside-sends-what-was-seen
   (is (= {:type  :command :id :tover.marketplace.operations.model/set-source-operations-aside :command-id "c1"
           :input {:aside      true :reason "Not tracked"
                   :operations [{:source-operation-id "c:fbs-posting:P1" :revision 1 :entry-revision 0}
@@ -587,24 +552,3 @@
                                               :operations  [{:sourceOperationId "c:fbs-posting:P1" :revision 1}
                                                             {:sourceOperationId "c:fbs-posting:P9" :revision 1 :entryRevision 2}]}))
       "a row without an entry revision is sent as one that saw no entry"))
-
-
-(deftest the-proposed-correction-is-highlighted
-  (let [short  (imported-row "P9" "fix shortage" :entry-id (:entry-id import-sale) :entry-revision 1
-                             :suggested-correction {:stock-item-id "tee-m" :warehouse-id "main" :instant "2026-11-19T09:59:59Z" :count 3})
-        review {:groups [{:decision "fix shortage" :id "tee-m|main" :label "Fix shortage of T-shirt M" :count 1 :connection-id "c" :operations [short]}]}
-        model  (imported {:source "imported" :imported review})
-        fix    (some #(when (re-find #"operations-suggested" (or (:className %) "")) %) (:rows model))]
-    (is (= ["header" (:id fix) (str (:entry-id import-sale) "|c:fbs-posting:P9/1")] (map #(if (:header %) "header" (:id %)) (:rows model))))
-    (is (= ["Correction" "T-shirt / M" "Main" "3"] (map #(column model (:id fix) %) ["kind" "item" "warehouse" "quantity"])))
-    (is (= {:type "operation-correction" :entry (:entry-id import-sale) :stockItemId "tee-m" :warehouseId "main" :instant "2026-11-19T09:59:59Z" :count 3}
-           (select-keys (first (:actions (last (:cells fix)))) [:type :entry :stockItemId :warehouseId :instant :count])))
-    (testing "once taken it is a pending correction before its sale, and both are submitted together"
-      (let [taken {:entry-id    (operations/correction-entry-id (:entry-id import-sale)) :revision 1 :kind "correction"
-                   :occurred-at (Instant/parse "2026-11-19T09:59:59Z") :status "pending"
-                   :lines       [{:line-id "fix-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 3}]}
-            model (imported {:source "imported" :imported review :pending [purchase import-sale taken] :preview? true})]
-        (is (not-any? #(re-find #"operations-suggested" (or (:className %) "")) (:rows model)))
-        (is (= [(:entry-id taken) (:entry-id import-sale)] (map :entry-id (:pending model))))
-        (is (= ["header" (:entry-id taken) (:entry-id import-sale)]
-               (distinct (map #(if (:header %) "header" (:groupId %)) (:rows model)))))))))

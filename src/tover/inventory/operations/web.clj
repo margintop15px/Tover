@@ -23,7 +23,6 @@
     [tover.inventory.valuation :as valuation]
     [tover.inventory.web :as web]
     [tover.marketplace.connections.model :as connections]
-    [tover.marketplace.operations.review :as review]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
     [tover.shared.i18n :as i18n]
@@ -96,7 +95,8 @@
         line    (or (some #(when (mine? %) %) lines) (put {:line-id line-id} :side (v "side")))
         change  (fn [f] (let [l (f line)] (if (some mine? lines) (mapv #(if (mine? %) l %) lines) (conj lines l))))
         entry   (cond-> (merge {:workspace-id workspace-id :entry-id entry-id :kind kind}
-                               (select-keys saved [:reason :supplier-id :supplier-name :store-id :from-warehouse-id :to-warehouse-id :direction :amount :amends :cancel]))
+                               (select-keys saved [:reason :supplier-id :supplier-name :store-id :from-warehouse-id :to-warehouse-id :from-warehouse-name
+                                                   :to-warehouse-name :direction :amount :amends :cancel]))
                   (:occurred-at saved) (assoc :occurred-at (str (:occurred-at saved)))
                   (pos? revision) (assoc :expected-revision revision))
         item    (fn [l]
@@ -104,7 +104,8 @@
                                (when value (let [r (references/resolve value catalogue)] (or (:stock-item-id r) r))))
                         l  (dissoc l :stock-item-id :product-id :product-name :variant-label :article :barcodes :unit)]
                     (cond (string? id) (cond-> (assoc l :stock-item-id id)
-                                         (and (not (:warehouse-id l)) (not= "transfer" kind))
+                                         ;; An Ozon warehouse name is the line's warehouse until the member picks one.
+                                         (and (not (some l [:warehouse-id :warehouse-name])) (not= "transfer" kind))
                                          (put :warehouse-id (or (when (= "output" (:side l)) (some #(when (= "input" (:side %)) (:warehouse-id %)) lines))
                                                                 (warehouse-prefill catalogue stocked kind (:store-id saved) id))))
                           (:new-product id) (assoc l :product-name (:new-product id))
@@ -130,14 +131,14 @@
       "counterparty" (let [[k id] (some-> value (str/split #":" 2))]
                        (-> (assoc entry :lines lines) (dissoc :supplier-id :supplier-name :store-id)
                            (put (if (= "store" k) :store-id :supplier-id) (not-empty id))))
-      "from-warehouse" (put (assoc entry :lines lines) :from-warehouse-id value)
-      "to-warehouse" (put (assoc entry :lines lines) :to-warehouse-id value)
+      "from-warehouse" (put (dissoc (assoc entry :lines lines) :from-warehouse-name) :from-warehouse-id value)
+      "to-warehouse" (put (dissoc (assoc entry :lines lines) :to-warehouse-name) :to-warehouse-id value)
       "direction" (put (assoc entry :lines lines) :direction value)
       "amount" (put (assoc entry :lines lines) :amount value)
       "add-line" (assoc entry :lines (conj lines (put {:line-id (str entry-id "-" (random-uuid))} :side (when (= "production" kind) (or value "input")))))
       "remove" (assoc entry :lines (vec (remove mine? lines)))
       "item" (assoc entry :lines (change item))
-      "warehouse" (assoc entry :lines (change #(put % :warehouse-id value)))
+      "warehouse" (assoc entry :lines (change #(put (dissoc % :warehouse-name) :warehouse-id value)))
       "quantity" (assoc entry :lines (change #(put % :quantity value)))
       "price" (assoc entry :lines (change #(put % (or (get-in entries/operation-rules [kind :price]) :unit-cost) value)))
       (assoc entry :lines lines))))
@@ -241,13 +242,23 @@
   (update m :className #(not-empty (str/join " " (remove str/blank? [% class])))))
 
 
+(defn- created
+  "A product or warehouse Submit will create, by the name the line carries: `<name> (will be created)`."
+  {:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
+  [name]
+  (when-not (str/blank? name) (str name " " (i18n/t "(will be created)"))))
+
+
 (defn- group-rows
   "Rows of one operation's `facts`: shared cells on the first row, merged over its lines; every cell edits the draft in Preview.
   `source` says what an edit saves: the entry and its revision (0 before the first save), and the accepted revision it `:amends`.
   A transfer or defect line adds a read-only green row for its entering half. Once every line (of a production side)
-  has an item, a blank row follows in Preview; choosing its item adds the line."
+  has an item, a blank row follows in Preview; choosing its item adds the line. Marketplace 7: a line naming a product
+  or warehouse without its id (an Ozon listing or warehouse Tover does not know yet) shows `<name> (will be created)`,
+  selected or not; picking an item or a warehouse replaces the name."
   {:malli/schema [:=> [:cat :map :string :map :map :boolean :boolean] [:vector :map]]}
-  [{:keys [catalogue currency label] :as ctx} gid {:keys [kind occurred-at reason direction amount from-warehouse-id to-warehouse-id lines] :as facts}
+  [{:keys [catalogue currency label] :as ctx} gid {:keys [kind occurred-at reason direction amount from-warehouse-id to-warehouse-id
+                                                          from-warehouse-name to-warehouse-name lines] :as facts}
    {:keys [entry revision] :as source} preview? money?]
   (let [item      (by :stock-item-id (:stock-items catalogue))
         target    (fn [field & [line]] (cond-> (merge source {:type "operation-cell" :id (str gid "|" (or (:line-id line) "")) :path field :kind kind :field field})
@@ -257,8 +268,9 @@
         payment?  (= "payment" kind)
         pair?     (contains? #{"transfer" "defect"} kind)
         ro        {:value "" :readOnly true}
-        wh        (fn [id field t] {:value  (or id "") :display (get-in label [:warehouse id] "")
-                                    :editor {:type "select" :allowEmpty true :options (options (:warehouses catalogue) :warehouse-id id)} :target (t field)})
+        wh-name   (fn [id name] (or (get-in label [:warehouse id]) (when-not id (created name)) ""))
+        wh        (fn [id name field t] {:value  (or id "") :display (wh-name id name)
+                                         :editor {:type "select" :allowEmpty true :options (options (:warehouses catalogue) :warehouse-id id)} :target (t field)})
         shared    (into (if preview? [(if entry {:selection {:id entry :label (i18n/t "Include in submit")}} {:value ""})] [])
                         [(if payment?
                            {:value  (or direction "") :display (web/kind-label kind direction) :className "operations-kind"
@@ -287,23 +299,26 @@
                                                         (cond-> (merge {:value (some-> (:quantity line) str) :className "inventory-cell-number"} cell)
                                                           (and sign q) (assoc :prefix sign))))
                           name        (or (get-in label [:item (:stock-item-id line)]) (:product-name line) "")
-                          leaving     (into [{:value       name :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
+                          shown       (or (when-not (:stock-item-id line) (created (:product-name line))) name)
+                          leaving     (into [{:value       name :display shown :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
                                               :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}]
                                             (conj about
-                                                  (if (= "transfer" kind) (wh from-warehouse-id "from-warehouse" t) (wh (:warehouse-id line) "warehouse" t))
+                                                  (if (= "transfer" kind)
+                                                    (wh from-warehouse-id from-warehouse-name "from-warehouse" t)
+                                                    (wh (:warehouse-id line) (:warehouse-name line) "warehouse" t))
                                                   (units {:editor {:type "quantity"} :target (t "quantity")} (cond out? "−" in? "+"))
                                                   (if price {:value (or (get line price) "") :editor {:type "decimal"} :target (t "price") :className "inventory-cell-number"} ro)
                                                   {:value   ""
                                                    :actions (if (< 1 (count lines)) [(assoc (t "remove") :type "operation-cell" :label (i18n/t "Remove line") :icon "×" :value "")] [])}))
                           counterpart (when (= "defect" kind) (movements/counterpart (:stock-items catalogue) (:stock-item-id line)))
-                          entering    (into [{:value    (cond (nil? counterpart) name
+                          entering    (into [{:value    (cond (nil? counterpart) shown
                                                               (:new-item? counterpart) (str name " · " (i18n/t "defect") " " (i18n/t "(will be created)"))
                                                               :else (get-in label [:item (:stock-item-id counterpart)] ""))
                                               :readOnly true}]
                                             (conj about
                                                   (if (= "transfer" kind)
-                                                    (wh to-warehouse-id "to-warehouse" t)
-                                                    {:value (get-in label [:warehouse (:warehouse-id line)] "") :readOnly true})
+                                                    (wh to-warehouse-id to-warehouse-name "to-warehouse" t)
+                                                    {:value (wh-name (:warehouse-id line) (:warehouse-name line)) :readOnly true})
                                                   (units {:readOnly true} "+")
                                                   ro ro))]
                       (cond-> [(line-row (:line-id line) (cond out? "operations-out" in? "operations-in") leaving)]
@@ -493,14 +508,13 @@
 
 
 (def ^:private column-labels
-  {"select"    ""          "actions" ""     "kind"      "Kind"      "occurred-at" "Occurred at" "supplier" "Supplier"   "store"  "Store"  "reason" "Reason" "item" "Stock item"
-   "article"   "Article"   "unit"    "Unit" "warehouse" "Warehouse" "quantity"    "Quantity"    "price"    "Unit price" "source" "Source"
-   "next-step" "Next step"})
+  {"select"  ""        "actions" ""     "kind"      "Kind"      "occurred-at" "Occurred at" "supplier" "Supplier"   "store"  "Store"  "reason" "Reason" "item" "Stock item"
+   "article" "Article" "unit"    "Unit" "warehouse" "Warehouse" "quantity"    "Quantity"    "price"    "Unit price" "source" "Source"})
 
 
 (def ^:private column-widths
   {"select"   40  "actions" 130 "kind"   150 "occurred-at" 180 "supplier" 150 "store" 140 "reason" 150 "item" 220 "article" 110 "unit" 90 "warehouse" 140
-   "quantity" 130 "price"   140 "source" 150 "next-step"   170})
+   "quantity" 130 "price"   140 "source" 150})
 
 
 ;; Imported operations (board chapter 45 slice 5)
@@ -530,13 +544,8 @@
 
 
 (def ^:private extra-columns
-  "The connection and next step of an imported operation, after its kind, while the workspace has connections."
-  ["source" "next-step"])
-
-
-(def hidden-steps
-  "Finished next steps, shown only when the next step is filtered."
-  #{"history" "set aside" "no effect"})
+  "The connection badge of an imported operation, after its kind, while the workspace has connections."
+  ["source"])
 
 
 (defn- fix?
@@ -552,230 +561,94 @@
   (if (str/blank? step) "" (i18n/t (str (str/upper-case (subs step 0 1)) (subs step 1)))))
 
 
-(defn decision-label
-  "\"Match Mug red – 48 operations\": what unblocks the group, translated from the message key `steps` names it by,
-  and how many operations it unblocks."
-  {:malli/schema [:=> [:cat :map :int] :string]}
-  [{:keys [label label-key label-args]} n]
-  (let [text (if label-key (i18n/t label-key (or label-args {})) (i18n/t label))]
-    (if (= 1 n)
-      (i18n/t "{label} – 1 operation" {:label text})
-      (i18n/t "{label} – {count} operations" {:label text :count n}))))
-
-
-(defn decision-href
-  "Where the decision is taken: product matching filtered to the listing, warehouse matching, the cutover or the
-  connection."
-  {:malli/schema [:=> [:cat :map] [:maybe :string]]}
-  [{:keys [decision id connection-id listing-state]}]
-  (let [base (str "/operations/marketplace/" (codec/url-encode connection-id))]
-    (case decision
-      ("match product" "confirm match again")
-      (str base "/products"
-           (when listing-state
-             (str "?" (when (not= "unmatched" listing-state) (str "state=" listing-state "&")) "listing=" (codec/url-encode id))))
-      "match warehouse" (str base "/warehouses")
-      "set cutover" (str base "/cutover")
-      "connection stopped" (str "/settings/marketplace/" (codec/url-encode connection-id))
-      nil)))
-
-
 (defn- ro
   {:malli/schema [:=> [:cat :any] :map]}
   [value]
   {:value (str (or value "")) :readOnly true})
 
 
-(defn- selection
-  {:malli/schema [:=> [:cat :string] :map]}
-  [source-operation-id]
-  {:selection {:id (provenance/import-entry-id source-operation-id) :label (i18n/t "Select operation")}})
-
-
-(defn- source-cells
-  "The connection badge and next step of an imported operation or a detected move, its missing facts, findings and
-  evidence as the title, and a link where the next step is taken; blank for any other operation."
-  {:malli/schema [:=> [:cat [:maybe :map]] [:vector :map]]}
-  [{:keys [connection-label next-step missing findings evidence href]}]
+(defn- source-cell
+  "The connection badge of an imported operation or a detected move, with a move's evidence as the title; blank for
+  any other operation."
+  {:malli/schema [:=> [:cat [:maybe :map]] :map]}
+  [{:keys [connection-label evidence]}]
   (if-not connection-label
-    [(ro "") (ro "")]
-    (let [notes (concat (when (seq missing) [(i18n/t "Missing: {facts}" {:facts (str/join ", " (map i18n/t missing))})])
-                        (map i18n/t findings)
-                        (when evidence [evidence]))]
-      [(assoc (ro connection-label) :className "operations-source")
-       (cond-> (assoc (ro (step-label next-step)) :className "operations-next-step")
-         (seq notes) (assoc :title (str/join "\n" notes))
-         (seq findings) (add-class "stock-finding stock-finding-warning")
-         href (assoc :actions [{:type "operations-open" :href href :label (i18n/t "Open") :icon "›"}]))])))
+    (ro "")
+    (cond-> (assoc (ro connection-label) :className "operations-source")
+      evidence (assoc :title evidence))))
 
 
-(defn- move-source
-  "Board 45 slice c: a pending Transfer a detected move produced carries its connection and the snapshots it was found
-  between (`moves` by entry id, from `Detected Move Proposed`), with a link to the connection's Stock differences."
-  {:malli/schema [:=> [:cat :map [:maybe :map]] [:maybe :map]]}
-  [{:keys [sources moves]} entry]
-  (let [entry-id (:entry-id entry)]
-    (when (provenance/move-entry-id? entry-id)
-      (let [connection-id (provenance/move-connection entry-id)
-            connection (or (some #(when (= connection-id (:connection-id %)) %) sources) {:account-label connection-id})
-            {:keys [last-agreeing-run current-run last-agreeing-at current-at]} (get moves entry-id)]
-        (cond-> {:connection-label (sync/connector-label connection) :next-step "detected move" :missing [] :findings []
-                 :href             (str "/operations/marketplace/" (codec/url-encode connection-id) "/differences")}
-          (and last-agreeing-run current-run)
-          (assoc :evidence (i18n/t "Last agreeing snapshot {from} · current snapshot {to}"
-                                   {:from (or last-agreeing-at last-agreeing-run) :to (or current-at current-run)})))))))
+(defn- source-connection
+  "The connection a source operation id (`<connection>:<kind>:<number>`) belongs to."
+  {:malli/schema [:=> [:cat [:maybe [:sequential :map]] :string] :string]}
+  [sources source-operation-id]
+  (or (some #(when (str/starts-with? source-operation-id (str (:connection-id %) ":")) (:connection-id %)) sources)
+      (first (str/split source-operation-id #":" 2))))
+
+
+(defn- connector-source
+  "Marketplace 7 · the connection a connector entry came from, read from its id: an `import:` or `correction:`
+  entry's source operation, a `move:` entry's connection. A detected move adds the snapshots it was found between
+  (`moves` by entry id, from `Detected Move Proposed`)."
+  {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
+  [{:keys [sources moves]} entry-id]
+  (when-let [connection-id (cond (provenance/move-entry-id? entry-id) (provenance/move-connection entry-id)
+                                 (provenance/import-entry-id? entry-id) (source-connection sources (provenance/import-source entry-id))
+                                 (provenance/correction-entry-id? entry-id) (source-connection sources (provenance/correction-source entry-id)))]
+    (let [connection (or (some #(when (= connection-id (:connection-id %)) %) sources) {:account-label connection-id})
+          {:keys [last-agreeing-run current-run last-agreeing-at current-at]} (get moves entry-id)]
+      (cond-> {:connection-id connection-id :connection-label (sync/connector-label connection)}
+        (and last-agreeing-run current-run)
+        (assoc :evidence (i18n/t "Last agreeing snapshot {from} · current snapshot {to}"
+                                 {:from (or last-agreeing-at last-agreeing-run) :to (or current-at current-run)}))))))
 
 
 (defn- decorate
-  "An operation's rows with the source and next-step cells after its kind and, when `select?` (imported rows outside
-  Preview), a selection cell first."
-  {:malli/schema [:=> [:cat [:sequential :map] [:maybe :map] :boolean :boolean] [:vector :map]]}
-  [rows op preview? select?]
+  "An operation's rows with the source cell after its kind."
+  {:malli/schema [:=> [:cat [:sequential :map] [:maybe :map] :boolean] [:vector :map]]}
+  [rows badge preview?]
   (let [at (if preview? 2 1)]
-    (vec (map-indexed
-           (fn [index row]
-             (update row :cells
-                     (fn [cells]
-                       (cond->> (vec (concat (subvec (vec cells) 0 at) (source-cells op) (subvec (vec cells) at)))
-                         select? (into [(if (and op (zero? index)) (selection (:source-operation-id op)) {:value ""})])))))
-           rows))))
-
-
-(defn- item-cells
-  {:malli/schema [:=> [:cat :map [:maybe :string] :string [:maybe :string] :any] [:vector :map]]}
-  [{:keys [catalogue label]} stock-item-id name warehouse-id quantity]
-  (let [i (some #(when (= stock-item-id (:stock-item-id %)) %) (:stock-items catalogue))]
-    [(ro (or (get-in label [:item stock-item-id]) name)) (ro (:article i)) (ro (or (i18n/unit-label (:unit i)) (:unit i)))
-     (ro (get-in label [:warehouse warehouse-id])) (assoc (ro quantity) :className "inventory-cell-number") (ro "")]))
-
-
-(defn- loose-rows
-  "A downloaded operation without an entry, read only but selectable: one row per stated line."
-  {:malli/schema [:=> [:cat :map :map] [:vector :map]]}
-  [ctx {:keys [source-operation-id entry-kind kind occurred-at lines] :as op}]
-  (vec (map-indexed
-         (fn [index {:keys [stock-item-id warehouse-id quantity label]}]
-           {:id    (str source-operation-id "|" index) :groupId source-operation-id :className "operations-imported"
-            :cells (-> [(selection source-operation-id) (assoc (ro (if entry-kind (web/kind-label entry-kind nil) kind)) :className "operations-kind")]
-                       (into (source-cells op))
-                       (into [(assoc (ro occurred-at) :date true) (ro "") (ro "") (ro "")])
-                       (into (item-cells ctx stock-item-id (or label "") warehouse-id quantity))
-                       (conj (ro "")))})
-         (if (seq lines) lines [{}]))))
-
-
-(defn- suggested-rows
-  "The correction `fix shortage` offers, highlighted just before its operation, until a member takes it. `lead?`
-  when the table starts with a select or include column, which the correction leaves blank."
-  {:malli/schema [:=> [:cat :map :map :boolean] [:vector :map]]}
-  [ctx {:keys [entry-id connection-label] {:keys [stock-item-id warehouse-id instant count]} :suggested-correction} lead?]
-  (let [id (str "suggested|" entry-id)]
-    [{:id    id :groupId id :className "operations-suggested"
-      :cells (cond->> (-> [(assoc (ro (web/kind-label "correction" nil)) :className "operations-kind")
-                           (assoc (ro connection-label) :className "operations-source") (ro (i18n/t "Proposed correction"))
-                           (assoc (ro instant) :date true) (ro "") (ro "") (ro "")]
-                          (into (item-cells ctx stock-item-id "" warehouse-id count))
-                          (conj {:value   ""
-                                 :actions [{:type    "operation-correction" :entry entry-id :stockItemId stock-item-id :warehouseId                   warehouse-id
-                                            :instant instant                :count count    :label       (i18n/t "Add the proposed correction") :icon "+"}]}))
-               lead? (into [{:value ""}]))}]))
-
-
-(defn- header-rows
-  "The decision that unblocks a group, across the table, with a link to where it is taken; Accept the sale first
-  moves to the sale's own rows on this page (its entry's, or its downloaded operation's); when the sale is set aside
-  (`aside` holds those source operation ids) it reads Bring back sale first, with nothing to open."
-  {:malli/schema [:=> [:cat :map :int :int [:set :string]] [:vector :map]]}
-  [{:keys [decision id] :as g} n width aside]
-  (let [href   (decision-href g)
-        key    (str "decision|" decision "|" id)
-        g      (cond-> g
-                 (and (= "accept the sale first" decision) (aside id))
-                 (assoc :label-key "Bring back sale {name} first"))
-        action (cond
-                 (and (= "accept the sale first" decision) (aside id)) nil
-                 (= "accept the sale first" decision)
-                 {:type "operations-focus" :groups [(provenance/import-entry-id id) id] :label (i18n/t "Open") :icon "›"}
-                 href {:type "operations-open" :href href :label (i18n/t "Open") :icon "›"})]
-    [{:id    key :groupId key :header true :className "operations-decision"
-      :cells (into [(cond-> (ro (decision-label g n)) action (assoc :actions [action]))]
-                   (repeat (dec width) (ro "")))}]))
-
-
-(defn- arrange-units
-  "`arrange` over units, each the blocks of one operation: the correction proposed for it stays with it."
-  {:malli/schema [:=> [:cat [:sequential [:sequential [:sequential :map]]] [:sequential :string] :map] [:sequential [:sequential [:sequential :map]]]]}
-  [units keys view]
-  (let [units (vec units)]
-    (for [rows (arrange (map-indexed (fn [i unit] (mapv #(assoc % ::unit i) (apply concat unit))) units) keys view)]
-      (units (::unit (first rows))))))
-
-
-(defn- in-source?
-  {:malli/schema [:=> [:cat [:maybe :string] :map] :boolean]}
-  [source {:keys [connection-id]}]
-  (or (= "imported" source) (= source connection-id)))
+    (mapv (fn [row] (update row :cells #(vec (concat (subvec (vec %) 0 at) [(source-cell badge)] (subvec (vec %) at))))) rows)))
 
 
 (defn operations-grid
   "New pending operations first (oldest first), then accepted ones newest first, with their pending revisions and
   cancellations in place; in preview only pending ones, each with \"Include in submit\", and the accepted ones in
   `:editing`. Quantities, or amounts in money mode (never in preview). Draft findings and blockers mark the
-  cells they concern; `:sort`, `:direction` and `:filters` order and narrow the operations.
+  cells they concern; `:sort`, `:direction` and `:filters` order and narrow the operations. `:findingColumns` names
+  the column each field's problem marks, for the page's selection check.
 
-  Chapter 45: with `:sources` (the workspace's connections) rows have a source and a next-step column, and an
-  imported entry shows its connection and next step from `:imported` (`Imported Operations Needing Review`).
-  `:source` (\"imported\" or a connection id) shows only imported operations, those without an entry too, under the
-  decision that unblocks them, most operations first, each selectable for Set aside and Bring back; history, set
-  aside and no effect only while the next step is filtered. A shortage's proposed correction is highlighted just
-  before its operation; once taken it is pending there and is submitted with it."
+  Marketplace 7: with `:sources` (the workspace's connections) rows have a source column: an imported, corrected or
+  detected operation shows its connection, an accepted imported record the connection it came from. `:source`
+  (\"imported\" or a connection id) keeps only the operations of that source."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors imported sources source filters provenance moves] :as view}]
+  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves] :as view}]
   (let [origin    (by :record-id provenance)
         ctx       {:catalogue catalogue :currency currency             :label (names catalogue) :actors actors :provenance origin
                    :sources   sources   :moves    (by :entry-id moves)}
         preview?  (boolean preview?)
         money?    (and (= "money" mode) (not preview?))
         sources?  (boolean (seq sources))
-        filtered? (boolean (and sources? source))
-        select?   (and filtered? (not preview?))
-        ops       (for [g (:groups imported) op (:operations g)] op)
-        aside     (set (for [op ops :when (= "set aside" (:next-step op))] (:source-operation-id op)))
-        op-of     (into {} (for [op ops :when (:entry-id op)] [(:entry-id op) op]))
-        fixes     (into {} (for [e pending :when (and sources? (fix? e))] [(subs (:entry-id e) 4) e]))
+        source    (when sources? source)
         mine      (filter #(or (contains? (set operation-kinds) (:kind %)) (and sources? (fix? %))) pending)
-        heads     (cond->> (concat (if preview? (take 2 group-columns) [(second group-columns)]) (when sources? extra-columns) (drop 2 group-columns))
-                    select? (cons "select"))
+        heads     (concat (if preview? (take 2 group-columns) [(second group-columns)]) (when sources? extra-columns) (drop 2 group-columns))
         keys      (vec (concat heads line-columns))
         shared    (count heads)
-        render    (fn [g op] (cond-> (group ctx g preview? money?) sources? (decorate op preview? select?)))
-        steps?    (seq (or (get filters "next-step") (get filters :next-step)))
-        by-entry  (by :entry-id mine)
-        unit      (fn [{:keys [entry-id next-step suggested-correction] :as op}]
-                    (let [entry (by-entry entry-id) fix (fixes entry-id)]
-                      (when (and (or steps? (not (hidden-steps next-step))) (or entry (not preview?)))
-                        (cond-> []
-                          fix (conj (render {:gid (:entry-id fix) :entry fix} op))
-                          (and entry suggested-correction (not fix)) (conj (suggested-rows ctx op (or select? preview?)))
-                          entry (conj (render {:gid entry-id :entry entry} op))
-                          (not entry) (conj (loose-rows ctx op))))))
-        blocks    (if-not filtered?
-                    ;; An accepted imported record carries its connection's badge, with no next step (slice 9); a
-                    ;; detected move's Transfer its connection and evidence (slice c).
-                    (apply concat (arrange-units (for [g (groups mine accepted below editing preview?)]
-                                                   [(render g (or (op-of (:entry-id (:entry g)))
-                                                                  (move-source ctx (:entry g))
-                                                                  (some-> (origin (:gid g)) (select-keys [:connection-label]) (assoc :missing [] :findings []))))])
-                                                 keys view))
-                    (mapcat (fn [{:keys [operations] :as g}]
-                              (let [kept (arrange-units (keep unit (filter (partial in-source? source) operations)) keys view)]
-                                (when (seq kept) (cons (header-rows g (count kept) (count keys) aside) (apply concat kept)))))
-                            (:groups imported)))
+        badge     (fn [{:keys [gid entry]}]
+                    (or (connector-source ctx (:entry-id entry)) (some-> (origin gid) (select-keys [:connection-id :connection-label]))))
+        of-source (fn [b] (or (nil? source) (boolean (and b (or (= "imported" source) (= source (:connection-id b)))))))
+        blocks    (arrange (for [g     (groups mine accepted below editing preview?)
+                                 :let  [b (when sources? (badge g))]
+                                 :when (of-source b)]
+                             (cond-> (group ctx g preview? money?) sources? (decorate b preview?)))
+                           keys view)
+        ;; In Preview the page's selection check marks the selected rows instead (Marketplace 7).
         marks     (group-by (fn [{:keys [entry-id line-id field]}] [entry-id line-id (finding-column field "item")])
-                            (concat findings
-                                    (for [{:keys [entry-id blockers]} mine b blockers
-                                          :when (or (nil? (:line-id b)) (= :archived-reference (:code b)))]
-                                      (assoc b :entry-id entry-id :level :error :blocker? true))))
+                            (when-not preview?
+                              (concat findings
+                                      (for [{:keys [entry-id blockers]} mine b blockers
+                                            :when (or (nil? (:line-id b)) (= :archived-reference (:code b)))]
+                                        (assoc b :entry-id entry-id :level :error :blocker? true)))))
         text      (fn [f] (if (:blocker? f) (web/problem-message f {}) (web/finding-text f {})))
         mark      (fn [{:keys [entry line new-line?] :as row}]
                     (cond-> row
@@ -791,44 +664,33 @@
                                                       (assoc :title (str/join "\n" (distinct (map text fs)))))
                                                   cell)))
                                             keys cells)))))
-        indexed   (second (reduce (fn [[n acc] block]
-                                    (if (:header (first block))
-                                      [n (conj acc block)]
-                                      [(inc n) (conj acc (mapv #(assoc % :groupIndex n) block))]))
-                                  [0 []] blocks))
-        rows      (vec (map (comp mark #(dissoc % ::unit)) (apply concat indexed)))
+        indexed   (map-indexed (fn [n block] (mapv #(assoc % :groupIndex n) block)) blocks)
+        rows      (vec (map mark (apply concat indexed)))
         merges    (second (reduce (fn [[start acc] block]
                                     [(+ start (count block))
-                                     (into acc (cond (:header (first block)) [{:row start :col 0 :colspan (count keys)}]
-                                                     (< 1 (count block)) (for [col (range shared)] {:row start :col col :rowspan (count block)})))])
+                                     (into acc (when (< 1 (count block)) (for [col (range shared)] {:row start :col col :rowspan (count block)})))])
                                   [0 []] indexed))
         revision  (into {} (map (juxt :entry-id :revision)) mine)
-        listed    (if filtered? (filter revision (distinct (keep :entry rows))) (map :entry-id mine))]
-    (cond-> {:id          "operations" :editable true :rowHeaders false :merges merges :editStates []
-             :layoutScope "operations"
-             :pending     (vec (for [id listed] {:entry-id id :revision (revision id) :rowId id}))
-             :revisions   (into {} (for [op accepted] [(:record-id op) (revisions ctx op)]))
-             :provenance  (into {} (for [op accepted :let [row (origin (:record-id op))] :when row] [(:record-id op) (provenance-details ctx row)]))
-             :columns     (mapv (fn [k] (cond-> {:key k :label (i18n/t (if (and money? (= "quantity" k)) "Amount" (column-labels k))) :width (column-widths k)}
-                                          (not (#{"select" "actions"} k)) (assoc :sortKey k :filterKey k)
-                                          (#{"kind" "item"} k) (assoc :required true)
-                                          (= "kind" k) (assoc :fixed true)))
-                                keys)
-             :rows        (mapv #(dissoc % :new-line?) rows)
-             ;; Choices for the smart input.
-             :choices     {:suppliers  (vec (for [r (rest (options (:suppliers catalogue) :supplier-id nil))] {:id (:value r) :name (:label r)}))
-                           :stores     (vec (for [r (rest (options (:stores catalogue) :store-id nil))] {:id (:value r) :name (:label r)}))
-                           :warehouses (vec (for [r (rest (options (:warehouses catalogue) :warehouse-id nil))] {:id (:value r) :name (:label r)}))
-                           :kinds      (vec (for [k operation-kinds :let [{:keys [party price reason? new-items]} (entries/operation-rules k)]]
-                                              {:kind     k :label (web/kind-label k nil) :party (some-> party name) :price (boolean price) :reason (boolean reason?)
-                                               :newItems (case new-items true "all" :outputs "outputs" nil)}))}}
-      ;; What Set aside and Bring back send for each selectable row: the revisions it shows, with its entry's.
-      filtered? (assoc :imported (into {} (for [op    ops
-                                                :let  [id (str "import:" (:source-operation-id op))]
-                                                :when (some #(= id (get-in % [:cells 0 :selection :id])) rows)]
-                                            [id (cond-> {:sourceOperationId (:source-operation-id op)       :revision (:revision op)
-                                                         :aside             (= "set aside" (:next-step op))}
-                                                  (revision (:entry-id op)) (assoc :entryRevision (revision (:entry-id op))))]))))))
+        listed    (if source (filter revision (distinct (keep :entry rows))) (map :entry-id mine))]
+    {:id             "operations" :editable true :rowHeaders false :merges merges :editStates []
+     :layoutScope    "operations"
+     :pending        (vec (for [id listed] {:entry-id id :revision (revision id) :rowId id}))
+     :revisions      (into {} (for [op accepted] [(:record-id op) (revisions ctx op)]))
+     :provenance     (into {} (for [op accepted :let [row (origin (:record-id op))] :when row] [(:record-id op) (provenance-details ctx row)]))
+     :findingColumns finding-column
+     :columns        (mapv (fn [k] (cond-> {:key k :label (i18n/t (if (and money? (= "quantity" k)) "Amount" (column-labels k))) :width (column-widths k)}
+                                     (not (#{"select" "actions"} k)) (assoc :sortKey k :filterKey k)
+                                     (#{"kind" "item"} k) (assoc :required true)
+                                     (= "kind" k) (assoc :fixed true)))
+                           keys)
+     :rows           (mapv #(dissoc % :new-line?) rows)
+     ;; Choices for the smart input.
+     :choices        {:suppliers  (vec (for [r (rest (options (:suppliers catalogue) :supplier-id nil))] {:id (:value r) :name (:label r)}))
+                      :stores     (vec (for [r (rest (options (:stores catalogue) :store-id nil))] {:id (:value r) :name (:label r)}))
+                      :warehouses (vec (for [r (rest (options (:warehouses catalogue) :warehouse-id nil))] {:id (:value r) :name (:label r)}))
+                      :kinds      (vec (for [k operation-kinds :let [{:keys [party price reason? new-items]} (entries/operation-rules k)]]
+                                         {:kind     k :label (web/kind-label k nil) :party (some-> party name) :price (boolean price) :reason (boolean reason?)
+                                          :newItems (case new-items true "all" :outputs "outputs" nil)}))}}))
 
 
 ;; Reads
@@ -853,9 +715,8 @@
 
 
 (defn- table-model
-  "The table of `view`. With connections it reads `Imported Operations Needing Review` once: under a source filter
-  for every operation of that source, else only for the pending imported entries it marks. Unreadable under a
-  filter, the table is too; unfiltered, its entries are shown without their marks."
+  "The table of `view`. With connections, accepted imported records carry their provenance and detected moves their
+  evidence; an imported entry's connection is read from its id."
   {:malli/schema [:=> [:cat :map :map] [:maybe :map]]}
   [context {:keys [source] :as view}]
   (let [work      (web/read-or-nil context ::entries/pending-entries {})
@@ -864,18 +725,15 @@
         currency  (or (:currency (web/read-or-nil context ::currency/workspace-currency {})) "EUR")
         sources   (query-connections context)
         source    (source-of source sources)
-        imported  (when (seq sources)
-                    (web/read-or-nil context ::review/imported-operations-needing-review
-                                     (cond (nil? source) {:entries-only? true} (= "imported" source) {} :else {:connection-id source})))
         ;; Read once per table; unreadable, accepted records show without their provenance.
         origin    (when (seq sources)
                     (:records (web/read-or-nil context :tover.marketplace.operations.model/accepted-imported-operations-and-provenance {})))
         ;; Unreadable, detected Transfers show their connection without their evidence.
         moves     (when (seq sources)
                     (:moves (web/read-or-nil context :tover.marketplace.moves.model/pending-move-evidence {})))]
-    (when (and work catalogue accepted (or (nil? source) imported))
+    (when (and work catalogue accepted)
       (operations-grid (assoc view :catalogue catalogue :pending (:entries work) :findings (:findings work) :accepted accepted :currency currency
-                              :sources sources :source source :imported imported :provenance origin :moves moves
+                              :sources sources :source source :provenance origin :moves moves
                               :actors (into {} (map (juxt (comp str :actor) :actor-label))
                                             (actors/enrich context (map #(hash-map :actor %)
                                                                         (distinct (concat (keep :actor (mapcat :revisions accepted)) (keep :accepted-by origin)))))))))))
@@ -1061,39 +919,28 @@
             [:option {:value value :selected (= value (or source ""))} label]))))
 
 
-(defn aside-actions
-  "Set aside, with its optional reason, and Bring back: hidden until the table shows imported operations, enabled
-  by a selection of them."
-  {:malli/schema [:=> [:cat] schema/Hiccup]}
-  []
-  [:span.operations-aside
-   [:input.operations-aside-reason {:type "text" :maxlength 500 :hidden true :placeholder (i18n/t "Reason (optional)") :aria-label (i18n/t "Reason (optional)")}]
-   [:button.catalogue-discard-new.operations-set-aside {:type "button" :hidden true :disabled true} (i18n/t "Set aside")]
-   [:button.catalogue-discard-new.operations-bring-back {:type "button" :hidden true :disabled true} (i18n/t "Bring back")]])
-
-
 (defn workbench
   {:malli/schema [:=> [:cat :map] schema/Hiccup]}
   [{:keys [workspace-id model source] :as props}]
-  (let [options {:requestCancellation "cleanup" :retry "never" :retryMaxCount 0}]
+  (let [options {:requestCancellation "cleanup" :retry "never" :retryMaxCount 0}
+        ;; Submit's review and the selection check share the review URL: neither may cancel the other.
+        review  (assoc options :requestCancellation "disabled")]
     [:operations-workbench.operations-workbench.catalogue-workbench
      {:data-workspace-id            (str workspace-id)
       :data-source                  (or source "")
       :data-model                   (json model)
-      :data-on:operations-aside     (->expr (.catch (@action ::set-aside-operations evt.detail ~options) (fn [_] (.requestFailed el "save"))))
-      :data-on:operations-correct   (->expr (.catch (@action ::add-correction evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:operations-query     (->expr (.catch (@view ::table evt.detail ~options) (fn [_] (.requestFailed el "table"))))
       :data-on:operations-items     (->expr (.catch (@view ::item-choices evt.detail ~options) (fn [_] (.requestFailed el "items"))))
       :data-on:operations-suppliers (->expr (.catch (@view ::supplier-choices evt.detail ~options) (fn [_] (.requestFailed el "suppliers"))))
       :data-on:operations-add       (->expr (.catch (@action ::add-operation evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:operations-save      (->expr (.catch (@action ::save-operation evt.detail ~options) (fn [_] (.requestFailed el "save"))))
-      :data-on:stock-review         (->expr (.catch (@view :tover.inventory.web/review evt.detail ~options) (fn [_] (.requestFailed el "review"))))
+      :data-on:stock-review         (->expr (.catch (@view :tover.inventory.web/review evt.detail ~review) (fn [_] (.requestFailed el "review"))))
       :data-on:stock-describe       (->expr (.catch (@action :tover.inventory.web/describe-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:stock-discard        (->expr (.catch (@action :tover.inventory.web/discard-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:stock-accept         (->expr (.catch (@action :tover.inventory.web/accept evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-signals__ifmissing      (json {:_operationsTableJson "null" :_operationsItemsJson "null" :_operationsSuppliersJson "null"
-                                           :_stockReviewJson     "null" :_stockSaveJson       "null" :inventoryChanged         ""})
-      :data-effect                  "el.tableResponse=JSON.parse($_operationsTableJson); el.itemsResponse=JSON.parse($_operationsItemsJson); el.suppliersResponse=JSON.parse($_operationsSuppliersJson); el.reviewResponse=JSON.parse($_stockReviewJson); el.saveResponse=JSON.parse($_stockSaveJson); el.changed=$inventoryChanged"}
+                                           :_stockReviewJson     "null" :_stockCheckJson      "null" :_stockSaveJson           "null" :inventoryChanged ""})
+      :data-effect                  "el.tableResponse=JSON.parse($_operationsTableJson); el.itemsResponse=JSON.parse($_operationsItemsJson); el.suppliersResponse=JSON.parse($_operationsSuppliersJson); el.reviewResponse=JSON.parse($_stockReviewJson); el.checkResponse=JSON.parse($_stockCheckJson); el.saveResponse=JSON.parse($_stockSaveJson); el.changed=$inventoryChanged"}
      [:div.smart-entry
       [:smart-entry#operations-smart {:data-ignore-morph ""}]
       [:div.smart-filters {:hidden true}]]
@@ -1101,7 +948,6 @@
       [:div.sheet-change-status [:span.stock-save-status.quiet {:role "status"}]]
       [:div.sheet-actions
        (source-select props)
-       (when (seq (:connections props)) (aside-actions))
        (into [:select.operations-add {:aria-label (i18n/t "Add operation")} [:option {:value ""} (i18n/t "Add operation")]]
              (for [k operation-kinds] [:option {:value k} (web/kind-label k nil)]))
        (web/mode-switch {})

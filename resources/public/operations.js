@@ -5,6 +5,10 @@ import './smart-entry.js';
 import { InventoryWorkbench, element, prefs } from './inventory-submit.js';
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+// Marketplace 7: entries a connector proposed start unchecked in Preview; a member's own start checked.
+const connector = id => /^(import|move|correction):/.test(id);
+// The column a checked problem marks when its field does not say.
+const codeColumns = { 'negative-balance': 'quantity', 'fbo-warehouse-taken': 'warehouse' };
 
 // Board chapters 18–25: every operation kind as shared drafts, a group of rows per operation. Each cell commit
 // saves one field on the server, which keeps the rest of the saved entry; Preview and Submit work as on the stock page.
@@ -18,7 +22,9 @@ class OperationsWorkbench extends InventoryWorkbench {
     this._connected = true;
     this.workspaceId = this.dataset.workspaceId;
     this.source = this.dataset.source || '';
-    this.marked = [];
+    this.choices = new Map();
+    this.marks = new Map();
+    this.checks = 0;
     this.scope = {};
     this.grid = this.querySelector('.stock-grid');
     this.notice = this.querySelector('.stock-notice');
@@ -61,36 +67,24 @@ class OperationsWorkbench extends InventoryWorkbench {
       this.suppliersRequest = event.detail.requestId;
       this.emit('operations-suppliers', { requestId: event.detail.requestId, text: event.detail.text });
     });
+    // Each tick is the member's choice for that row; the selection is checked once it settles.
     this.addEventListener('review-selection', event => {
-      this.grid.selectedEntries = event.detail.selected;
-      if (this.scope.pending) {
-        this.excluded = this.model.pending.map(entry => entry.rowId).filter(id => !event.detail.selected.includes(id));
-        this.selected = event.detail.selected; this.showSubmit();
-      } else this.marked = event.detail.selected;
-      this.showAside();
+      if (!this.scope.pending) return;
+      for (const { rowId } of this.model.pending) this.choices.set(rowId, event.detail.selected.includes(rowId));
+      this.selected = this.chosen(this.model);
+      this.grid.selectedEntries = this.selected;
+      this.showSubmit();
+      this.scheduleCheck();
     });
-    // Board 45 slice 5: the Imported filter, Set aside and Bring back on a selection, a group's decision and the
-    // correction a shortage proposes.
+    // Board 45 slice 5: the Imported filter.
     this.sourceMenu = this.querySelector('.operations-source');
     this.sourceMenu?.addEventListener('change', () => {
       this.source = this.sourceMenu.value;
-      this.marked = [];
       history.replaceState(null, '', this.source ? `${location.pathname}?source=${encodeURIComponent(this.source)}` : location.pathname);
       this.refreshTable();
     });
-    this.asideButtons = { set: this.querySelector('.operations-set-aside'), back: this.querySelector('.operations-bring-back') };
-    this.asideReason = this.querySelector('.operations-aside-reason');
-    this.asideButtons.set?.addEventListener('click', () => this.setAside(true));
-    this.asideButtons.back?.addEventListener('click', () => this.setAside(false));
-    this.addEventListener('operations-open', event => location.assign(event.detail.href));
-    // Accept the sale first: the sale's own rows, when this page shows them.
-    this.addEventListener('operations-focus', event => {
-      const row = this.model.rows.find(candidate => !candidate.header && event.detail.groups.includes(candidate.groupId));
-      if (row) this.grid.selectRow(row.id); else this.notice.textContent = t('The sale is not on this page.');
-    });
-    this.addEventListener('operation-correction', event => this.addCorrection(event.detail));
     this.setupSmart();
-    for (const property of ['tableResponse', 'itemsResponse', 'suppliersResponse', 'reviewResponse', 'saveResponse', 'changed']) {
+    for (const property of ['tableResponse', 'itemsResponse', 'suppliersResponse', 'reviewResponse', 'checkResponse', 'saveResponse', 'changed']) {
       if (Object.prototype.hasOwnProperty.call(this, property)) { const value = this[property]; delete this[property]; this[property] = value; }
     }
   }
@@ -148,43 +142,57 @@ class OperationsWorkbench extends InventoryWorkbench {
       mode: this.scope.pending ? 'units' : this.mode, sort: this.order.sort, direction: this.order.direction, filters: this.order.filters,
       editing: this.scope.editing ?? [], below: this.below, source: this.source || null });
   }
-  // The imported rows the member checked for Set aside (or Bring back), as the rows showed them; never Preview's
-  // "Include in submit", which starts with every row. A row with an entry sends the entry's newest revision this
-  // page knows, so a later edit by someone else is stale, never lost.
-  asideRows(aside) {
-    const imported = this.model.imported ?? {};
-    if (this.scope.pending) return [];
-    const ids = this.marked.filter(id => imported[id] && imported[id].aside !== aside);
-    return ids.map(id => {
-      const { sourceOperationId, revision, entryRevision } = imported[id];
-      return { sourceOperationId, revision, ...(entryRevision != null ? { entryRevision: Math.max(entryRevision, this.revisions.get(id) ?? 0) } : {}) };
-    });
+  // Rows Preview includes: the member's choice where there is one, else every row but a connector's.
+  chosen(model) {
+    return model.pending.map(entry => entry.rowId).filter(id => this.choices.get(id) ?? !connector(id));
   }
-  showAside() {
-    if (!this.asideButtons?.set) return;
-    const shown = Boolean(this.model.imported) && !this.scope.pending;
-    for (const node of [this.asideButtons.set, this.asideButtons.back, this.asideReason]) node.hidden = !shown;
-    this.asideButtons.set.disabled = !shown || Boolean(this.pending) || !this.asideRows(true).length;
-    this.asideButtons.back.disabled = !shown || Boolean(this.pending) || !this.asideRows(false).length;
+  // Marketplace 7 · the selected entries are reviewed 300 ms after the last change; marks show once the answer comes
+  // back, and only the newest answer counts. An unchanged selection (ids and revisions) is not checked again.
+  scheduleCheck() {
+    clearTimeout(this.checkTimer);
+    this.checkTimer = setTimeout(() => this.checkSelection(), 300);
   }
-  setAside(aside) {
-    const operations = this.asideRows(aside);
-    if (this.pending || !operations.length) return;
-    const reason = aside ? this.asideReason.value.trim() : '';
-    this.pending = { kind: 'aside', commandId: crypto.randomUUID(), then: () => { this.marked = []; this.asideReason.value = ''; this.refreshTable(); } };
-    this.setStatus('Saving');
-    this.showAside();
-    this.emit('operations-aside', { workspaceId: this.workspaceId, aside, operations, ...(reason ? { reason } : {}), commandId: this.pending.commandId });
+  checkSelection() {
+    const ids = new Set(this.scope.pending ? this.selected ?? [] : []);
+    const rows = [...new Map(this.model.pending.filter(entry => ids.has(entry.rowId)).map(entry => [entry['entry-id'],
+      { 'entry-id': entry['entry-id'], revision: Math.max(entry.revision, this.revisions.get(entry['entry-id']) ?? 0) }])).values()];
+    const key = JSON.stringify(rows);
+    if (key === this.checkKey) return;
+    this.checkKey = key;
+    if (!rows.length) { this.checkRequest = null; this.showCheck(new Map()); return; }
+    this.checkRequest = this.check(rows, `check-${++this.checks}`, { check: true });
   }
-  // Fix shortage: the proposed correction becomes a pending entry beside its operation; Preview then holds both.
-  addCorrection({ entry, stockItemId, warehouseId, instant, count }) {
-    if (this.pending) return;
-    this.pending = { kind: 'correct', commandId: crypto.randomUUID(), then: () => { this.scope = { pending: true }; this.showPreview(); this.refreshTable(); } };
-    this.setStatus('Saving');
-    this.emit('operations-correct', { workspaceId: this.workspaceId, entryId: entry, stockItemId, warehouseId, instant, count, commandId: this.pending.commandId });
+  showCheck(marks) {
+    this.marks = marks;
+    this.presentModel(this.grid.model?.viewport?.start ?? 0);
+  }
+  // Problems and warnings of the last check on the cells they concern, for selected rows only.
+  windowModel(start = 0, anchorId = null) {
+    const model = super.windowModel(start, anchorId);
+    if (!this.marks?.size || !this.scope.pending) return model;
+    const selected = new Set(this.selected ?? []), fields = this.model.findingColumns ?? {};
+    const at = key => model.columns.findIndex(column => column.key === key);
+    return { ...model, rows: model.rows.map(row => {
+      const found = selected.has(row.entry) ? (this.marks.get(row.entry) ?? []).filter(mark => !mark.line || mark.line === row.line) : [];
+      if (!found.length) return row;
+      const cells = [...row.cells];
+      const byColumn = new Map();
+      for (const mark of found) {
+        const x = at(codeColumns[mark.code] ?? fields[mark.field] ?? (mark.line ? 'item' : 'kind'));
+        if (x >= 0 && cells[x]) byColumn.set(x, [...(byColumn.get(x) ?? []), mark]);
+      }
+      for (const [x, marks] of byColumn) {
+        const level = marks.some(mark => mark.level === 'error') ? 'error' : 'warning';
+        cells[x] = { ...cells[x], className: [cells[x].className, `stock-finding stock-finding-${level}`].filter(Boolean).join(' '),
+          title: [cells[x].title, ...new Set(marks.map(mark => mark.message))].filter(Boolean).join('\n') };
+      }
+      return { ...row, cells };
+    }) };
   }
   showModel(model) {
     this.model = model;
+    if (!this.scope.pending) { this.choices.clear(); this.marks = new Map(); this.checkKey = null; this.checkRequest = null; clearTimeout(this.checkTimer); }
+    this.selected = this.scope.pending ? this.chosen(model) : null;
     if (!this.pending && !this.queued.size) this.amending.clear();
     if (this.grid.rowDetail && !(model.rows.some(row => row.id === this.grid.rowDetail.rowId) && this.showRevisions())) this.grid.rowDetail = null;
     const focus = this.focusRow ? model.rows.findIndex(row => row.groupId === this.focusRow) : -1;
@@ -192,12 +200,9 @@ class OperationsWorkbench extends InventoryWorkbench {
     if (focus >= 0 && (this.scope.pending || this.linkedRow)) { this.grid.selectRow(model.rows[focus].id); this.focusRow = null; this.linkedRow = false; }
     this.smart.context = this.smartContext();
     this.pendingButton.classList.toggle('has-pending', Boolean(model.pending.length) && !this.scope.pending);
-    if (!this.scope.pending) this.excluded = [];
-    this.selected = this.scope.pending ? model.pending.map(entry => entry.rowId).filter(id => !(this.excluded ?? []).includes(id)) : null;
-    this.marked = (this.marked ?? []).filter(id => model.imported?.[id]);
-    this.grid.selectedEntries = this.selected ?? this.marked;
+    this.grid.selectedEntries = this.selected ?? [];
     this.showSubmit();
-    this.showAside();
+    if (this.scope.pending) this.scheduleCheck();
   }
   // Revisions of an accepted operation, below its rows.
   toggleRevisions({ id, row, expanded }) {
@@ -323,7 +328,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.grid.referenceOptionsResponse = response;
   }
   requestFailed(kind) {
-    if (kind === 'save') { this.pending = null; this.smart.busy = false; this.showAside(); this.setStatus('Failed', t('Could not save. Your edit is retained; retry when connected.')); }
+    if (kind === 'save') { this.pending = null; this.smart.busy = false; this.setStatus('Failed', t('Could not save. Your edit is retained; retry when connected.')); }
     else if (kind === 'table') this.retryNotice(this.notice, () => this.refreshTable());
     else if (kind === 'review') this.setStatus('Failed', t('Could not check the pending changes. Try again.'));
     else if (kind === 'items') { this.smart.items = []; this.grid.itemOptionsResponse = { requestId: this.itemsRequest, status: 'failed', options: [] }; }
