@@ -8,11 +8,9 @@
   (:require
     [bel.core :refer [defaction defpage defview]]
     [bel.expressions :refer [->expr]]
-    [bel.nav :as nav]
     [bel.runtime :as runtime]
     [charred.api :as charred]
     [clojure.string :as str]
-    [ring.util.codec :as codec]
     [tover.catalogues.records :as records]
     [tover.inventory.acceptance.model :as acceptance]
     [tover.inventory.actors :as actors]
@@ -554,13 +552,6 @@
   (boolean (and (= "correction" kind) (str/starts-with? entry-id "fix:"))))
 
 
-(defn step-label
-  "A next step as the member reads it."
-  {:malli/schema [:=> [:cat [:maybe :string]] :string]}
-  [step]
-  (if (str/blank? step) "" (i18n/t (str (str/upper-case (subs step 0 1)) (subs step 1)))))
-
-
 (defn- ro
   {:malli/schema [:=> [:cat :any] :map]}
   [value]
@@ -813,48 +804,14 @@
 ;; Page
 
 
-(defn marketplace-path
-  "The marketplace views of one connection, under the operations page."
-  {:malli/schema [:=> [:cat :string] :string]}
-  [connection-id]
-  (str "/operations/marketplace/" (codec/url-encode connection-id)))
-
-
-(defn imported-path
-  "The Operations page filtered to one connection's imported operations."
-  {:malli/schema [:=> [:cat :string] :string]}
-  [connection-id]
-  (str "/operations?source=" (codec/url-encode connection-id)))
-
-
 (defn query-connections
-  "The workspace's connections as the view switcher lists them. Read through the connections model, which requires
-  no page namespace, so the matching pages can require this one without a cycle. A failed read gives no connections:
-  the switcher is a convenience and must not take the page down."
+  "The workspace's connections for the source select and the source column. A failed read gives no connections:
+  they are a convenience and must not take the page down."
   {:malli/schema [:=> [:cat :map] [:vector [:map [:connection-id :string] [:account-label :string]]]]}
   [context]
   (try (mapv #(select-keys % [:connection-id :account-label])
              (:connections (runtime/read-model context ::connections/marketplace-connections-and-requirements {})))
        (catch Exception _ [])))
-
-
-(defn operations-views
-  "The views of the operations page: the table of operations, then each connection's Product matching, Warehouse
-  matching, Stock differences and Transit. `current` is `:operations`, `[:products connection-id]`,
-  `[:warehouses connection-id]`, `[:differences connection-id]` or
-  `[:transit connection-id]`. Without connections
-  there is nothing to switch to."
-  {:malli/schema [:=> [:cat [:map [:current [:or :keyword [:tuple :keyword :string]]] [:connections [:sequential :map]]]] [:maybe schema/Hiccup]]}
-  [{:keys [current connections]}]
-  (when (seq connections)
-    [:nav.catalogue-kinds.operations-views {:aria-label (i18n/t "Views")}
-     (for [[view href label] (cons [:operations "/operations" (i18n/t "Operations")]
-                                   (for [{:keys [connection-id account-label]} connections
-                                         [kind segment title]                  [[:products "products" "Product matching"] [:warehouses "warehouses" "Warehouse matching"]
-                                                                                [:differences "differences" "Stock differences"]
-                                                                                [:transit "transit" "Transit"]]]
-                                     [[kind connection-id] (str (marketplace-path connection-id) "/" segment) (str (i18n/t title) " · " account-label)]))]
-       [:a (nav/link href {:aria-current (when (= current view) "page")}) label])]))
 
 
 (defn query-page
@@ -923,10 +880,9 @@
 (defpage page
   {:route  "/operations" :title "Operations · Tover" :parent :tover.shared.web.core/shell :route-data access :query query-page
    :schema [:map [:source {:optional true} [:string {:max 200}]]]}
-  [{:keys [model connections] :as props}]
+  [{:keys [model] :as props}]
   {:type :elements
    :html [:section.operations-page
-          (operations-views {:current :operations :connections connections})
           (if model
             (workbench props)
             [:p.management-empty {:role "alert"} (i18n/t "Operations could not be loaded.") " " [:a {:href "/operations"} (i18n/t "Retry")]])]})

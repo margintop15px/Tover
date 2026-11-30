@@ -15,7 +15,7 @@
     [tover.marketplace.guard-test :as guard-test]
     [tover.marketplace.operations-test :as operations-test]
     [tover.marketplace.operations.corrections :as corrections]
-    [tover.marketplace.products.model :as products]
+    [tover.marketplace.products.model]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
     [tover.marketplace.sync.observations :as observations]
@@ -470,8 +470,7 @@
       (let [{:keys [ctx observe! corrections! pending corrections] :as s} (setup! repo)]
         (accepted-sale! s)
         (testing "Given a member moved listing 100 from red to blue after acceptance"
-          (execute! ctx ::products/change-product-mapping "remap"
-                    {:external-product-id (str c ":100") :mapping-revision 1 :stock-item-id "blue" :item-revision 1})
+          (operations-test/map-listing! ctx (str c ":100") "blue")
           (testing "when a revision changes nothing compared"
             (observe! (posting :provider-updated-at "2026-11-21T10:00:00Z"))
             (is (= 0 (corrections!)))

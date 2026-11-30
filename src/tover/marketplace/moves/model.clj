@@ -1,6 +1,6 @@
 (ns tover.marketplace.moves.model
-  "Board chapter 45 slice b · Read stock differences. Ozon reports no moves between its own warehouses, so they are
-  found by comparing a finished `stock-by-warehouse` snapshot with Tover: plain arithmetic, no inference.
+  "Board chapter 45 slices b and c · Stock differences and the detected moves they propose. Ozon reports no moves
+  between its own warehouses, so they are found by comparing a finished `stock-by-warehouse` snapshot with Tover: plain arithmetic, no inference.
 
   Per stock item with a confirmed product mapping and FBO warehouse with a confirmed warehouse mapping, difference =
   Ozon's `present` − Tover's balance at the snapshot's observation time. Seller warehouses are not compared. An item
@@ -9,7 +9,8 @@
   decided. So does an accepted operation whose source changed
   until its correction is decided: pending or still to be proposed, it waits; one that can never be proposed does
   not. The last agreeing snapshot is the latest earlier finished one without any difference for the item. A move
-  needs one, and differences summing to exactly 0; anything else is only shown. Nothing here proposes or accepts.
+  needs one, and differences summing to exactly 0; anything else proposes nothing. There is no differences view: a
+  detected move is an ordinary pending `move:` Transfer on the Operations page.
 
   Accepted history is replayed once per read, over the records of the connection's mapped items only, and gives
   the balances at every retained snapshot (`balances-at`)."
@@ -327,47 +328,6 @@
 (defmethod runtime/coeffect ::facts
   [_ context {:keys [connection-id]}]
   (load-facts context connection-id))
-
-
-(def Item
-  [:map
-   [:stock-item-id Ref] [:state State]
-   [:rows [:vector [:map [:warehouse-id Ref] [:ozon :int] [:tover :int] [:difference :int]]]]
-   [:last-agreeing {:optional true} Snapshot]
-   [:moves {:optional true} [:vector Move]]])
-
-
-(def StockDifferences
-  "Board `Stock Differences`: the newest finished snapshot compared with Tover, per compared item."
-  [:map [:connection-id Ref] [:run-id {:optional true} Ref] [:observed-at {:optional true} At] [:items [:vector Item]]])
-
-
-(defn report
-  "`Stock Differences` from the facts of one connection."
-  {:malli/schema [:=> [:cat Facts] StockDifferences]}
-  [{:keys [connection-id passes] :as facts}]
-  (let [pass (first passes)
-        rows (group-by :stock-item-id (when pass (differences facts pass)))]
-    (cond-> {:connection-id connection-id
-             :items         (vec (for [item  (items facts)
-                                       :let  [found (rows item)]
-                                       :when found
-                                       :let  [agreeing (last-agreeing facts item)
-                                              state (state facts item found agreeing)]]
-                                   (cond-> {:stock-item-id item :state state
-                                            :rows          (mapv #(dissoc % :stock-item-id) found)}
-                                     agreeing (assoc :last-agreeing agreeing)
-                                     (= "moved" state) (assoc :moves (pairs found)))))}
-      pass (assoc :run-id (:run-id pass) :observed-at (:observed-at pass)))))
-
-
-(defreadmodel stock-differences
-  {:input  [:map [:connection-id Ref]]
-   :output StockDifferences
-   :policy ::records/workspace-member
-   :cofx   [[:facts ::facts (fn [_ input] (select-keys input [:connection-id]))]]}
-  [{:keys [facts]} _]
-  (report facts))
 
 
 ;; Board 45 slice c · Propose the detected move
@@ -713,58 +673,6 @@
   {:type  :command :id ::propose-detected-move :scope {:workspace-id (parse-uuid workspace-id)}
    :actor (sync/connector-actor connection-id)
    :input input})
-
-
-;; What the Stock differences view shows beside each moved item
-
-
-(def ProposedTransfer
-  [:map [:entry-id :string] [:from Ref] [:to Ref] [:quantity :int] [:status [:enum "pending" "accepted" "discarded"]] [:edited :boolean]])
-
-
-(def Proposal
-  [:map [:stock-item-id Ref] [:last-agreeing-run Ref] [:current-run Ref] [:transfers [:vector ProposedTransfer]]])
-
-
-(defn proposals
-  "The connection's detected moves with the Transfers they produced: each entry's status, whether a member edited it,
-  and its quantity as saved or accepted (`lines` by entry id; the detected one when it has none)."
-  {:malli/schema [:=> [:cat :string [:sequential :map] [:map-of :string :map] [:map-of :string [:sequential :map]]] [:vector Proposal]]}
-  [connection-id rows stored lines]
-  (let [actor (sync/connector-actor connection-id)]
-    (vec (for [{:keys [detected-move-id stock-item-id last-agreeing-run current-run moves entries]} (sort-by :detected-move-id rows)
-               :let [listed (set (read-list entries))]]
-           {:stock-item-id stock-item-id :last-agreeing-run last-agreeing-run :current-run current-run
-            :transfers     (vec (for [{:keys [from to quantity]} (read-list moves)
-                                      :let [id (move-entry-id detected-move-id from to) s (get stored id)]
-                                      :when (and (listed id) s)]
-                                  {:entry-id id :from from :to to :status (get-in s [:entry :status])
-                                   :quantity (or (some #(when (int? (:quantity %)) (:quantity %)) (get lines id)) quantity)
-                                   :edited   (not (connector? s actor))}))}))))
-
-
-(defmethod runtime/coeffect ::entry-lines
-  ;; ponytail: scans the workspace's entry lines once per read; by entry id when the store offers it.
-  [_ context {:keys [ids]}]
-  (if (empty? ids)
-    {}
-    (group-by :entry-id (filter (comp ids :entry-id) (records/all-records context ::entries/entry-lines :entry-line-id)))))
-
-
-(defmethod runtime/coeffect ::connection-rows
-  [_ context {:keys [connection-id]}]
-  (vec (mapcat vals (vals (rows-by-item context connection-id)))))
-
-
-(defreadmodel detected-move-proposals
-  {:input  [:map [:connection-id Ref]]
-   :output [:map [:proposals [:vector Proposal]]]
-   :policy ::records/workspace-member
-   :cofx   [[:rows ::connection-rows (fn [_ input] (select-keys input [:connection-id]))]
-            [:stored ::stored (fn [{:keys [rows]} _] {:pending [] :ids (set (mapcat #(read-list (:entries %)) rows))})]
-            [:lines ::entry-lines (fn [{:keys [stored]} _] {:ids (set (keys stored))})]]}
-  [{:keys [rows stored lines]} {:keys [connection-id]}]
-  {:proposals (proposals connection-id rows stored lines)})
 
 
 ;; What the Operations table shows beside each pending detected Transfer (board `Detected Move Proposed`: the

@@ -35,7 +35,6 @@
 
 (def messages
   {:not-found         "Unknown source operation."
-   :reason-too-long   "Enter at most 500 characters."
    :not-permitted     "Not permitted"
    :connection-paused "Connection paused"
    :stale             "The operation, a mapping or its entry changed since it was read."
@@ -392,76 +391,6 @@
       (= :not-resolvable refusal) {}
       refusal (fail! refusal)
       :else (fail! :still-resolvable))))
-
-
-;; Slice a · Set an operation aside
-
-
-(def SetSourceOperationsAside
-  "Board `Set Source Operations Aside`: the reviewed rows, each at the revision (and, optionally, the entry revision,
-  0 without one) the member saw; `aside` false brings them back."
-  [:map
-   [:operations [:vector {:min 1} [:map [:source-operation-id provenance/SourceOperationId] [:revision [:int {:min 1}]]
-                                   [:entry-revision {:optional true} [:int {:min 0}]]]]]
-   [:aside :boolean]
-   [:reason {:optional true} [:maybe :string]]])
-
-
-(defmethod runtime/coeffect ::selected
-  ;; Each named operation with its import entry (any status) and lines, and whether it is accepted.
-  [_ context {:keys [operations]}]
-  (let [ids       (vec (distinct (map :source-operation-id operations)))
-        found     (sync/load-rows context ::sync/source-operations ids)
-        accepted  (sync/load-rows context ::provenance/source-acceptances ids)
-        entry-ids (mapv provenance/import-entry-id ids)
-        entries   (sync/load-rows context ::entries/entries entry-ids)]
-    (into {} (for [id ids :let [entry-id (provenance/import-entry-id id) entry (get entries entry-id)]]
-               [id {:operation (get found id)
-                    :accepted? (or (contains? accepted id) (= "accepted" (:status entry)))
-                    :entry     entry
-                    :lines     (if (= "pending" (:status entry)) (runtime/coeffect ::entries/lines context {:entry-id entry-id}) [])
-                    :changes   (if (= "pending" (:status entry)) (runtime/coeffect ::entries/changes context {:entry-id entry-id}) [])}]))))
-
-
-(defn set-aside-events
-  "Setting aside removes the pending entry, edited or not, in the same commit; bringing back only records it, and
-  intake proposes the operation again. Refused when unknown, accepted, or changed since review."
-  {:malli/schema [:=> [:cat [:map-of :string :map] :map :any :any] [:vector :map]]}
-  [selected {:keys [operations aside reason]} actor now]
-  (let [reason (some-> reason str/trim not-empty)]
-    (when (and reason (< 500 (count reason))) (fail! :reason-too-long))
-    (vec (mapcat
-           (fn [{:keys [source-operation-id revision entry-revision]}]
-             (let [{:keys [operation accepted? entry lines changes]} (get selected source-operation-id)
-                   pending? (= "pending" (:status entry))]
-               (when-not operation (fail! :not-found))
-               (when accepted? (fail! :already-accepted))
-               (when (or (not= revision (:revision operation))
-                         (and entry-revision (not= entry-revision (if pending? (:revision entry) 0))))
-                 (fail! :stale))
-               (cons {:type ::provenance/source-operation-set-aside
-                      :data (cond-> {:source-operation-id source-operation-id :connection-id (:connection-id operation)
-                                     :revision            revision            :aside         aside
-                                     :set-by              (str actor)         :set-at        (str now)}
-                              reason (assoc :reason reason)
-                              (and aside pending?) (assoc :removed-entry-id (:entry-id entry)))}
-                     (when (and aside pending?) (withdrawal-events source-operation-id {:entry entry :lines lines :changes changes})))))
-           (vals (into (sorted-map) (map (juxt :source-operation-id identity)) operations))))))
-
-
-(defcommand set-source-operations-aside
-  ;; Board 45 slice a; any active member, whatever the connection's state. No stock effect.
-  {:input  SetSourceOperationsAside
-   :policy ::records/workspace-member
-   :cofx   [[:selected ::selected (fn [_ input] (select-keys input [:operations]))]]
-   :emits  #{::provenance/source-operation-set-aside ::provenance/imported-operation-withdrawn ::entries/inventory-draft-discarded
-             ::entries/inventory-entry-line-removed ::entries/inventory-entry-line-barcode-removed
-             ::entries/inventory-entry-change-removed ::entries/inventory-entry-change-barcode-removed}}
-  [{:keys [scope actor now selected]} input]
-  (let [events (set-aside-events selected input actor now)]
-    {:events events
-     :fx     (into (records/publish scope)
-                   (provenance/dirty-fx (keep (comp :connection-id :operation) (vals selected))))}))
 
 
 ;; Slice 1 · Notice a new source operation

@@ -12,7 +12,6 @@
     [clojure.string :as str]
     [ring.util.codec :as codec]
     [tover.identity.access :as access]
-    [tover.inventory.operations.web :as operations]
     [tover.invitations.team.web :as team]
     [tover.marketplace.connections.model :as model]
     [tover.marketplace.connector :as connector]
@@ -242,10 +241,6 @@
      :sync      (runtime/read-model context ::sync/sync-status-and-coverage input)}))
 
 
-(def ^:private reason-labels
-  {"paused" "Paused" "needs credentials" "Needs credentials" "no baseline" "No cutover baseline"})
-
-
 (def domain-labels
   {"warehouses"   "Warehouses"   "products"              "Products"              "sku-aliases"     "SKU aliases"
    "attributes"   "Attributes"   "attribute-definitions" "Attribute definitions" "prices"          "Prices"
@@ -301,11 +296,12 @@
              [:h1#connection-title {:tabindex -1} "Ozon · " account-label]
              [:p.management-subtitle (state-label status)]]
             [:div.management-content
-             [:p [:a {:href "/settings"} (i18n/t "All connections")]]
+             ;; Synced operations are rows of the Operations page; there is no other marketplace view.
+             [:p [:a {:href "/settings"} (i18n/t "All connections")] " · " [:a {:href "/operations"} (i18n/t "Operations")]]
              (when attention
                [:section.management-section {:role "status"}
                 [:p (i18n/t "Ozon rejected the credentials.") " " (team/moment (:rejected-at attention))]
-                [:p.management-secondary (i18n/t "Nothing syncs or is accepted automatically until the credentials are replaced.")]])
+                [:p.management-secondary (i18n/t "Nothing syncs until the credentials are replaced.")]])
              (when paused
                [:section.management-section
                 [:p (i18n/t "Paused by {name}" {:name (or (get-in paused [:paused-by :display-name]) (i18n/t "Unavailable user"))})
@@ -325,26 +321,7 @@
                 [:dt (i18n/t "Last sync")]
                 [:dd (if-let [at (:last-completed-sync-at status)] (team/moment at) (i18n/t "Not yet"))]
                 [:dt (i18n/t "Next sync")]
-                [:dd (if-let [at (:next-sync-at status)] (team/moment at) (i18n/t "Not scheduled"))]
-                [:dt (i18n/t "Unmatched listings")]
-                [:dd [:a {:href (str (operations/marketplace-path connection-id) "/products")} (:unmatched-listings status)]]
-                [:dt (i18n/t "Unmatched warehouses")]
-                [:dd [:a {:href (str (operations/marketplace-path connection-id) "/warehouses")} (:unmatched-warehouses status)]]
-                [:dt (i18n/t "Scopes without baseline")]
-                [:dd [:a {:href (str (operations/marketplace-path connection-id) "/cutover")} (:scopes-without-baseline status)]]
-                [:dt (i18n/t "Baselines")]
-                [:dd [:a {:href (str (operations/marketplace-path connection-id) "/cutover")} (:baselines status)]]
-                [:dt (i18n/t "Imported operations by next step")]
-                [:dd [:a {:href (operations/imported-path connection-id)}
-                      (let [steps (:imported-operations-by-next-step status)]
-                        (cond
-                          (nil? steps) (i18n/t "Could not be counted")
-                          (seq steps) (str/join ", " (map (fn [{:keys [next-step count]}] (str (operations/step-label next-step) ": " count)) steps))
-                          :else "0"))]]
-                [:dt (i18n/t "Automatic acceptance")]
-                [:dd (if (:automatic-acceptance-possible? status)
-                       (i18n/t "On")
-                       (str/join ", " (map #(i18n/t (reason-labels %)) (:blocking-reasons status))))]]
+                [:dd (if-let [at (:next-sync-at status)] (team/moment at) (i18n/t "Not scheduled"))]]
                (let [buttons (remove nil? [(when (and (:can-sync-now sync) (not (:current-run sync)))
                                              (action-form request ::sync-now (i18n/t "Sync now") connection-id))
                                            (when (and can-manage? (= "active" (:sync-state status)))

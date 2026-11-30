@@ -12,7 +12,7 @@
     [tover.inventory.entries.model :as entries]
     [tover.marketplace.corrections-test :as corrections-test]
     [tover.marketplace.guard-test :as guard-test]
-    [tover.marketplace.operations.model :as operations]
+    [tover.marketplace.operations-test :as operations-test]
     [tover.marketplace.products.model :as products]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.observations :as observations]
@@ -203,11 +203,11 @@
     (fn [repo _]
       (let [{:keys [ctx observe! intake!]} (setup! repo)
             p2 (str c ":fbs-posting:P2")]
-        (testing "Given a posting set aside"
+        (testing "Given a posting trashed (set aside for good)"
           (observe! (posting :source-id "P2" :status "delivering" :terminal false))
           (intake!)
-          (runtime/execute! ctx ::operations/set-source-operations-aside {:command-id "aside"
-                                                                          :input      {:operations [{:source-operation-id p2 :revision 1}] :aside true}})
+          (runtime/execute! ctx ::entries/discard-inventory-draft
+                            {:command-id "trash" :input {:workspace-id workspace :entry-id (provenance/import-entry-id p2) :revision 1}})
           (testing "then it is not shown"
             (is (= {:shipments [] :totals {}} (read-transit ctx)))))))))
 
@@ -395,7 +395,7 @@
   {:malli/schema [:=> [:cat :map] :any]}
   [ctx]
   (let [id      (str c ":100")
-        mapping (get (runtime/coeffect ::products/mappings-by-id ctx {:ids [id]}) id)]
+        mapping (get (runtime/coeffect ::products/mappings ctx {}) id)]
     (store/with-store (assoc ctx :bel/definitions (bel/operations)) :catalogue :serializable
       (fn [tx]
         (runtime/apply-event! tx {:type ::products/product-mapping-suspended
@@ -430,9 +430,7 @@
       (let [{:keys [ctx] :as s} (setup! repo)]
         (accepted-sale! s :status "delivering" :terminal false :quantity "2")
         (testing "Given a member moved listing 100 from red to blue after acceptance"
-          (runtime/execute! ctx ::products/change-product-mapping
-                            {:command-id "remap"
-                             :input      {:external-product-id (str c ":100") :mapping-revision 1 :stock-item-id "blue" :item-revision 1}})
+          (operations-test/map-listing! ctx (str c ":100") "blue")
           (let [read (read-transit ctx)]
             (testing "then transit shows and blocks red, whose stock the Sale deducted, not blue"
               (is (= [[sale "1" "red" 2 "travelling" true]] (rows read)))
@@ -460,9 +458,7 @@
   "A member moves listing 100 from red to blue."
   {:malli/schema [:=> [:cat :map] :any]}
   [ctx]
-  (runtime/execute! ctx ::products/change-product-mapping
-                    {:command-id "remap"
-                     :input      {:external-product-id (str c ":100") :mapping-revision 1 :stock-item-id "blue" :item-revision 1}}))
+  (operations-test/map-listing! ctx (str c ":100") "blue"))
 
 
 (defn- return-follows-the-sale

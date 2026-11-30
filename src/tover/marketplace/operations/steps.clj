@@ -1,5 +1,5 @@
 (ns tover.marketplace.operations.steps
-  "Board chapter 45 · What the moves and transit views read of a downloaded operation that is not accepted. Pure.
+  "Board chapter 45 · What move detection and transit read of a downloaded operation that is not accepted. Pure.
 
   Every operation with an inventory effect is a pending entry a member checks and accepts; nothing is accepted
   automatically. `finished` says when it never will be: it has no effect, or a member set it aside. `missing` names
@@ -10,10 +10,10 @@
 
 
 (def Facts
-  "`proposals/Facts`, and: `connection` the connection row, `guard-facts` the catalogue the proposals' candidates and
-  listing findings read, `imports`, `acceptances` and `aside` by source operation id, `catalogue`, `history` and
-  `provenance` (`::provenance/facts`) as acceptance reviews them, `entries` the pending entries, `now` the review
-  instant."
+  "One connection's facts (`operations/load-facts`): `proposals/Facts`, and `connection` the connection row,
+  `imports`, `acceptances` and `aside` by source operation id, `operations`, `catalogue`, `history` and `entries` the
+  pending entries. Here `finished` reads `aside`, and `missing` the proposal's facts, `imports` and `entries`; intake,
+  corrections, move detection and transit read the rest."
   [:map
    [:connection {:optional true} [:maybe :map]]
    [:products {:optional true} [:sequential :map]]

@@ -105,6 +105,15 @@
       (is (= 404 (:status ((:request! browser) :get "/settings/marketplace/c-2")))))))
 
 
+(deftest marketplace-views-are-gone
+  (with-connection
+    (fn [{:keys [browser]} _ _]
+      (doseq [view ["products" "products/c-1%3A1" "warehouses" "differences" "transit" "transit/c-1%3Afbs-posting%3AP1" "cutover"]]
+        (is (= 404 (:status ((:request! browser) :get (str "/operations/marketplace/c-1/" view)))) view))
+      (is (str/includes? (visible ((:request! browser) :get "/settings/marketplace/c-1")) "href=\"/operations\"")
+          "the connection links to the Operations page"))))
+
+
 (deftest connections-live-on-the-settings-page
   (invitations/with-memory-coeffects
     #(with-connection

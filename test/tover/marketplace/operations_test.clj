@@ -2,7 +2,7 @@
   "Board chapter 45 slices 1, 2, a and 6 · Notice a new source operation, Propose the imported operation, Set an
   operation aside and Accept reviewed imported changes: intake through a store, from a downloaded operation to a
   pending shared entry the connector saved, its replacement, conflict and withdrawal, the refusals of `Propose
-  Imported Operation`, setting aside and bringing back, discarding, and a member's acceptance."
+  Imported Operation`, trash (set aside for good), and a member's acceptance."
   (:require
     [bel.core :as bel]
     [bel.core-test :as bel-test]
@@ -24,6 +24,7 @@
     [tover.marketplace.guard-test :as guard-test]
     [tover.marketplace.operations.model :as operations]
     [tover.marketplace.operations.steps :as steps]
+    [tover.marketplace.products.candidates :as candidates]
     [tover.marketplace.products.model :as products]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
@@ -135,6 +136,43 @@
                                                    :stock-item-id  item :warehouse-id warehouse :quantity-change 10 :unit-cost "350.00"}]]))
 
 
+(defn map-listing!
+  "Links listing `external-product-id` to `stock-item-id` as an acceptance saves it (`provenance/link-events`):
+  `External Product Mapped`, or `Product Mapping Changed` when it has a mapping. There is no matching command."
+  {:malli/schema [:=> [:cat :map :string :string] :nil]}
+  [ctx external-product-id stock-item-id]
+  (let [mapping  (get (runtime/coeffect ::products/mappings ctx {}) external-product-id)
+        listing  (get (runtime/coeffect ::products/listings-by-id ctx {:ids [external-product-id]}) external-product-id)
+        item     (some #(when (= stock-item-id (:stock-item-id %)) %)
+                       (records/all-records ctx :tover.inventory.stock-items.model/stock-items :stock-item-id))
+        defs     (filterv #(= (:connection-id listing) (:connection-id %))
+                          (records/all-records ctx ::sync/field-definitions :field-definition-id))
+        revision (inc (:mapping-revision mapping 0))
+        mapped   (when (#{"confirmed" "suspended"} (:state mapping)) (:stock-item-id mapping))]
+    (seed! ctx (if mapping ::products/product-mapping-changed ::products/external-product-mapped)
+           (cond-> {:external-product-id external-product-id :mapping-revision-id (products/revision-id external-product-id revision)
+                    :connection-id       (:connection-id listing) :change         (if mapping "changed" "mapped") :mapping-revision revision
+                    :changed-by          (str member) :changed-at                 at :state "confirmed" :stock-item-id stock-item-id
+                    :listing-revision    (:revision listing) :item-revision       (:revision item)
+                    :identity-basis      (observations/write-json (candidates/identity-basis listing defs item))}
+             mapped (assoc :previous-stock-item-id mapped)))))
+
+
+(defn- map-warehouse!
+  "Changes Ozon warehouse `external`'s link to `warehouse-id`, or removes it when nil (`Warehouse Mapping Changed`)."
+  {:malli/schema [:=> [:cat :map :string [:maybe :string]] :nil]}
+  [ctx external warehouse-id]
+  (let [mapping  (get (runtime/coeffect ::warehouses/mappings ctx {}) external)
+        revision (inc (:mapping-revision mapping))]
+    (seed! ctx ::warehouses/warehouse-mapping-changed
+           (cond-> {:external-warehouse-id external :mapping-revision-id (warehouses/revision-id external revision)
+                    :connection-id         (:connection-id mapping)                :warehouse-type (:warehouse-type mapping) :change "changed"
+                    :mapping-revision      revision :changed-by (str member) :changed-at at
+                    :state                 (if warehouse-id "confirmed" "removed")}
+             (= "confirmed" (:state mapping)) (assoc :previous-warehouse-id (:warehouse-id mapping))
+             warehouse-id (assoc :warehouse-id warehouse-id)))))
+
+
 (defn- execute!
   {:malli/schema [:=> [:cat :map :qualified-keyword :string :map] :any]}
   [ctx id command-id input]
@@ -187,9 +225,8 @@
                       [::warehouses/external-warehouse-mapped (warehouse-mapped seller "fbs" "home")]
                       [::warehouses/external-warehouse-mapped (warehouse-mapped hub "fbo" "ozon-7")]]
                      (opening "red" "home") (opening "blue" "home") (opening "red" "ozon-7")))
-    (execute! ctx ::products/confirm-product-mapping "confirm"
-              {:rows [{:external-product-id (str c ":100") :listing-revision 1 :stock-item-id "red" :item-revision 1}
-                      {:external-product-id (str c ":200") :listing-revision 1 :stock-item-id "blue" :item-revision 1}]})
+    (map-listing! ctx (str c ":100") "red")
+    (map-listing! ctx (str c ":200") "blue")
     {:ctx             ctx
      :system          system
      :marketplace     marketplace
@@ -417,8 +454,7 @@
       (let [{:keys [ctx observe! propose! entry source-id entry-of]} (setup! repo)
             input {:source-operation-id (source-id "P1") :revision 1 :product-mapping-revisions {(str c ":100") 1}}]
         (observe! (operation "P1" 1))
-        (execute! ctx ::products/change-product-mapping "remap"
-                  {:external-product-id (str c ":100") :mapping-revision 1 :stock-item-id "blue" :item-revision 1})
+        (map-listing! ctx (str c ":100") "blue")
         (is (= :stale (failure #(propose! "p" input))) "the mapping intake read is no longer current")
         (is (= :stale (failure #(propose! "p2" {:source-operation-id (source-id "P1") :revision 2}))) "nor is the revision")
         (is (nil? (entry (entry-of "P1"))))))))
@@ -442,8 +478,7 @@
       (let [{:keys [ctx observe! intake! pending import source-id entry-of]} (setup! repo)]
         (observe! (operation "P1" 1))
         (intake!)
-        (execute! ctx ::products/change-product-mapping "remap"
-                  {:external-product-id (str c ":100") :mapping-revision 1 :stock-item-id "blue" :item-revision 1})
+        (map-listing! ctx (str c ":100") "blue")
         (is (= 1 (intake!)))
         (let [entry (pending (entry-of "P1"))]
           (is (= [2 connector ["blue"]] [(:revision entry) (:saved-by entry) (mapv :stock-item-id (:lines entry))])))
@@ -459,7 +494,7 @@
         (intake!)
         (save! ctx (entry-of "P2") 1 {:occurred-at "2026-11-10T09:00:00Z"
                                       :lines       [{:line-id (str (source-id "P2") "/1") :stock-item-id "blue" :warehouse-id "home" :quantity 2}]})
-        (execute! ctx ::warehouses/change-warehouse-mapping "unmap" {:external-warehouse-id seller :mapping-revision 1})
+        (map-warehouse! ctx seller nil)
         (is (= 1 (intake!)) "only the unedited entry follows")
         (testing "the unedited entry names the Ozon warehouse"
           (is (= [["pending" connector 2]] [((juxt :status :saved-by :revision) (pending (entry-of "P1")))]))
@@ -467,7 +502,7 @@
         (testing "a member's edit is kept"
           (is (= member (:saved-by (pending (entry-of "P2"))))))
         (testing "matched again, it takes the warehouse again"
-          (execute! ctx ::warehouses/change-warehouse-mapping "remap" {:external-warehouse-id seller :mapping-revision 2 :warehouse-id "home"})
+          (map-warehouse! ctx seller "home")
           (is (= 1 (intake!)))
           (is (= ["pending" connector 3 ["home"]]
                  ((juxt :status :saved-by :revision (comp (partial mapv :warehouse-id) :lines)) (pending (entry-of "P1"))))))))))
@@ -593,12 +628,6 @@
 ;; Board 45 slice a · Set an operation aside
 
 
-(defn- set-aside!
-  {:malli/schema [:=> [:cat :map :string [:sequential :map] :boolean [:* :any]] :any]}
-  [ctx command-id operations aside & {:as more}]
-  (execute! ctx ::operations/set-source-operations-aside command-id (merge {:operations operations :aside aside} more)))
-
-
 (defn- aside-row
   {:malli/schema [:=> [:cat :map :string] [:maybe :map]]}
   [ctx id]
@@ -621,52 +650,17 @@
           :else (do (Thread/sleep 10) (recur (dec tries))))))
 
 
-(deftest not-tracked-stock
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx marketplace intake! entry pending import balance source-id entry-of finished]} (setup! repo)
-            ids (mapv #(str "B" %) (range 20))
-            rows (fn [] (mapv #(hash-map :source-operation-id (source-id %) :revision 1) ids))]
-        (testing "Given 20 operations of a listing the business does not track"
-          (seed-all! ctx (for [id ids] [::sync/source-operation-observed (operation id 1 :lines (lines "200" "1"))]))
-          (is (= 20 (intake!)))
-          (testing "When a member sets them aside"
-            (reset! (:dirty marketplace) {})
-            (set-aside! ctx "aside" (rows) true :reason "Not tracked")
-            (is (marked? marketplace))
-            (testing "then they leave the list: their entries are removed in the same commit"
-              (is (every? #(nil? (pending (entry-of %))) ids))
-              (is (every? #(= "discarded" (:status (entry (entry-of %)))) ids))
-              (is (every? #(nil? (import (source-id %))) ids))
-              (is (= [true "Not tracked" (str member) 1 (entry-of "B0")]
-                     ((juxt :aside :reason :set-by :revision :removed-entry-id) (aside-row ctx (source-id "B0")))))
-              (is (= {"set aside" 20} (frequencies (apply finished (map source-id ids)))))
-              (is (= 0 (intake!))))
-            (testing "stock is unchanged"
-              (is (= 10 (balance "blue" "home"))))
-            (testing "and they can be brought back"
-              (set-aside! ctx "back" (rows) false)
-              (is (false? (:aside (aside-row ctx (source-id "B0")))))
-              (is (= 20 (intake!)))
-              (is (every? #(= ["pending" connector] ((juxt :status :saved-by) (pending (entry-of %)))) ids)))))))))
-
-
 (deftest new-revision-stays-aside
   (support/with-store
     (fn [repo _]
       (let [{:keys [ctx observe! intake! pending source-id entry-of finished]} (setup! repo)]
         (observe! (operation "P1" 1))
         (intake!)
-        (set-aside! ctx "aside" [{:source-operation-id (source-id "P1") :revision 1}] true)
+        (execute! ctx ::entries/discard-inventory-draft "discard" {:workspace-id workspace :entry-id (entry-of "P1") :revision 1})
         (observe! (operation "P1" 2 :lines (lines "100" "2")))
-        (is (= 0 (intake!)) "a new source revision keeps the operation aside")
+        (is (= 0 (intake!)) "a new source revision keeps the trashed operation aside")
         (is (nil? (pending (entry-of "P1"))))
-        (is (= "set aside" (finished (source-id "P1"))))
-        (is (= :stale (failure #(set-aside! ctx "late" [{:source-operation-id (source-id "P1") :revision 1}] false)))
-            "a row reviewed at the old revision is stale")
-        (set-aside! ctx "back" [{:source-operation-id (source-id "P1") :revision 2}] false)
-        (is (= 1 (intake!)))
-        (is (= [2] (mapv :quantity (:lines (pending (entry-of "P1"))))))))))
+        (is (= "set aside" (finished (source-id "P1"))))))))
 
 
 (deftest discarding-sets-aside
@@ -685,23 +679,9 @@
               (is (= [true (str member) id] ((juxt :aside :set-by :removed-entry-id) (aside-row ctx (source-id "P1")))))
               (is (nil? (import (source-id "P1"))))
               (is (= "set aside" (finished (source-id "P1")))))
-            (testing "and is not proposed again until brought back"
+            (testing "and is never proposed again: there is no bring-back"
               (is (= 0 (intake!)))
-              (is (nil? (pending id)))
-              (set-aside! ctx "back" [{:source-operation-id (source-id "P1") :revision 1}] false)
-              (is (= 1 (intake!)))
-              (is (= ["pending" 3] ((juxt :status :revision) (pending id)))))))))))
-
-
-(deftest already-accepted-cannot-be-set-aside
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! intake! source-id entry-of]} (setup! repo)]
-        (observe! (operation "P1" 1))
-        (intake!)
-        (accept! ctx (entry-of "P1") 1)
-        (is (= :already-accepted (failure #(set-aside! ctx "aside" [{:source-operation-id (source-id "P1") :revision 1}] true))))
-        (is (= :not-found (failure #(set-aside! ctx "unknown" [{:source-operation-id (source-id "nope") :revision 1}] true))))))))
+              (is (nil? (pending id))))))))))
 
 
 ;; Board 45 slice 6 · Accept reviewed imported changes
@@ -848,7 +828,7 @@
 ;; Task 4 review fixes
 
 
-(deftest setting-aside-clears-stock-item-changes
+(deftest trashing-clears-stock-item-changes
   (support/with-store
     (fn [repo _]
       (let [{:keys [ctx observe! intake! pending source-id entry-of]} (setup! repo)
@@ -860,13 +840,10 @@
                            :lines   [{:line-id (str (source-id "P1") "/1") :stock-item-id "red" :warehouse-id "home" :quantity 10}]
                            :changes [{:stock-item-id "red" :article "R-1"}]})
           (is (= ["red"] (mapv :stock-item-id (:changes (pending id)))))
-          (testing "when it is set aside and brought back"
-            (set-aside! ctx "aside" [{:source-operation-id (source-id "P1") :revision 1}] true)
+          (testing "when it is trashed"
+            (execute! ctx ::entries/discard-inventory-draft "discard" {:workspace-id workspace :entry-id id :revision 2})
             (is (empty? (records-of ctx ::entries/entry-changes :entry-change-id)) "its changes are removed with it")
-            (set-aside! ctx "back" [{:source-operation-id (source-id "P1") :revision 1}] false)
-            (is (= 1 (intake!)))
-            (testing "then the proposed Sale carries no old change"
-              (is (= ["sale" connector nil] ((juxt :kind :saved-by :changes) (pending id)))))))))))
+            (is (nil? (pending id)))))))))
 
 
 (deftest import-entries-cannot-amend-or-cancel

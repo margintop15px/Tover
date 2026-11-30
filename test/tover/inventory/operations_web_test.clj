@@ -4,7 +4,9 @@
   (:require
     [bel.runtime :as runtime]
     [charred.api :as charred]
+    [clojure.string :as str]
     [clojure.test :refer [deftest is testing]]
+    [dev.onionpancakes.chassis.core :as chassis]
     [tover.inventory.entries.model :as entries]
     [tover.inventory.operations.web :as operations]
     [tover.inventory.web :as web])
@@ -484,6 +486,13 @@
     (is (= "Ozon · Shop" (column model row "source")) "a Transfer the connector proposed shows its connection")
     (is (= "Last agreeing snapshot 2026-11-21T06:00:00Z · current snapshot 2026-11-22T06:00:00Z" (:title (cell-at model row "source"))))
     (is (= "Ozon · Shop" (column (connected {:pending [move-transfer]}) row "source")) "without its evidence it still shows its connection")))
+
+
+(deftest no-view-tabs
+  (testing "Marketplace 7 · one Operations page: connections add no marketplace views"
+    (let [html (chassis/html (:html (operations/page {:model nil :connections sources})))]
+      (is (not (str/includes? html "/operations/marketplace")))
+      (is (not (str/includes? html "operations-views"))))))
 
 
 (deftest the-table-is-unchanged-without-connections

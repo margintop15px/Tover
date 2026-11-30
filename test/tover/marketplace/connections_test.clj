@@ -135,48 +135,17 @@
                     :readable-domains    (model/encode-domains all-domains)
                     :sync-state          "active" :credentials-state "valid"                :connected-by admin-id :connected-at at}}]
            (data plan)))
-    (let [status (model/status (after {} plan) {:manager? true})]
-      (is (false? (:automatic-acceptance-possible? status)))
-      (is (= ["no baseline"] (:blocking-reasons status))))))
+    (is (= "active" (:sync-state (model/status (after {} plan) {:manager? true}))))))
 
 
-;; Counts come from later chapters; here only what the status does with them.
-(deftest only-three-things-block-the-connection
+(deftest status-carries-no-acceptance-state
+  ;; Marketplace 7: no automatic acceptance, cutover or matching pages, so no counts or blocking reasons.
   (let [opts   {:manager? true :currency "RUB"}
-        status #(model/status % %2)]
-    (is (= [] (:blocking-reasons (status connection (assoc opts :counts {:baselines 1 :unmatched-listings 9 :unmatched-warehouses 2})))))
-    (is (:automatic-acceptance-possible? (status connection (assoc opts :counts {:baselines 1}))))
-    (is (= ["paused" "needs credentials" "no baseline"]
-           (:blocking-reasons (status (assoc connection :sync-state "paused" :credentials-state "rejected") (assoc opts :counts {:baselines 0})))))
-    (is (= ["no baseline"] (:blocking-reasons (status connection opts))) "counts absent: zeros")
-    (is (:currency-notice? (status (assoc connection :account-currency "KZT") opts)))
-    (is (not (:currency-notice? (status connection opts))))))
-
-
-(deftest coverage-by-next-step
-  (let [counts {:unmatched-listings 3 :unmatched-warehouses 1 :scopes-without-baseline 4 :baselines 2
-                :next-steps         {"Match product" 2 "Confirm" 5 "Skip" 0}}
-        status (model/status connection {:counts counts})]
-    (is (= [3 1 4 2] ((juxt :unmatched-listings :unmatched-warehouses :scopes-without-baseline :baselines) status)))
-    (is (= [{:next-step "Confirm" :count 5} {:next-step "Match product" :count 2}] (:imported-operations-by-next-step status))
-        "sorted by next step; steps with nothing waiting are left out")
-    (is (= [] (:blocking-reasons status)))))
-
-
-(deftest counts-are-zero-until-a-chapter-supplies-them
-  ;; Chapters 42, 43, 44 and 45 supply their parts; set aside here, as this context has no store.
-  (let [parts [:unmatched-listings :unmatched-warehouses :scopes-without-baseline :baselines :next-steps]
-        saved (into {} (keep #(when-let [m (get (methods model/count-part) %)] [% m])) parts)]
-    (doseq [part parts] (remove-method model/count-part part))
-    (defmethod model/count-part :next-steps [_ _ _] {})
-    (try
-      (is (= {:unmatched-listings 0 :unmatched-warehouses 0 :scopes-without-baseline 0 :baselines 0 :next-steps {}}
-             (runtime/coeffect ::model/counts {} {:connection-id c})))
-      (defmethod model/count-part :baselines [_ _ _] 7)
-      (is (= 7 (:baselines (runtime/coeffect ::model/counts {} {:connection-id c}))))
-      (finally
-        (remove-method model/count-part :baselines)
-        (doseq [[part m] saved] (.addMethod ^clojure.lang.MultiFn model/count-part part m))))))
+        status (model/status connection opts)]
+    (is (not-any? #(contains? status %) [:automatic-acceptance-possible? :blocking-reasons :baselines :scopes-without-baseline
+                                         :unmatched-listings :unmatched-warehouses :imported-operations-by-next-step]))
+    (is (:currency-notice? (model/status (assoc connection :account-currency "KZT") opts)))
+    (is (not (:currency-notice? status)))))
 
 
 (deftest key-without-analytics-access
@@ -233,15 +202,6 @@
         paused  (after running (decide ::model/pause-marketplace-connection {:connection running} {:connection-id c}))]
     (is (= (dissoc running :sync-state) (select-keys paused (keys (dissoc running :sync-state)))))
     (is (= "paused" (:sync-state paused)))))
-
-
-(deftest pause-wins-over-automatic-acceptance
-  ;; Chapter 40's half: once the pause commits, the connection reads paused and blocks automatic acceptance.
-  ;; The automatic path's recheck inside its own commit belongs to chapter 45.
-  (let [paused (after connection (decide ::model/pause-marketplace-connection {:connection connection} {:connection-id c}))
-        status (model/status paused {:manager? true})]
-    (is (false? (:automatic-acceptance-possible? status)))
-    (is (some #{"paused"} (:blocking-reasons status)))))
 
 
 (deftest already-paused
@@ -426,12 +386,8 @@
 
         (testing "slice 3 · the connection and its sync coverage"
           (let [status (read viewer ::model/connection-status-and-sync-coverage {:connection-id c})]
-            (is (= {:sync-state           "active"        :credentials-state       "valid" :automatic-acceptance-possible?   false :account-currency "RUB"
-                    :blocking-reasons     ["no baseline"] :can-manage?             false   :unmatched-listings               0
-                    :unmatched-warehouses 0               :scopes-without-baseline 0       :imported-operations-by-next-step []}
-                   (select-keys status [:sync-state :credentials-state :account-currency :automatic-acceptance-possible? :blocking-reasons
-                                        :can-manage? :unmatched-listings :unmatched-warehouses :scopes-without-baseline
-                                        :imported-operations-by-next-step])))
+            (is (= {:sync-state "active" :credentials-state "valid" :account-currency "RUB" :can-manage? false}
+                   (select-keys status [:sync-state :credentials-state :account-currency :can-manage?])))
             (is (= (count all-domains) (count (:domains status))))
             (is (some? (:next-sync-at status)))
             (is (not (re-find #"secret" (pr-str status))))))
@@ -445,7 +401,7 @@
             (is (= 0 (:pending-imported-proposals paused)))
             (is (false? (:can-resume? paused)) "a member cannot resume")
             (is (true? (:can-resume? (read ctx ::model/paused-connection {:connection-id c}))))
-            (is (= ["paused" "no baseline"] (:blocking-reasons (read ctx ::model/connection-status-and-sync-coverage {:connection-id c}))))))
+            (is (= "paused" (:sync-state (read ctx ::model/connection-status-and-sync-coverage {:connection-id c}))))))
 
         (testing "slice 7 · a connection that needs new credentials"
           (seed! ctx {:type ::model/connection-credentials-rejected
@@ -465,7 +421,6 @@
           (execute! ctx ::model/resume-marketplace-connection "resume-2" {:connection-id c})
           (let [status (read viewer ::model/connection-status-and-sync-coverage {:connection-id c})]
             (is (= "active" (:sync-state status)))
-            (is (= ["no baseline"] (:blocking-reasons status)))
             (is (some? (:next-sync-at status)) "never synced, so due at once")))
 
         (testing "slice 2 · the same seller account again points to the existing connection"

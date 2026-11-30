@@ -383,32 +383,17 @@
           (is (str/includes? html "API key expires") "the key's expiry is shown"))))))
 
 
-(deftest coverage-counts-open-their-views
+(deftest status-links-to-operations
   (with-context
     (fn [ctx _]
       (accept! ctx (act ctx ::web/connect connect-form))
-      ;; Chapter 42's own method is put back afterwards, so later tests count real listings.
-      (let [unmatched (get-method model/count-part :unmatched-listings)
-            steps     (get-method model/count-part :next-steps)]
-        (defmethod model/count-part :unmatched-listings [_ _ _] 3)
-        (defmethod model/count-part :next-steps [_ _ _] {"Confirm <b>" 5})
-        (try
-          (let [html (page ctx ::web/connection {:connection-id "c-1"})]
-            (is (str/includes? html "Unmatched listings"))
-            (is (str/includes? html "<dt>Baselines</dt><dd><a href=\"/operations/marketplace/c-1/cutover\">0</a></dd>") "the counts open the Cutover view")
-            (is (str/includes? html "Imported operations by next step"))
-            (is (str/includes? html "Confirm &lt;b&gt;") "text from outside is escaped")
-            (is (not (str/includes? html "Confirm <b>")))
-            (is (str/includes? html "<a href=\"/operations?source=c-1\">Confirm &lt;b&gt;: 5</a>")
-                "the counts open the connection's imported operations on the Operations page")
-            (is (str/includes? html "href=\"/operations/marketplace/c-1/products\">3</a>") "the unmatched count opens Product Matching")
-            (is (str/includes? html "href=\"/operations/marketplace/c-1/warehouses\">0</a>") "the unmatched count opens Warehouse Matching")
-            (is (every? #(str/includes? html (str "<td>" (web/domain-labels %) "</td>")) connector/domains) "one row per domain"))
-          (defmethod model/count-part :next-steps [_ _ _] nil)
-          (is (str/includes? (page ctx ::web/connection {:connection-id "c-1"}) "<a href=\"/operations?source=c-1\">Could not be counted</a>")
-              "counts that could not be read are never shown as zero")
-          (finally (.addMethod ^clojure.lang.MultiFn model/count-part :unmatched-listings unmatched)
-                   (.addMethod ^clojure.lang.MultiFn model/count-part :next-steps steps)))))))
+      (let [html (page ctx ::web/connection {:connection-id "c-1"})]
+        (is (str/includes? html "<a href=\"/operations\">Operations</a>") "one link to the Operations page")
+        (is (not (str/includes? html "/cutover")))
+        (is (not (str/includes? html "/operations/marketplace")) "no marketplace views to link to")
+        (is (not (str/includes? html "baseline")))
+        (is (not (str/includes? html "Automatic acceptance")))
+        (is (every? #(str/includes? html (str "<td>" (web/domain-labels %) "</td>")) connector/domains) "one row per domain")))))
 
 
 (deftest missing-connector-key-is-refused-before-contacting-ozon

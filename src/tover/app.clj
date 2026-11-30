@@ -129,7 +129,8 @@
   {:malli/schema
    [:=> [:cat HandlerOptions] schema/Handler]}
   [options]
-  ;; Isolated milestones enter live discovery only with their complete cutover.
+  ;; Routes come from the scanned namespaces: a page namespace that is deleted takes its routes with it.
+  ;; `tover.catalogues.rename` is an isolated milestone, kept out until it is complete.
   (bel/init! {:scan-ns ['tover] :scan-exclude-ns ['tover.catalogues.rename]})
 
   (let [{:keys [realtime session-store origin development?]} (validation/check! HandlerOptions options)

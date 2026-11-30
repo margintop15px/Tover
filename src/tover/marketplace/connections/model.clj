@@ -509,11 +509,6 @@
    :can-manage? (:manager? viewer)})
 
 
-(def BlockingReason
-  "Unmatched listings and warehouses hold only the operations that name them, never the connection."
-  [:enum "paused" "needs credentials" "no baseline"])
-
-
 (def ConnectionStatusAndSyncCoverage
   [:map
    [:connection-id Ref] [:provider Provider] [:provider-account-id :string] [:account-label :string]
@@ -523,11 +518,7 @@
    [:last-completed-sync-at {:optional true} validation/Instant]
    [:next-sync-at {:optional true} validation/Instant]
    [:domains [:vector [:map [:domain Domain] [:readable? :boolean] [:covered-until {:optional true} validation/Instant]]]]
-   [:unmatched-listings :int] [:unmatched-warehouses :int] [:scopes-without-baseline :int] [:baselines :int]
-   [:imported-operations-by-next-step [:maybe [:vector [:map [:next-step :string] [:count :int]]]]]
    [:currency-notice? :boolean] [:workspace-currency {:optional true} :string]
-   [:automatic-acceptance-possible? :boolean]
-   [:blocking-reasons [:vector BlockingReason]]
    [:can-manage? :boolean]])
 
 
@@ -551,49 +542,15 @@
     {}))
 
 
-(defmulti count-part
-  "One part of the coverage counts for a connection: `:unmatched-listings`, `:unmatched-warehouses`,
-  `:scopes-without-baseline`, `:baselines` (whole numbers) and `:next-steps` ({next step count}, nil when it
-  could not be counted). The chapters
-  that own the data add a method each (42, 43, 44, 45); until then a part is zero."
-  (fn [part _context _connection-id] part))
-
-
-(defmethod count-part :default [_ _ _] 0)
-(defmethod count-part :next-steps [_ _ _] {})
-
-
-(def ^:private count-parts
-  [:unmatched-listings :unmatched-warehouses :scopes-without-baseline :baselines :next-steps])
-
-
-(defmethod runtime/coeffect ::counts
-  [_ context {:keys [connection-id]}]
-  (into {} (map (fn [part] [part (count-part part context connection-id)])) count-parts))
-
-
 (defn status
-  "Connection Status and Sync Coverage. `counts` (see `count-part`) and `currency` (the workspace's) come from
-  the caller; absent counts are zero. Only three things block automatic acceptance of a connection."
+  "Connection Status and Sync Coverage. `currency` (the workspace's) comes from the caller."
   {:malli/schema [:=> [:cat :map [:maybe :map]] ConnectionStatusAndSyncCoverage]}
-  [connection {:keys [manager? covered counts currency]}]
-  (let [{:keys [unmatched-listings unmatched-warehouses scopes-without-baseline baselines next-steps]
-         :or   {unmatched-listings 0 unmatched-warehouses 0 scopes-without-baseline 0 baselines 0 next-steps {}}} counts
-        reasons (cond-> []
-                  (= "paused" (:sync-state connection)) (conj "paused")
-                  (= "rejected" (:credentials-state connection)) (conj "needs credentials")
-                  (not (pos? baselines)) (conj "no baseline"))
-        next-at (next-sync-at connection)]
+  [connection {:keys [manager? covered currency]}]
+  (let [next-at (next-sync-at connection)]
     (cond-> (assoc (row connection)
                    :account-currency (:account-currency connection)
                    :domains (domain-rows connection covered)
-                   :unmatched-listings unmatched-listings :unmatched-warehouses unmatched-warehouses
-                   :scopes-without-baseline scopes-without-baseline :baselines baselines
-                   :imported-operations-by-next-step (some->> next-steps (filter (comp pos? val)) (sort-by key)
-                                                              (mapv (fn [[step n]] {:next-step step :count n})))
                    :currency-notice? (boolean (and currency (not= currency (:account-currency connection))))
-                   :automatic-acceptance-possible? (empty? reasons)
-                   :blocking-reasons reasons
                    :can-manage? (boolean manager?))
       currency (assoc :workspace-currency currency)
       (:key-expires-at connection) (assoc :key-expires-at (at (:key-expires-at connection)))
@@ -603,10 +560,9 @@
 
 (defreadmodel connection-status-and-sync-coverage
   {:input ConnectionAttempt :output ConnectionStatusAndSyncCoverage :policy ::records/workspace-member
-   :cofx  [connection viewer covered currency/row-fact [:counts ::counts by-connection]]}
-  [{:keys [connection viewer covered counts currency-row]} _]
-  (status (known! connection) {:manager? (:manager? viewer)              :covered covered :counts counts
-                               :currency (currency/current currency-row)}))
+   :cofx  [connection viewer covered currency/row-fact]}
+  [{:keys [connection viewer covered currency-row]} _]
+  (status (known! connection) {:manager? (:manager? viewer) :covered covered :currency (currency/current currency-row)}))
 
 
 (def PausedConnection

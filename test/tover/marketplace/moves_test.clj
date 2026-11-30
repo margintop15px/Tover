@@ -1,5 +1,5 @@
 (ns tover.marketplace.moves-test
-  "Board chapter 45 slice b · Read stock differences: Ozon's finished stock-by-warehouse snapshots compared with
+  "Board chapter 45 slice b · Stock differences: Ozon's finished stock-by-warehouse snapshots compared with
   Tover's balance at each snapshot's observation time, per mapped item and matched FBO warehouse; the item's state,
   its last agreeing snapshot and, when moved, its moves. Roadmap decision 4: only the last 30 finished passes keep
   their figures."
@@ -110,6 +110,23 @@
                        changes))))
 
 
+(defn- differences
+  "The newest finished snapshot compared with Tover, per compared item: its state, rows, last agreeing snapshot and,
+  when moved, its moves. Built from the functions move detection uses; there is no differences view."
+  {:malli/schema [:=> [:cat :map] :map]}
+  [ctx]
+  (let [facts (runtime/coeffect ::moves/facts ctx {:connection-id c})
+        pass  (first (:passes facts))]
+    {:run-id      (:run-id pass)
+     :observed-at (:observed-at pass)
+     :items       (vec (for [[item found] (group-by :stock-item-id (when pass (moves/differences facts pass)))
+                             :let         [agreeing (moves/last-agreeing facts item)
+                                           state (moves/item-state facts item)]]
+                         (cond-> {:stock-item-id item :state state :rows (mapv #(dissoc % :stock-item-id) found)}
+                           agreeing (assoc :last-agreeing agreeing)
+                           (= "moved" state) (assoc :moves (moves/pairs found)))))}))
+
+
 (defn- setup!
   "Plan 4's connected workspace: red and blue mugs (listings 100 and 200), the seller warehouse as Home, the FBO
   hub 7 as Ozon 7, and here also hub 8 as Ozon 8 and hub 9 as Ozon 9. Red has 10 in Home, Ozon 7 and Ozon 8 from
@@ -126,7 +143,7 @@
      (assoc setup
             :pass! (fn [run-id at stated] (seed-all! ctx (pass-events c run-id at stated)))
             :accept! (fn [& args] (seed-all! ctx (apply accepted args)))
-            :differences (fn [] (runtime/read-model ctx ::moves/stock-differences {:connection-id c}))))))
+            :differences (fn [] (differences ctx))))))
 
 
 (defn- item
