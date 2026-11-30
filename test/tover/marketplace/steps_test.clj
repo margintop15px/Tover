@@ -238,12 +238,6 @@
   (unmatched-wh))
 
 
-(defn- no-baseline
-  {:malli/schema [:=> [:cat] :map]}
-  []
-  (assoc (baselined) :baselines {}))
-
-
 (defn- posting-undecided
   {:malli/schema [:=> [:cat] :map]}
   []
@@ -287,8 +281,6 @@
     posting (unmatched) "match product"
     posting (suspended (unmatched-wh)) "confirm match again"
     posting (unmatched-warehouse) "match warehouse"
-    posting (no-baseline) "set cutover"
-    mixed (baselined) "remove old lines"
     no-time (baselined) "waiting for Ozon"
     no-time-terminal (baselined) "enter missing facts"
     fbs-return (baselined) "confirm return warehouse"
@@ -298,7 +290,6 @@
     posting (paused) "connection stopped"
     supply-operation (baselined) "accept"
     posting (baselined) "automatic"
-    before-cutover (baselined) "history"
     posting (aside) "set aside"
     cancelled-before-handover (baselined) "no effect"))
 
@@ -307,8 +298,6 @@
   (testing "set aside over every other step"
     (is (= "set aside" (step (assoc (unmatched) :aside {(:source-operation-id posting) {}}) posting)))
     (is (= "set aside" (step (assoc (balance 2) :aside {(:source-operation-id posting) {}}) posting))))
-  (testing "history over a missing cutover of another scope or a stopped connection"
-    (is (= "history" (step (paused) before-cutover))))
   (testing "no effect over an unmatched listing or a set-aside operation"
     (is (= "no effect" (step (unmatched) cancelled-before-handover)))
     (is (= "no effect" (step (assoc (baselined) :aside {(:source-operation-id cancelled-before-handover) {}}) cancelled-before-handover)))))
@@ -368,29 +357,6 @@
     (is (= [2 3 0] (keep #(when (= "home" (:warehouse-id %)) (:balance-after %)) (:steps (valuation/replay (into (:records (:history facts)) (get-in review [:records :records]))
                                                                                                            (into (:lines (:history facts)) (get-in review [:records :lines]))))))
         "the count becomes 3 just before the sale and 0 after it")))
-
-
-(deftest at-the-instant-is-history
-  (is (= "history" (step (baselined) (assoc posting :source-operation-id "c1:fbs-posting:I1" :occurred-at "2026-11-01T00:00:00Z"))))
-  (is (= "automatic" (step (baselined) (assoc posting :source-operation-id "c1:fbs-posting:I2" :occurred-at "2026-11-01T00:00:01Z")))))
-
-
-(deftest return-of-a-pre-cutover-sale-counts
-  (let [old-sale (assoc fbs-sale :occurred-at "2026-10-20T09:00:00Z")
-        facts    (-> (baselined)
-                     (update :acceptances dissoc "c1:fbs-posting:P0")
-                     (assoc-in [:operations "c1:fbs-posting:P0"] old-sale))]
-    (is (= "history" (step facts old-sale)) "the sale itself is history")
-    (is (= "confirm return warehouse" (step facts fbs-return)) "its return after the cutover counts")))
-
-
-(deftest cutover-accepted
-  (let [ops    (for [i (range 340)]
-                 (assoc posting :source-operation-id (str "c1:fbs-posting:H" i) :lines (lines "100" "1")
-                        :occurred-at (if (< i 300) "2026-10-20T09:00:00Z" "2026-11-10T09:00:00Z")))
-        counts (frequencies (map #(step (balance 100) %) ops))]
-    (is (= 300 (get counts "history")))
-    (is (= 40 (reduce + (vals (dissoc counts "history")))))))
 
 
 (deftest first-sync
@@ -461,8 +427,6 @@
     (paused) posting ["connection state"]
     (assoc-in (baselined) [:connection :credentials-state] "rejected") posting ["connection state"]
     (unmatched) posting ["mapping" "validation"]
-    (no-baseline) posting ["baseline" "validation"]
-    (baselined) before-cutover ["baseline" "validation"]
     (baselined) no-time-terminal ["completeness" "validation"]
     (aside) posting ["set aside"]
     (edited-conflict) posting ["member edit" "source conflict"]
@@ -494,9 +458,6 @@
 
 
 (deftest a-group-names-its-decision-for-translation
-  (testing "the label is a message key with its arguments, so the page translates it without reading English"
-    (is (= {:decision "set cutover" :id connection :label "Set cutover" :label-key "Set cutover" :label-args {}}
-           (:group (steps/classify (no-baseline) posting)))))
   (testing "accept the sale first names the sale by its posting number, never its source operation id"
     (is (= {:decision   "accept the sale first" :id "c1:fbo-posting:F0" :label "Accept sale F0" :label-key "Accept sale {name}"
             :label-args {:name "F0"}}

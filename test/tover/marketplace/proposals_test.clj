@@ -1,9 +1,12 @@
 (ns tover.marketplace.proposals-test
   "Board chapter 45 slice 2 · Propose the imported operation: which source evidence becomes which pending entry,
-  resolved through confirmed mappings and baselines, with the facts still missing."
+  resolved through confirmed mappings and candidates, else named after the Ozon listing and warehouse, with the facts
+  still missing."
   (:require
+    [clojure.string :as str]
     [clojure.test :refer [are deftest is testing]]
     [tover.marketplace.operations.proposals :as proposals]
+    [tover.marketplace.products.candidates :as candidates]
     [tover.marketplace.sync.observations :as observations]))
 
 
@@ -35,18 +38,6 @@
    "c1:supply-origin:9" {:external-warehouse-id "c1:supply-origin:9" :connection-id connection :warehouse-type "supply-origin" :warehouse-id "home" :state "confirmed"}})
 
 
-(defn- baseline
-  {:malli/schema [:=> [:cat :string :string] :map]}
-  [item warehouse]
-  {:baseline-id (str connection "|" item "|" warehouse) :connection-id connection :stock-item-id item :warehouse-id warehouse
-   :instant     "2026-11-01T00:00:00Z"                  :record-id     (str "opening-" item "-" warehouse) :established-at "2026-11-01T00:00:00Z"})
-
-
-(def baselines
-  (into {} (map (juxt :baseline-id identity))
-        (for [item ["red" "blue"] warehouse ["home" "ozon-7"]] (baseline item warehouse))))
-
-
 (def handed-over-posting
   {:source-operation-id "c1:fbs-posting:P1" :connection-id connection             :kind           "fbs-posting"          :status         "delivered" :terminal true
    :complete            true :occurred-at                  "2026-11-10T09:00:00Z" :handed-over-at "2026-11-10T09:00:00Z" :from-warehouse "c1:fbs:3"
@@ -69,7 +60,6 @@
    :products           listings
    :mappings           mappings
    :warehouse-mappings warehouse-mappings
-   :baselines          baselines
    :operations         operations
    :currency           "RUB"})
 
@@ -259,29 +249,25 @@
         (is (nil? (:external-product-id (first (proposals/resolve-lines facts handed-over-posting)))))))))
 
 
-(deftest not-resolvable
-  (testing "a line without a confirmed match"
-    (is (nil? (proposal (assoc handed-over-posting :lines (one-line {:identifiers [{:type "sku" :value "300"}]})))))
-    (is (nil? (proposal (assoc-in facts [:mappings "c1:mug-red" :state] "suspended") handed-over-posting)))
+(deftest not-resolvable-lines-are-named
+  (testing "a line without a confirmed match names its listing"
+    (is (= [{:line-id "c1:fbs-posting:P1/1" :product-name "300" :unit "pcs" :quantity 1 :warehouse-id "home"}]
+           (get-in (proposal (assoc handed-over-posting :lines (one-line {:identifiers [{:type "sku" :value "300"}]}))) [:entry :lines]))
+        "a listing without a name or article is named by its source id, else the line's identifier")
+    (is (nil? (get-in (proposal (assoc-in facts [:mappings "c1:mug-red" :state] "suspended") handed-over-posting) [:entry :lines 0 :stock-item-id])))
     (is (= "c1:mug-red" (:external-product-id (first (proposals/resolve-lines (assoc-in facts [:mappings "c1:mug-red" :state] "suspended")
                                                                               handed-over-posting))))
         "the listing still resolves; its item does not"))
-  (testing "a stated warehouse without a confirmed match"
-    (is (nil? (proposal (assoc handed-over-posting :from-warehouse "c1:fbs:5"))))
-    (is (nil? (proposal (assoc-in facts [:warehouse-mappings "c1:fbs:3" :state] "removed") handed-over-posting))))
-  (testing "no baseline"
-    (is (nil? (proposal (assoc facts :baselines {}) handed-over-posting)))))
+  (testing "a stated warehouse without a confirmed match is named"
+    (is (= [{:warehouse-name "5"}] (map #(select-keys % [:warehouse-id :warehouse-name])
+                                        (get-in (proposal (assoc handed-over-posting :from-warehouse "c1:fbs:5")) [:entry :lines]))))
+    (is (= "3" (get-in (proposal (assoc-in facts [:warehouse-mappings "c1:fbs:3" :state] "removed") handed-over-posting)
+                       [:entry :lines 0 :warehouse-name])))))
 
 
 (deftest supply-to-an-unmatched-drop-off
-  (is (nil? (proposal (update facts :warehouse-mappings dissoc "c1:supply-origin:9") supply))))
-
-
-(deftest transfer-needs-both-baselines
-  (testing "a baseline on only one of a transfer's warehouses: not resolvable"
-    (is (nil? (proposal (update facts :baselines dissoc "c1|red|home") supply)))
-    (is (nil? (proposal (update facts :baselines dissoc "c1|red|ozon-7") supply))))
-  (is (= "transfer" (get-in (proposal supply) [:entry :kind]))))
+  (let [{:keys [entry]} (proposal (update facts :warehouse-mappings dissoc "c1:supply-origin:9") supply)]
+    (is (= ["9" nil "ozon-7"] ((juxt :from-warehouse-name :from-warehouse-id :to-warehouse-id) entry)))))
 
 
 (deftest compensated-return-is-proposed-with-the-finding
@@ -313,26 +299,80 @@
       (is (= ["actual time"] missing)))))
 
 
-(deftest old-operation
-  (testing "a posting before the cutover has no entry"
-    (is (nil? (proposal (assoc handed-over-posting :occurred-at "2026-10-30T09:00:00Z"))))
-    (is (nil? (proposal (assoc handed-over-posting :occurred-at "2026-11-01T00:00:00Z"))) "at the instant is history")
-    (is (false? (:after-baseline (first (proposals/resolve-lines facts (assoc handed-over-posting :occurred-at "2026-10-30T09:00:00Z")))))))
-  (testing "lines both before and after their baselines: proposed whole"
-    (let [facts (assoc-in facts [:baselines "c1|blue|home" :instant] "2026-11-20T00:00:00Z")
-          op    (assoc handed-over-posting
-                       :lines (observations/write-json [{:line-key "1" :identifiers [{:type "sku" :value "100"}] :quantity "1"}
-                                                        {:line-key "2" :identifiers [{:type "sku" :value "200"}] :quantity "1"}]))]
-      (is (= [true false] (map :after-baseline (proposals/resolve-lines facts op))))
-      (is (= 2 (count (get-in (proposal facts op) [:entry :lines])))))))
+(deftest no-baseline-still-proposed
+  (testing "an operation older than any baseline, or without one, is proposed"
+    (is (= "sale" (get-in (proposal (assoc handed-over-posting :occurred-at "2026-10-30T09:00:00Z")) [:entry :kind])))
+    (is (= "transfer" (get-in (proposal (dissoc facts :baselines) supply) [:entry :kind])))))
 
 
 (deftest nothing-matched-yet
-  (testing "340 postings naming 12 unmatched listings: no entry"
-    (let [listings (for [n (range 12)] {:external-product-id (str "c1:l" n) :connection-id connection
+  (testing "340 postings naming 12 unmatched listings: 340 entries, each line named after its listing"
+    (let [listings (for [n (range 12)] {:external-product-id (str "c1:l" n) :connection-id connection :source-id (str "9" n)
+                                        :name                (str "Listing " n)
                                         :identifiers         [{:type "sku" :value (str "9" n) :active true}]})
           postings (for [n (range 340)]
                      (assoc handed-over-posting :source-operation-id (str "c1:fbs-posting:N" n)
-                            :lines (one-line {:identifiers [{:type "sku" :value (str "9" (mod n 12))}]})))]
-      (is (= 340 (count postings)))
-      (is (every? nil? (map (partial proposal (update facts :products into listings)) postings))))))
+                            :lines (one-line {:identifiers [{:type "sku" :value (str "9" (mod n 12))}]})))
+          found    (map (partial proposal (update facts :products into listings)) postings)]
+      (is (= 340 (count (filter some? found))))
+      (is (= 12 (count (distinct (map (comp :product-name first :lines :entry) found))))))))
+
+
+;; Marketplace 7 · every unfinished operation is a preview row
+
+
+(def tee
+  {:external-product-id "c1:tee" :connection-id connection :source-id "tee-src" :name "Футболка M"
+   :identifiers         [{:type "sku" :value "400" :active true} {:type "article" :value "T-100" :active true}
+                         {:type "barcode" :value "4600000000017" :active true}]})
+
+
+(def tee-sale
+  (assoc handed-over-posting :source-operation-id "c1:fbs-posting:T1" :lines (one-line {:identifiers [{:type "sku" :value "400"}]})))
+
+
+(def catalogue
+  {:products [{:product-id "mug" :name "Mug" :status "active"}] :stock-items [] :barcodes [] :definitions []})
+
+
+(deftest unmapped-listing-proposes-named-line
+  (let [facts (-> facts (update :products conj tee) (assoc :guard-facts catalogue))
+        line  (first (get-in (proposal facts tee-sale) [:entry :lines]))]
+    (is (= {:line-id  "c1:fbs-posting:T1/1" :product-name "Футболка M" :article "T-100" :barcodes ["4600000000017"] :unit "pcs"
+            :quantity 1 :warehouse-id "home"}
+           line))
+    (is (not (contains? line :stock-item-id)))))
+
+
+(deftest unique-candidate-fills-item
+  (let [catalogue (-> catalogue
+                      (update :products conj {:product-id "tee" :name "T-shirt" :status "active"})
+                      (assoc :stock-items [{:stock-item-id "tee-m" :product-id "tee" :unit "pcs" :condition "regular" :status "active"}]
+                             :barcodes [{:stock-item-id "tee-m" :barcode "4600000000017"}]))
+        facts     (-> facts (update :products conj tee) (assoc :guard-facts catalogue))]
+    (is (= [{:line-id "c1:fbs-posting:T1/1" :stock-item-id "tee-m" :quantity 1 :warehouse-id "home"}]
+           (get-in (proposal facts tee-sale) [:entry :lines])))))
+
+
+(deftest unmapped-warehouse-proposes-name
+  (let [facts (assoc facts :external-warehouses {"c1:fbo:9" {:external-warehouse-id "c1:fbo:9"  :connection-id  connection :source-id "9"
+                                                             :name                  "Хоругвино" :warehouse-type "fbo"}})
+        op    (assoc fbo-posting :from-warehouse "c1:fbo:9")]
+    (is (= [{:line-id "c1:fbo-posting:F1/1" :stock-item-id "red" :quantity 1 :warehouse-name "Хоругвино"}]
+           (get-in (proposal facts op) [:entry :lines])))))
+
+
+(deftest changed-listing-finding
+  (let [item      {:stock-item-id "red" :product-id "mug" :variant-label "red" :unit "pcs" :condition "regular" :status "active"}
+        listing   (assoc (first listings) :unit-and-pack "1")
+        basis     (candidates/identity-basis listing [] item)
+        catalogue (assoc catalogue :stock-items [item])
+        facts     (-> facts
+                      (assoc :guard-facts catalogue)
+                      (assoc-in [:mappings "c1:mug-red" :identity-basis] (observations/write-json basis))
+                      (assoc :products (assoc listings 0 (assoc listing :unit-and-pack "2"))))]
+    (is (= [] (:findings (proposal (assoc-in facts [:products 0 :unit-and-pack] "1") handed-over-posting))) "unchanged: no finding")
+    (let [{:keys [entry findings]} (proposal facts handed-over-posting)]
+      (is (= ["red"] (map :stock-item-id (:lines entry))) "the confirmed mapping is still used")
+      (is (= ["Ozon listing changed: listing-identity-changed 1 → 2"] findings))
+      (is (every? #(str/starts-with? % "Ozon listing changed") findings)))))

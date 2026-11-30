@@ -175,7 +175,7 @@
     (vec (for [[position {:keys [stock-item-id quantity-change]}] (sort-by key (:lines record))
                :let [line-id (get line-ids position)
                      line-key (when (some-> line-id (str/starts-with? prefix)) (subs line-id (count prefix)))]]
-           (cond-> {:line-key (or line-key (str "added-" position)) :stock-item-id stock-item-id :after-baseline true}
+           (cond-> {:line-key (or line-key (str "added-" position)) :stock-item-id stock-item-id}
              quantity-change (assoc :quantity (abs quantity-change))
              (listing line-key) (assoc :external-product-id (listing line-key)))))))
 
@@ -194,7 +194,7 @@
                         (accepted-lines facts record related (proposals/resolve-lines facts posting))))]
     (mapv (fn [{:keys [external-product-id] :as line}]
             (if-let [item (get items external-product-id)]
-              (assoc line :stock-item-id item :after-baseline true)
+              (assoc line :stock-item-id item)
               line))
           lines)))
 
@@ -234,11 +234,11 @@
             actual (or (:occurred-at operation) (:occurred-at accepted-r))]
         ;; What was accepted left the warehouse: a mapping suspended or changed since, or a quantity edited at
         ;; acceptance, never moves a live record's units, or a return of them, to another item or quantity.
-        (vec (for [[position {:keys [line-key stock-item-id after-baseline] :as line}]
+        (vec (for [[position {:keys [line-key stock-item-id] :as line}]
                    (map-indexed vector (cond record (accepted-lines facts record source-operation-id lines)
                                              (return? kind) (posting-items facts records related-operation lines)
                                              :else lines))
-                   :when (and stock-item-id after-baseline)
+                   :when stock-item-id
                    :let  [quantity (or (:quantity line) (some-> (get-in accepted-r [:lines position :quantity-change]) abs))]]
                (cond-> {:source-operation-id source-operation-id            :connection-id (:connection-id operation) :kind kind
                         :line-key            line-key :stock-item-id stock-item-id :state state :counted counted

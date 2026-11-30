@@ -3,10 +3,10 @@
 
   `Marketplace Operation Intake` evaluates every source operation of a marked connection (sync batches, mappings,
   baselines, resumes and its own saves mark it, and inventory edits reach it through the sweep; every connection is swept once a minute) and acts as the
-  connector. An operation becomes a pending shared entry `import:<source-operation-id>`, saved by the connector,
-  only while it is resolvable: a proposal exists and its next step is none of `unresolvable`. An unedited entry
-  follows its operation: a newer revision or a changed mapping replaces it, and an operation no longer resolvable
-  withdraws it. A member's edit is never overwritten: a newer revision then records a source conflict and the entry
+  connector. Every operation with an inventory effect that is not accepted or set aside becomes a pending shared
+  entry `import:<source-operation-id>`, saved by the connector; lines and warehouses Tover cannot resolve keep the
+  Ozon names. An unedited entry follows its operation: a newer revision or a changed mapping replaces it, and an
+  operation that no longer has an effect withdraws it. A member's edit is never overwritten: a newer revision then records a source conflict and the entry
   is kept. Edited means the stored entry's `:saved-by` is not the connector.
 
   The command decides from its own facts at commit; its input names only what intake read, so a change since then
@@ -37,11 +37,6 @@
     [java.time Instant]))
 
 
-(def unresolvable
-  "Next steps of an operation that holds no entry: nothing to propose, or a match, baseline or person is missing."
-  #{"no effect" "history" "set cutover" "match product" "confirm match again" "match warehouse" "set aside"})
-
-
 (def messages
   {:not-found         "Unknown source operation."
    :reason-too-long   "Enter at most 500 characters."
@@ -50,7 +45,7 @@
    :stale             "The operation, a mapping or its entry changed since it was read."
    :already-accepted  "This operation is already accepted."
    :set-aside         "This operation is set aside."
-   :not-resolvable    "A match or baseline is missing."
+   :not-resolvable    "This operation has no inventory effect."
    :still-resolvable  "This operation is still resolvable."
    :not-eligible      "This operation waits for a member."
    :registers         "Automatic acceptance never registers or changes catalogue records."})
@@ -71,6 +66,12 @@
   (into {} (map (juxt :source-operation-id identity)) rows))
 
 
+(defn- external-warehouses
+  {:malli/schema [:=> [:cat :map :map] [:map-of :string :map]]}
+  [context input]
+  (into {} (map (juxt :external-warehouse-id identity)) (runtime/coeffect ::warehouses/external-warehouses context input)))
+
+
 (defn load-facts
   "Everything `steps/classify` and the decision read for one connection."
   {:malli/schema [:=> [:cat :map :string] steps/Facts]}
@@ -78,26 +79,27 @@
   (let [input      {:connection-id connection-id}
         provenance (runtime/coeffect ::provenance/facts context {})
         history    (runtime/coeffect ::acceptance/history context {})]
-    {:connection         (runtime/coeffect ::sync/connection context input)
-     :products           (runtime/coeffect ::products/listings context input)
-     :mappings           (runtime/coeffect ::products/mappings context input)
-     :guard-facts        (runtime/coeffect ::products/catalogue context input)
-     :warehouse-mappings (runtime/coeffect ::warehouses/mappings context input)
+    {:connection          (runtime/coeffect ::sync/connection context input)
+     :products            (runtime/coeffect ::products/listings context input)
+     :mappings            (runtime/coeffect ::products/mappings context input)
+     :guard-facts         (runtime/coeffect ::products/catalogue context input)
+     :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
+     :external-warehouses (external-warehouses context input)
      ;; As acceptance reads it, so eligibility applies the import rules acceptance applies.
-     :provenance         provenance
-     :baselines          (:baselines provenance)
-     :imports            (by-source (records/all-records context ::provenance/imports :source-operation-id))
-     :acceptances        (by-source (records/all-records context ::provenance/source-acceptances :source-operation-id))
-     :aside              (by-source (records/all-records context ::provenance/asides :source-operation-id))
+     :provenance          provenance
+     :baselines           (:baselines provenance)
+     :imports             (by-source (records/all-records context ::provenance/imports :source-operation-id))
+     :acceptances         (by-source (records/all-records context ::provenance/source-acceptances :source-operation-id))
+     :aside               (by-source (records/all-records context ::provenance/asides :source-operation-id))
      ;; ponytail: scans the workspace's operations; a per-connection query when several large connections exist.
-     :operations         (by-source (filter #(= connection-id (:connection-id %))
-                                            (records/all-records context ::sync/source-operations :source-operation-id)))
-     :catalogue          (runtime/coeffect ::entries/catalogue context {})
-     :history            history
+     :operations          (by-source (filter #(= connection-id (:connection-id %))
+                                             (records/all-records context ::sync/source-operations :source-operation-id)))
+     :catalogue           (runtime/coeffect ::entries/catalogue context {})
+     :history             history
      ;; Every operation of the connection is classified: each review replays only the pairs it touches.
-     :history-index      (steps/index-history history)
-     :entries            (runtime/coeffect ::entries/pending context {})
-     :currency           (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))}))
+     :history-index       (steps/index-history history)
+     :entries             (runtime/coeffect ::entries/pending context {})
+     :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))}))
 
 
 (defmethod runtime/coeffect ::operation
@@ -127,24 +129,25 @@
           changes  (when (= "pending" (:status stored)) (runtime/coeffect ::entries/changes context {:entry-id entry-id}))
           own      (fn [rows] (into {} (filter #(= connection-id (:connection-id (val %)))) rows))
           prov     (runtime/coeffect ::provenance/facts context {:entry-ids [entry-id]})]
-      {:connection         (runtime/coeffect ::sync/connection context input)
-       :products           (runtime/coeffect ::products/listings context input)
-       :mappings           (runtime/coeffect ::products/mappings context input)
-       :guard-facts        (runtime/coeffect ::products/catalogue context input)
-       :warehouse-mappings (runtime/coeffect ::warehouses/mappings context input)
-       :provenance         prov
-       :baselines          (:baselines prov)
-       :imports            (sync/load-rows context ::provenance/imports ids)
-       :acceptances        (sync/load-rows context ::provenance/source-acceptances ids)
-       :aside              (sync/load-rows context ::provenance/asides ids)
-       :operations         (own (sync/load-rows context ::sync/source-operations ids))
-       :catalogue          (runtime/coeffect ::entries/catalogue context {})
-       :history            (runtime/coeffect ::acceptance/history context {})
-       :entries            (if (= "pending" (:status stored))
-                             [(cond-> (assoc stored :lines (runtime/coeffect ::entries/lines context {:entry-id entry-id}))
-                                (seq changes) (assoc :changes changes))]
-                             [])
-       :currency           (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})))
+      {:connection          (runtime/coeffect ::sync/connection context input)
+       :products            (runtime/coeffect ::products/listings context input)
+       :mappings            (runtime/coeffect ::products/mappings context input)
+       :guard-facts         (runtime/coeffect ::products/catalogue context input)
+       :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
+       :external-warehouses (external-warehouses context input)
+       :provenance          prov
+       :baselines           (:baselines prov)
+       :imports             (sync/load-rows context ::provenance/imports ids)
+       :acceptances         (sync/load-rows context ::provenance/source-acceptances ids)
+       :aside               (sync/load-rows context ::provenance/asides ids)
+       :operations          (own (sync/load-rows context ::sync/source-operations ids))
+       :catalogue           (runtime/coeffect ::entries/catalogue context {})
+       :history             (runtime/coeffect ::acceptance/history context {})
+       :entries             (if (= "pending" (:status stored))
+                              [(cond-> (assoc stored :lines (runtime/coeffect ::entries/lines context {:entry-id entry-id}))
+                                 (seq changes) (assoc :changes changes))]
+                              [])
+       :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})))
 
 
 (defmethod runtime/coeffect ::command-facts
@@ -208,11 +211,13 @@
 
 (defn- entry-data
   {:malli/schema [:=> [:cat :string :map [:maybe :map] :uuid] :map]}
-  [entry-id {:keys [kind occurred-at from-warehouse-id to-warehouse-id reason]} stored actor]
+  [entry-id {:keys [kind occurred-at from-warehouse-id to-warehouse-id from-warehouse-name to-warehouse-name reason]} stored actor]
   (cond-> {:entry-id entry-id :kind kind :status "pending" :revision (inc (or (:revision stored) 0)) :saved-by actor}
     occurred-at (assoc :occurred-at (Instant/parse occurred-at))
     from-warehouse-id (assoc :from-warehouse-id from-warehouse-id)
+    from-warehouse-name (assoc :from-warehouse-name from-warehouse-name)
     to-warehouse-id (assoc :to-warehouse-id to-warehouse-id)
+    to-warehouse-name (assoc :to-warehouse-name to-warehouse-name)
     reason (assoc :reason reason)))
 
 
@@ -267,15 +272,15 @@
                    [:refusal {:optional true} :keyword]]]}
   [facts {:keys [source-operation-id connection-id] :as operation} {stored :entry :as entry} now]
   (let [accepted? (or (contains? (:acceptances facts) source-operation-id) (= "accepted" (:status stored)))
-        step      (when-not accepted? (:next-step (steps/classify facts operation)))
         proposal  (when-not accepted? (proposals/proposal facts operation))
         unedited? (and (= "pending" (:status stored)) (= (str (:saved-by stored)) (str (sync/connector-actor connection-id))))]
     (cond
       accepted? {:refusal :already-accepted}
       (aside? facts source-operation-id) {:refusal :set-aside}
-      (or (nil? proposal) (contains? unresolvable step)) (if unedited?
-                                                           {:withdraw (withdrawal-events source-operation-id entry)}
-                                                           {:refusal :not-resolvable})
+      ;; No inventory effect (any more): an unedited entry is withdrawn.
+      (nil? proposal) (if unedited?
+                        {:withdraw (withdrawal-events source-operation-id entry)}
+                        {:refusal :not-resolvable})
       :else {:propose (proposal-events facts operation proposal entry now)})))
 
 

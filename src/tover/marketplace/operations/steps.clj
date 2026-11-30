@@ -143,14 +143,13 @@
 
 
 (defn finished
-  "`no effect`, `set aside` or `history`, decided before the table (roadmap decision 5), else nil. `lines` are the
-  operation's resolved lines."
+  "`no effect` or `set aside`, decided before the table (roadmap decision 5), else nil. The operation's resolved
+  lines no longer decide: there is no cutover history."
   {:malli/schema [:=> [:cat :map :map [:sequential :map]] [:maybe NextStep]]}
-  [facts operation lines]
+  [facts operation _lines]
   (cond
     (and (nil? (proposals/entry-kind operation)) (:terminal operation)) "no effect"
     (set-aside? facts (:source-operation-id operation)) "set aside"
-    (and (seq lines) (every? #(and (:stock-item-id %) (:baseline %) (not (:after-baseline %))) lines)) "history"
     :else nil))
 
 
@@ -355,13 +354,12 @@
 
 (defn- failing
   {:malli/schema [:=> [:cat :map :map :map] [:vector :string]]}
-  [facts operation {:keys [lines kind missing itemized mapped result active edited conflict]}]
+  [facts operation {:keys [lines kind missing mapped result active edited conflict]}]
   (let [fails {"connection state" (not active)
                "kind"             (not (and (= "sale" kind) (#{"fbs-posting" "fbo-posting"} (:kind operation))))
                ;; Missing facts never pass a condition: without the guard's facts a suspension may be due, without
                ;; `now` a future time is not ruled out, and without a review nothing was validated.
                "mapping"          (or (not mapped) (nil? (:guard-facts facts)))
-               "baseline"         (not-every? :after-baseline itemized)
                "completeness"     (or (nil? kind) (empty? lines) (boolean (seq missing)))
                "set aside"        (set-aside? facts (:source-operation-id operation))
                "member edit"      edited
@@ -373,7 +371,7 @@
 (defn- table
   "The first row of the board's table that applies, with its group."
   {:malli/schema [:=> [:cat :map :map :map [:vector :string]] [:tuple NextStep Group]]}
-  [facts operation {:keys [kind lines missing unmatched suspended warehouses itemized own result active conflict] :as evaluated} fails]
+  [facts operation {:keys [kind lines missing unmatched suspended warehouses own result active conflict] :as evaluated} fails]
   (let [related    (:related-operation operation)
         returned?  (= "customer-return" kind)
         undecided? (and returned? related (contains? (:operations facts) related) (not (decided? facts related)))
@@ -390,9 +388,6 @@
       (seq warehouses) (let [id (first warehouses)]
                          ["match warehouse" (group "match warehouse" id
                                                    "Match warehouse {name}" (or (get-in facts [:warehouse-mappings id :name]) id))])
-      (some (comp nil? :baseline) itemized) ["set cutover" (group "set cutover" (:connection-id operation))]
-      (and (some :after-baseline itemized) (some (complement :after-baseline) itemized))
-      ["remove old lines" (group "remove old lines" nil)]
       (and incomplete (not (:terminal operation))) ["waiting for Ozon" (group "waiting for Ozon" nil)]
       incomplete ["enter missing facts" (group "enter missing facts" nil)]
       (and returned? (= "return" (:kind operation)) (not undecided?)

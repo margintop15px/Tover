@@ -121,27 +121,6 @@
             (is (= "automatic" (:next-step (row-of result (source-id "F0")))))))))))
 
 
-(deftest cutover-accepted
-  (support/with-store
-    (fn [repo _]
-      (let [{:keys [ctx observe! source-id]} (ot/setup! repo)]
-        (testing "Given 300 operations before and 40 after the new baseline"
-          (doseq [n (range 300)] (observe! (operation (str "B" n) 1 :occurred-at "2026-10-20T09:00:00Z" :lines (lines "100" "1"))))
-          (doseq [n (range 40)] (observe! (operation (str "A" n) 1 :lines (lines "100" "1")))))
-        (let [result (needing-review ctx)]
-          (testing "Then 300 become history and 40 continue"
-            (is (= 300 (:count (some #(when (= "history" (:decision %)) %) (:groups result)))))
-            (is (= 40 (count (remove #(= "history" (:next-step %)) (mapcat :operations (:groups result))))))
-            (is (= "history" (:next-step (row-of result (source-id "B0")))))))
-        (testing "history is hidden on the page until the next step is filtered"
-          (let [shown   (model ctx {:source "imported"})
-                step    (.indexOf ^java.util.List (mapv :key (:columns shown)) "next-step")
-                steps   (set (map #(get-in % [:cells step :value]) (remove :header (:rows shown))))
-                history (model ctx {:source "imported" :filters {"next-step" [{:type "eq" :value "History"}]}})]
-            (is (not (contains? steps "History")))
-            (is (= 300 (count (filter #(= "History" (get-in % [:cells step :value])) (:rows history)))))))))))
-
-
 (deftest ozon-counted-differently
   (support/with-store
     (fn [repo _]
@@ -188,12 +167,12 @@
             id (entry-of "P1")]
         (observe! (operation "P1" 1))
         (observe! (operation "P2" 1 :lines (lines "999" "1")))
-        (is (= 1 (intake!)))
+        (is (= 2 (intake!)) "an unmatched listing is proposed too")
         (let [shown  (model ctx {:source c})
               chosen (:imported shown)]
           (testing "the page names every imported row's revisions, with the entry's revision when it shows one"
             (is (= {:sourceOperationId (source-id "P1") :revision 1 :entryRevision 1 :aside false} (get chosen (keyword id))))
-            (is (= {:sourceOperationId (source-id "P2") :revision 1 :aside false}
+            (is (= {:sourceOperationId (source-id "P2") :revision 1 :entryRevision 1 :aside false}
                    (get chosen (keyword (str "import:" (source-id "P2"))))))
             (is (every? #(some :selection (:cells %)) (filter :entry (:rows shown))) "imported rows are selectable outside Preview"))
           (testing "a member's edit after the page read is never discarded silently"
@@ -210,7 +189,8 @@
         (testing "set aside both selected rows, then bring them back"
           (act ctx ::operations-web/set-aside-operations
                {:workspaceId workspace :aside true :reason "Not tracked"
-                :operations  [{:sourceOperationId (source-id "P1") :revision 1 :entryRevision 2} {:sourceOperationId (source-id "P2") :revision 1}]})
+                :operations  [{:sourceOperationId (source-id "P1") :revision 1 :entryRevision 2}
+                              {:sourceOperationId (source-id "P2") :revision 1 :entryRevision 1}]})
           (is (nil? (pending id)))
           (let [result (needing-review ctx)]
             (is (= ["set aside" "set aside"] (mapv #(:next-step (row-of result (source-id %))) ["P1" "P2"]))))
@@ -219,7 +199,7 @@
           (act ctx ::operations-web/set-aside-operations
                {:workspaceId workspace :aside false
                 :operations  [{:sourceOperationId (source-id "P1") :revision 1} {:sourceOperationId (source-id "P2") :revision 1}]})
-          (is (= 1 (intake!)))
+          (is (= 2 (intake!)))
           (is (= "match product" (:next-step (row-of (needing-review ctx) (source-id "P2"))))))))))
 
 
@@ -232,11 +212,11 @@
                    :lines        [{:line-id "manual/1" :stock-item-id "blue" :warehouse-id "home" :quantity 1}]})
         (observe! (operation "P1" 1 :occurred-at nil :terminal false :missing (observations/write-json ["actual time"])))
         (observe! (operation "P2" 1 :lines (lines "999" "1")))
-        (is (= 1 (intake!)))
+        (is (= 2 (intake!)))
         (let [shown (model ctx {})
               at    #(.indexOf ^java.util.List (mapv :key (:columns shown)) %)
               row   (fn [group] (some #(when (= group (:groupId %)) %) (:rows shown)))]
-          (is (= #{"manual" (entry-of "P1")} (set (keep :groupId (:rows shown)))) "an operation without an entry is shown only under the filter")
+          (is (= #{"manual" (entry-of "P1") (entry-of "P2")} (set (keep :groupId (:rows shown)))) "an unmatched operation has an entry too")
           (is (= ["Ozon · Shop" "Waiting for Ozon"] (mapv #(get-in (row (entry-of "P1")) [:cells (at %) :value]) ["source" "next-step"])))
           (is (= ["" ""] (mapv #(get-in (row "manual") [:cells (at %) :value]) ["source" "next-step"]))))))))
 
@@ -261,7 +241,6 @@
         (observe! (operation "P1" 1 :lines (lines "100" "12")))
         (observe! (operation "P2" 1 :lines (lines "999" "1")))
         (observe! (operation "P3" 1 :lines (lines "999" "2")))
-        (observe! (operation "P4" 1 :occurred-at "2026-10-20T09:00:00Z"))
         (intake!)
         (testing "a listing's waiting operations are those its line keeps in Review"
           (is (= {(str c ":999") 2 (str c ":100") 1} (products/waiting-operations ctx c))))
@@ -270,7 +249,7 @@
           (is (= "1" (some #(when (= (cutover/scope-id "red" "home") (:id %)) (get-in % [:cells :waiting]))
                            (:rows (cutover-web/coverage-table ctx c))))))
         (testing "the connection counts its operations by next step"
-          (is (= {"fix shortage" 1 "match product" 2 "history" 1} (connections/count-part :next-steps ctx c))))
+          (is (= {"fix shortage" 1 "match product" 2} (connections/count-part :next-steps ctx c))))
         (testing "counts that cannot be read are unknown: nil, shown as —, never zero"
           (with-redefs [tover.marketplace.operations.model/load-facts (fn [& _] (throw (ex-info "down" {})))]
             (is (nil? (products/waiting-operations ctx c)))

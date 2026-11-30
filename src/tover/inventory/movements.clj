@@ -33,22 +33,25 @@
 (defn expand
   "An entry's lines as signed lines, each with `:change` (nil without a quantity) in position order.
 
-  - Transfer: per line, the leaving half at the source, then the entering half at the destination.
+  - Transfer: per line, the leaving half at the source, then the entering half at the destination; a half without
+    a warehouse id carries the entry's warehouse name.
   - Defect: per line, the leaving half on the Regular item, then the entering half on `(counterpart item-id)`.
   - Production: inputs leave, then outputs enter.
   - Correction: lines unchanged; a count's change is derived on replay. Payment: no lines.
 
   An entering half has `:carry-from`, the position of the half whose cost it takes."
   {:malli/schema [:=> [:cat :map [:=> [:cat [:maybe :string]] [:maybe :map]]] [:vector :map]]}
-  [{:keys [kind lines from-warehouse-id to-warehouse-id]} counterpart-of]
+  [{:keys [kind lines from-warehouse-id to-warehouse-id from-warehouse-name to-warehouse-name]} counterpart-of]
   (let [out   #(some-> (:quantity %) -)
+        ;; An imported Transfer names an Ozon warehouse Tover does not know yet; acceptance registers it.
+        at    (fn [line id name] (cond-> (assoc line :warehouse-id id) (and (nil? id) name) (assoc :warehouse-name name)))
         pairs (fn [leave enter]
                 (into [] (comp (map-indexed (fn [i l] [(assoc (leave l) :change (out l))
                                                        (assoc (enter l) :change (:quantity l) :carry-from (* 2 i))]))
                                cat)
                       lines))]
     (case kind
-      "transfer" (pairs #(assoc % :warehouse-id from-warehouse-id) #(assoc % :warehouse-id to-warehouse-id))
+      "transfer" (pairs #(at % from-warehouse-id from-warehouse-name) #(at % to-warehouse-id to-warehouse-name))
       "defect" (pairs identity #(merge (dissoc % :stock-item-id) (counterpart-of (:stock-item-id %))))
       "production" (let [{inputs "input" outputs "output"} (group-by :side lines)]
                      (into (mapv #(assoc % :change (out %)) inputs) (map #(assoc % :change (:quantity %))) outputs))

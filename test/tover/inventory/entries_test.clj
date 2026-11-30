@@ -405,10 +405,22 @@
   (is (= {:type :validation :field :unit-price} (save-rejection (assoc-in sale [:lines 0 :unit-price] "-1")))))
 
 
-(deftest a-sale-takes-existing-stock
-  (is (= {:type :validation :field :stock-item-id}
-         (save-rejection (update-in sale [:lines 0] #(-> % (dissoc :stock-item-id) (assoc :product-name "Cup"))))))
-  (is (= :validation (:type (save-rejection (update-in sale [:lines 0] #(-> % (dissoc :warehouse-id) (assoc :warehouse-name "Back"))))))))
+(deftest sale-line-may-name-new-product
+  (testing "an imported kind's line may name the Ozon listing as a new item and the Ozon warehouse by name"
+    (let [named (update-in sale [:lines 0] #(-> % (dissoc :stock-item-id :warehouse-id)
+                                                (assoc :product-name "Футболка M" :article "T-100" :unit "pcs"
+                                                       :barcodes ["4600000000017"] :warehouse-name "Хоругвино")))
+          plan  (decide ::entries/save-shared-inventory-entry {} named)]
+      (is (= ["sale" "pending"] ((juxt :kind :status) (get-in plan [:events 0 :data]))))
+      (is (= ["Футболка M" "T-100" "pcs" "Хоругвино" nil]
+             ((juxt :product-name :article :unit :warehouse-name :stock-item-id) (get-in plan [:events 1 :data]))))
+      (is (= "4600000000017" (get-in plan [:events 2 :data :barcode])))))
+  (testing "a manual kind still takes existing stock"
+    (is (= {:type :validation :field :stock-item-id}
+           (save-rejection (-> sale (assoc :kind "supplier-return" :supplier-id "tex") (dissoc :store-id)
+                               (update-in [:lines 0] #(-> % (dissoc :stock-item-id) (assoc :product-name "Cup")))))))
+    (is (= :validation (:type (save-rejection (-> sale (assoc :kind "defect" :reason "torn") (dissoc :store-id)
+                                                  (update-in [:lines 0] #(-> % (dissoc :warehouse-id :unit-price) (assoc :warehouse-name "Back"))))))))))
 
 
 (deftest references-fit-the-kind
@@ -469,8 +481,6 @@
   (is (= {:type :validation :field :quantity} (other-rejection (assoc-in transfer [:lines 0 :quantity] "0"))))
   (is (= {:type :validation :field :to-warehouse-id} (other-rejection (assoc transfer :to-warehouse-id "main"))) "same warehouse")
   (is (= :validation (:type (other-rejection (assoc-in transfer [:lines 0 :warehouse-id] "main")))) "a transfer line has no warehouse")
-  (is (= :validation (:type (other-rejection (-> sale (assoc :kind "customer-return") (update-in [:lines 0] #(-> % (assoc :product-name "Cup") (dissoc :stock-item-id)))))))
-      "no new item on a return")
   (is (= :validation (:type (other-rejection (assoc sale :kind "supplier-return" :store-id "web")))))
   (is (= {:type :validation :field :stock-item-id}
          (other-rejection {:entry-id "d1" :kind "defect" :reason "torn" :lines [{:line-id "l1" :stock-item-id "tee-m~defect" :warehouse-id "main" :quantity "1"}]}))

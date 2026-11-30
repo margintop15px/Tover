@@ -199,18 +199,17 @@
           (is (= 1 (read {:from "not an instant at all" :to "2026-13-45T99:99:99Z"}))))))))
 
 
-(deftest before-cutover-and-aside-are-left-out
+(deftest aside-is-left-out
   (support/with-store
     (fn [repo _]
       (let [{:keys [ctx observe! intake!]} (setup! repo)
             p2 (str c ":fbs-posting:P2")]
-        (testing "Given a posting before the cutover and another one set aside"
-          (observe! (posting :occurred-at "2026-10-20T09:00:00Z"))
+        (testing "Given a posting set aside"
           (observe! (posting :source-id "P2" :status "delivering" :terminal false))
           (intake!)
           (runtime/execute! ctx ::operations/set-source-operations-aside {:command-id "aside"
                                                                           :input      {:operations [{:source-operation-id p2 :revision 1}] :aside true}})
-          (testing "then neither is shown"
+          (testing "then it is not shown"
             (is (= {:shipments [] :totals {}} (read-transit ctx)))))))))
 
 

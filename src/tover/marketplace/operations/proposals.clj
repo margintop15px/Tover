@@ -1,30 +1,32 @@
 (ns tover.marketplace.operations.proposals
   "Board chapter 45 slice 2 · Propose the imported operation: from one synced source operation and the facts at
-  hand, the pending inventory entry it becomes, or nil when it becomes none yet.
+  hand, the pending inventory entry it becomes, or nil when it has no inventory effect.
 
-  Pure. `operation` is a `::sync/source-operations` row (lines and missing facts as JSON text). An operation is
-  proposed only when its evidence names an inventory effect (the board's kind table), every line resolves to a
-  confirmed product mapping, every warehouse it states has a confirmed mapping and at least one line is after its
-  baseline. Missing facts (time, quantity, warehouse) are listed; they never block the proposal, and a line is
-  never dropped, split or merged."
+  Pure. `operation` is a `::sync/source-operations` row (lines and missing facts as JSON text). Every operation whose
+  evidence names an inventory effect (the board's kind table) is proposed. A line takes the stock item of its
+  confirmed product mapping, else of its one preselected candidate, else names the Ozon listing as a new item; a
+  warehouse is the confirmed one, else the Ozon warehouse's name. Missing facts (time, quantity, warehouse) are
+  listed; they never block the proposal, and a line is never dropped, split or merged."
   (:require
     [clojure.string :as str]
-    [tover.marketplace.provenance :as provenance]
+    [tover.marketplace.products.candidates :as candidates]
+    [tover.marketplace.products.guard :as guard]
     [tover.marketplace.sync.observations :as observations]
-    [tover.marketplace.sync.ozon :as ozon])
-  (:import
-    [java.time Instant]))
+    [tover.marketplace.sync.ozon :as ozon]))
 
 
 (def Facts
   "`products` the connection's listings (identifiers parsed or JSON text), `mappings` product mappings and
-  `warehouse-mappings` warehouse mappings by external id, `baselines` by baseline id, `operations` source operations
-  by id (a return's original posting), `currency` the Workspace Currency."
+  `warehouse-mappings` warehouse mappings by external id, `external-warehouses` the observed Ozon warehouses by
+  external id, `guard-facts` the catalogue (products, stock items, barcodes, definitions) candidates and the Mapping
+  Guard read, `operations` source operations by id (a return's original posting), `currency` the Workspace
+  Currency."
   [:map
    [:products {:optional true} [:sequential :map]]
    [:mappings {:optional true} [:map-of :string :map]]
    [:warehouse-mappings {:optional true} [:map-of :string :map]]
-   [:baselines {:optional true} [:map-of :string :map]]
+   [:external-warehouses {:optional true} [:map-of :string :map]]
+   [:guard-facts {:optional true} [:maybe :map]]
    [:operations {:optional true} [:map-of :string :map]]
    [:currency {:optional true} [:maybe :string]]])
 
@@ -34,29 +36,36 @@
 
 
 (def ResolvedLine
-  "`after-baseline`: the line counts from its baseline on; without an actual time it does until a member enters
-  one (acceptance checks it again)."
+  "A line Tover cannot resolve to a stock item carries the listing as a new item (`product-name`, `article`,
+  `barcodes`, `unit`); `findings` are what the Mapping Guard finds for its confirmed mapping."
   [:map
    [:line-key :string]
    [:external-product-id {:optional true} :string]
    [:mapping {:optional true} :map]
    [:stock-item-id {:optional true} :string]
+   [:product-name {:optional true} :string]
+   [:article {:optional true} :string]
+   [:barcodes {:optional true} [:vector :string]]
+   [:unit {:optional true} :string]
    [:quantity {:optional true} :int]
    [:warehouse-id {:optional true} :string]
+   [:warehouse-name {:optional true} :string]
    [:unit-price {:optional true} :string]
-   [:baseline {:optional true} :map]
-   [:after-baseline :boolean]])
+   [:findings {:optional true} [:vector :string]]])
 
 
 (def EntryLine
-  [:map [:line-id :string] [:stock-item-id :string] [:quantity {:optional true} :int] [:warehouse-id {:optional true} :string]
+  [:map [:line-id :string] [:stock-item-id {:optional true} :string] [:product-name {:optional true} :string]
+   [:article {:optional true} :string] [:barcodes {:optional true} [:vector :string]] [:unit {:optional true} :string]
+   [:quantity {:optional true} :int] [:warehouse-id {:optional true} :string] [:warehouse-name {:optional true} :string]
    [:unit-price {:optional true} :string]])
 
 
 (def Proposal
   [:map
    [:entry [:map [:kind [:enum "sale" "customer-return" "transfer" "write-off"]] [:occurred-at {:optional true} :string]
-            [:from-warehouse-id {:optional true} :string] [:to-warehouse-id {:optional true} :string]
+            [:from-warehouse-id {:optional true} :string] [:from-warehouse-name {:optional true} :string]
+            [:to-warehouse-id {:optional true} :string] [:to-warehouse-name {:optional true} :string]
             [:reason {:optional true} :string] [:lines [:vector EntryLine]]]]
    [:missing [:vector :string]]
    [:findings [:vector :string]]])
@@ -66,6 +75,9 @@
 
 
 (def compensated-finding "Compensated by Ozon")
+
+
+(def listing-changed-finding "Ozon listing changed")
 
 
 (defn- json
@@ -140,34 +152,47 @@
     (when (= 1 (count ids)) (first ids))))
 
 
+(defn- warehouse-name
+  "The Ozon warehouse's name, else its source id."
+  {:malli/schema [:=> [:cat :map :string] :string]}
+  [facts external-id]
+  (let [observed (get-in facts [:external-warehouses external-id])]
+    (or (some-> (:name observed) str/trim not-empty)
+        (some-> (:source-id observed) str not-empty)
+        (some-> (get-in facts [:warehouse-mappings external-id :name]) str/trim not-empty)
+        (last (str/split external-id #":")))))
+
+
+(defn- warehouse
+  "`{:warehouse-id}` for a confirmed external warehouse, else `{:warehouse-name}`; nil without one."
+  {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
+  [facts external-id]
+  (when external-id
+    (if-let [id (confirmed-warehouse facts external-id)]
+      {:warehouse-id id}
+      {:warehouse-name (warehouse-name facts external-id)})))
+
+
 (defn- return-warehouse
   "Board kind table: an FBO return received by the seller takes the connection's only seller warehouse; an FBO or
   FBS return otherwise the original posting's warehouse. An rFBS return is not prefilled."
-  {:malli/schema [:=> [:cat :map :map] [:maybe :string]]}
+  {:malli/schema [:=> [:cat :map :map] [:maybe :map]]}
   [facts {:keys [kind return-schema related-operation connection-id] :as operation}]
   (when (= "return" kind)
     (if (and (= "fbo" return-schema) (received-by-seller? operation))
-      (seller-warehouse facts connection-id)
-      (some->> (get-in facts [:operations related-operation :from-warehouse]) (confirmed-warehouse facts)))))
-
-
-(defn- stated-warehouses
-  "External warehouses the operation itself states."
-  {:malli/schema [:=> [:cat :map] [:vector :string]]}
-  [operation]
-  (vec (distinct (filter some? (concat [(:from-warehouse operation) (:to-warehouse operation)]
-                                       (map :warehouse (json (:lines operation))))))))
+      (some->> (seller-warehouse facts connection-id) (hash-map :warehouse-id))
+      (warehouse facts (get-in facts [:operations related-operation :from-warehouse])))))
 
 
 (defn- line-warehouse
-  "The Tover warehouse a line of a sale, return or write-off affects; a transfer's lines take the entry's."
-  {:malli/schema [:=> [:cat :map :map :map] [:maybe :string]]}
+  "The warehouse a line of a sale, return or write-off affects; a transfer's lines take the entry's."
+  {:malli/schema [:=> [:cat :map :map :map] [:maybe :map]]}
   [facts operation line]
   (case (:kind operation)
     ("return" "rfbs-return") (return-warehouse facts operation)
     "supply" nil
     "removal" nil
-    (confirmed-warehouse facts (or (:warehouse line) (:from-warehouse operation)))))
+    (warehouse facts (or (:warehouse line) (:from-warehouse operation)))))
 
 
 (defn- listing-index
@@ -211,58 +236,81 @@
     (try (.toPlainString (bigdec price)) (catch NumberFormatException _ nil))))
 
 
-(defn- instant
-  {:malli/schema [:=> [:cat :any] [:maybe inst?]]}
-  [text]
-  (when (string? text) (try (Instant/parse text) (catch Exception _ nil))))
+(defn- listing-row
+  "The connection's listing with its identifiers and attributes read."
+  {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
+  [facts external-product-id]
+  (when external-product-id
+    (some-> (some #(when (= external-product-id (:external-product-id %)) %) (:products facts))
+            (update :identifiers #(vec (json %)))
+            (update :attributes #(vec (json %))))))
 
 
-(defn- line-baseline
-  "The latest baseline among the line's scopes: its warehouse, or a transfer's two, each of which needs one; without
-  a warehouse, every scope of the item on the connection."
-  {:malli/schema [:=> [:cat :map :string :string [:sequential [:maybe :string]]] [:maybe :map]]}
-  [facts connection-id item warehouses]
-  (let [named (remove nil? warehouses)
-        found (if (seq named)
-                (let [found (map #(provenance/baseline facts connection-id item %) named)]
-                  (when (every? some? found) found))
-                (filter #(and (= connection-id (:connection-id %)) (= item (:stock-item-id %))) (vals (:baselines facts))))]
-    (last (sort-by (comp instant :instant) found))))
+(defn- identifier-values
+  {:malli/schema [:=> [:cat [:maybe :map] :string] [:vector :string]]}
+  [listing type]
+  (into [] (comp (filter #(and (= type (:type %)) (not (false? (:active %))))) (keep #(some-> (:value %) str str/trim not-empty))
+                 (distinct))
+        (:identifiers listing)))
 
 
-(defn- after?
-  "Whether a line at `at` counts from `baseline`: strictly after its instant, or without an actual time yet."
-  {:malli/schema [:=> [:cat [:maybe inst?] [:maybe :map]] :boolean]}
-  [at baseline]
-  (let [from (instant (:instant baseline))]
-    (boolean (and from (or (nil? at) (.isAfter ^Instant at ^Instant from))))))
+(defn- candidate
+  "The one preselected candidate stock item of a listing, else nil."
+  {:malli/schema [:=> [:cat :map [:maybe :map]] [:maybe :string]]}
+  [facts listing]
+  (when (and listing (:guard-facts facts))
+    (let [found (filter :preselected? (:candidates (candidates/candidates (:guard-facts facts) listing)))]
+      (when (= 1 (count found)) (:stock-item-id (first found))))))
+
+
+(defn- new-item
+  "Board kind table § unresolved line: the Ozon listing as a new item to register, named after the listing, else its
+  article, else its source id."
+  {:malli/schema [:=> [:cat [:maybe :map] :map] :map]}
+  [listing line]
+  (let [article  (first (identifier-values listing "article"))
+        barcodes (into [] (keep candidates/usable-barcode) (identifier-values listing "barcode"))
+        fallback (some #(some-> (:value %) str str/trim not-empty) (json (:identifiers line)))]
+    (cond-> {:product-name (or (some-> (:name listing) str/trim not-empty) article (:source-id listing) fallback (:line-key line))
+             :unit         candidates/default-unit}
+      article (assoc :article article)
+      (seq barcodes) (assoc :barcodes barcodes))))
+
+
+(defn- guard-findings
+  "`Ozon listing changed` per reason the Mapping Guard finds for a used confirmed mapping."
+  {:malli/schema [:=> [:cat :map [:maybe :map] [:maybe :map]] [:vector :string]]}
+  [facts listing mapping]
+  (if (and listing (:guard-facts facts) (= "confirmed" (:state mapping)))
+    (mapv (fn [{:keys [rule before after]}] (str listing-changed-finding ": " rule " " before " → " after))
+          (guard/reasons {:listing listing :catalogue (:guard-facts facts)} mapping))
+    []))
 
 
 (defn resolve-lines
-  "Every line of the operation, in order, with what resolves through confirmed mappings and baselines."
+  "Every line of the operation, in order: the stock item its confirmed mapping, else its one preselected candidate,
+  names; otherwise the listing as a new item. Its warehouse is the confirmed one, else the Ozon warehouse's name."
   {:malli/schema [:=> [:cat Facts Operation] [:vector ResolvedLine]]}
-  [facts {:keys [connection-id occurred-at] :as operation}]
+  [facts {:keys [connection-id] :as operation}]
   (let [index (listing-index facts connection-id)
-        at    (instant occurred-at)
         kind  (entry-kind operation)]
     (mapv (fn [{:keys [line-key identifiers quantity] :as line}]
             (let [listing-id (listing index identifiers)
+                  listing    (listing-row facts listing-id)
                   mapping    (get-in facts [:mappings listing-id])
-                  item       (when (= "confirmed" (:state mapping)) (:stock-item-id mapping))
+                  mapped     (when (= "confirmed" (:state mapping)) (:stock-item-id mapping))
+                  item       (or mapped (candidate facts listing))
                   warehouse  (line-warehouse facts operation line)
-                  scopes     (if (#{"supply" "removal"} (:kind operation))
-                               (map #(confirmed-warehouse facts %) [(:from-warehouse operation) (:to-warehouse operation)])
-                               [warehouse])
-                  baseline   (when item (line-baseline facts connection-id item scopes))
-                  price      (when (#{"sale" "customer-return"} kind) (unit-price facts line))]
-              (cond-> {:line-key line-key :after-baseline (after? at baseline)}
+                  price      (when (#{"sale" "customer-return"} kind) (unit-price facts line))
+                  findings   (when mapped (guard-findings facts listing mapping))]
+              (cond-> (merge {:line-key line-key} warehouse)
                 listing-id (assoc :external-product-id listing-id)
                 mapping (assoc :mapping mapping)
                 item (assoc :stock-item-id item)
+                (not item) (merge (new-item listing line))
                 (whole-quantity quantity) (assoc :quantity (whole-quantity quantity))
-                warehouse (assoc :warehouse-id warehouse)
                 price (assoc :unit-price price)
-                baseline (assoc :baseline baseline))))
+                (seq findings) (assoc :findings findings))))
           (json (:lines operation)))))
 
 
@@ -271,36 +319,39 @@
   {:malli/schema [:=> [:cat :map [:sequential :map]] [:vector :string]]}
   [operation lines]
   (let [stated   (vec (json (:missing operation)))
-        returned (#{"return" "rfbs-return"} (:kind operation))]
+        returned (#{"return" "rfbs-return"} (:kind operation))
+        placed?  #(some % [:warehouse-id :warehouse-name])]
     (vec (distinct (cond->> (concat stated (when (some (comp nil? :quantity) lines) ["line quantity"]))
-                     (and returned (every? :warehouse-id lines)) (remove #{"receiving warehouse"})
-                     (and returned (some (comp nil? :warehouse-id) lines) (not (some #{"receiving warehouse"} stated)))
+                     (and returned (every? placed? lines)) (remove #{"receiving warehouse"})
+                     (and returned (not-every? placed? lines) (not (some #{"receiving warehouse"} stated)))
                      (#(concat % ["receiving warehouse"])))))))
+
+
+(def ^:private line-keys
+  [:stock-item-id :product-name :article :barcodes :unit :quantity :warehouse-id :warehouse-name :unit-price])
 
 
 (defn proposal
   "Board `Propose Imported Operation` § entry: the pending entry the operation becomes with the facts still
-  missing and its findings, or nil when it becomes none (no inventory effect, a missing match or no line after its
-  baseline)."
+  missing and its findings, or nil when it has no inventory effect. A line Tover cannot resolve keeps the Ozon
+  listing as a new item, and a warehouse it cannot resolve keeps the Ozon warehouse's name."
   {:malli/schema [:=> [:cat Facts Operation] [:maybe Proposal]]}
   [facts {:keys [source-operation-id occurred-at from-warehouse to-warehouse] :as operation}]
-  (let [kind  (entry-kind operation)
-        lines (resolve-lines facts operation)]
-    (when (and kind
-               (seq lines)
-               (every? :stock-item-id lines)
-               (every? #(confirmed-warehouse facts %) (stated-warehouses operation))
-               (some :after-baseline lines))
-      (let [transfer? (= "transfer" kind)
-            from      (when transfer? (confirmed-warehouse facts from-warehouse))
-            to        (when transfer? (confirmed-warehouse facts to-warehouse))]
-        {:entry    (cond-> {:kind  kind
-                            :lines (mapv #(-> (select-keys % [:stock-item-id :quantity :warehouse-id :unit-price])
-                                              (assoc :line-id (str source-operation-id "/" (:line-key %))))
-                                         lines)}
-                     occurred-at (assoc :occurred-at occurred-at)
-                     from (assoc :from-warehouse-id from)
-                     to (assoc :to-warehouse-id to)
-                     (= "write-off" kind) (assoc :reason disposed-reason))
-         :missing  (missing-facts operation lines)
-         :findings (if (and (= "customer-return" kind) (:compensated operation)) [compensated-finding] [])}))))
+  (when-let [kind (entry-kind operation)]
+    (let [lines     (resolve-lines facts operation)
+          transfer? (= "transfer" kind)
+          from      (when transfer? (warehouse facts from-warehouse))
+          to        (when transfer? (warehouse facts to-warehouse))]
+      {:entry    (cond-> {:kind  kind
+                          :lines (mapv #(-> (select-keys % line-keys)
+                                            (assoc :line-id (str source-operation-id "/" (:line-key %))))
+                                       lines)}
+                   occurred-at (assoc :occurred-at occurred-at)
+                   (:warehouse-id from) (assoc :from-warehouse-id (:warehouse-id from))
+                   (:warehouse-name from) (assoc :from-warehouse-name (:warehouse-name from))
+                   (:warehouse-id to) (assoc :to-warehouse-id (:warehouse-id to))
+                   (:warehouse-name to) (assoc :to-warehouse-name (:warehouse-name to))
+                   (= "write-off" kind) (assoc :reason disposed-reason))
+       :missing  (missing-facts operation lines)
+       :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
+                                        (mapcat :findings lines))))})))

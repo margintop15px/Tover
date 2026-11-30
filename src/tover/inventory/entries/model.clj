@@ -59,6 +59,9 @@
    ;; Transfer: one source and one destination for every line.
    [:from-warehouse-id {:optional true :bel/ref :tover.catalogues.warehouses.model/warehouses} Id]
    [:to-warehouse-id {:optional true :bel/ref :tover.catalogues.warehouses.model/warehouses} Id]
+   ;; An imported Transfer: the Ozon warehouse's name where no Tover warehouse is known; registered on acceptance.
+   [:from-warehouse-name {:optional true} :string]
+   [:to-warehouse-name {:optional true} :string]
    ;; Payment: money received (in) or paid (out), an exact decimal above 0; the counterparty is the supplier or store.
    [:direction {:optional true} [:enum "in" "out"]]
    [:amount {:optional true} :string]
@@ -135,8 +138,8 @@
 
 
 (def ^:private entry-fields
-  [:kind :occurred-at :reason :supplier-id :supplier-name :store-id :from-warehouse-id :to-warehouse-id :direction :amount
-   :amends :cancel :status :revision :saved-by])
+  [:kind :occurred-at :reason :supplier-id :supplier-name :store-id :from-warehouse-id :to-warehouse-id :from-warehouse-name
+   :to-warehouse-name :direction :amount :amends :cancel :status :revision :saved-by])
 
 
 (def ^:private line-keys
@@ -384,6 +387,8 @@
    [:store-id {:optional true} [:maybe Id]]
    [:from-warehouse-id {:optional true} [:maybe Id]]
    [:to-warehouse-id {:optional true} [:maybe Id]]
+   [:from-warehouse-name {:optional true} [:maybe [:string {:max 500}]]]
+   [:to-warehouse-name {:optional true} [:maybe [:string {:max 500}]]]
    [:direction {:optional true} [:maybe [:enum "in" "out"]]]
    [:amount {:optional true} [:maybe :string]]
    [:amends {:optional true} [:maybe Id]]
@@ -442,19 +447,26 @@
     (invalid! :unit-cost "A correction has no unit cost." {:line-id line-id :attempted (:unit-cost line)})))
 
 
+(def ^:private imported-kinds
+  "Kinds an Ozon operation becomes: their lines may name the listing as a new item and the Ozon warehouse by name."
+  #{"sale" "customer-return" "transfer" "write-off"})
+
+
 (defn- check-operation-line!
-  "Operation lines move 1 or more units. Only a purchase line, or a production output, may propose a new stock item,
-  and only a purchase a new warehouse. A line carries its kind's price field only; a transfer line takes the entry's
-  warehouses; a defect starts from a Regular item; only production lines have a side."
+  "Operation lines move 1 or more units. Only a purchase line, a production output or a line of an imported kind may
+  propose a new stock item, and only a purchase or an imported kind a new warehouse. A line carries its kind's price
+  field only; a transfer line takes the entry's warehouses; a defect starts from a Regular item; only production
+  lines have a side."
   {:malli/schema [:=> [:cat :map :string Line] :nil]}
   [references kind {:keys [line-id quantity side] :as line}]
   (let [{:keys [price new-items]} (operation-rules kind)
         fail! (fn [field message attempted] (invalid! field message {:line-id line-id :attempted attempted}))]
     (when (and quantity (< quantity 1))
       (fail! :quantity "Enter a whole number of 1 or more." (str quantity)))
-    (when (and (some line new-item-fields) (not (or (true? new-items) (and (= :outputs new-items) (= "output" side)))))
+    (when (and (some line new-item-fields)
+               (not (or (true? new-items) (imported-kinds kind) (and (= :outputs new-items) (= "output" side)))))
       (fail! :stock-item-id "Choose an existing stock item." nil))
-    (when (and (:warehouse-name line) (not= "purchase" kind))
+    (when (and (:warehouse-name line) (not= "purchase" kind) (not (imported-kinds kind)))
       (fail! :warehouse-id "Choose an existing warehouse." (:warehouse-name line)))
     (when (and (= "transfer" kind) (:warehouse-id line))
       (fail! :warehouse-id "A transfer line takes the transfer's warehouses." (:warehouse-id line)))
@@ -483,7 +495,7 @@
       (invalid! :store-id "This operation has no store." {}))
     (when (and (= :either party) (given :supplier-id) (given :store-id))
       (invalid! :supplier-id "Choose one counterparty." {}))
-    (when (and (some given [:from-warehouse-id :to-warehouse-id]) (not= "transfer" kind))
+    (when (and (some given [:from-warehouse-id :to-warehouse-id :from-warehouse-name :to-warehouse-name]) (not= "transfer" kind))
       (invalid! :from-warehouse-id "Only a transfer has a source and a destination." {}))
     (when (and (given :from-warehouse-id) (= (given :from-warehouse-id) (given :to-warehouse-id)))
       (invalid! :to-warehouse-id "Choose a different destination warehouse." {:attempted (given :to-warehouse-id)}))
@@ -725,6 +737,10 @@
                    (blank->nil (:store-id input)) (assoc :store-id (:store-id input))
                    (blank->nil (:from-warehouse-id input)) (assoc :from-warehouse-id (:from-warehouse-id input))
                    (blank->nil (:to-warehouse-id input)) (assoc :to-warehouse-id (:to-warehouse-id input))
+                   (and (not (blank->nil (:from-warehouse-id input))) (blank->nil (:from-warehouse-name input)))
+                   (assoc :from-warehouse-name (str/trim (:from-warehouse-name input)))
+                   (and (not (blank->nil (:to-warehouse-id input))) (blank->nil (:to-warehouse-name input)))
+                   (assoc :to-warehouse-name (str/trim (:to-warehouse-name input)))
                    (:direction input) (assoc :direction (:direction input))
                    (blank->nil (:amount input)) (assoc :amount (parse-payment-amount (:amount input)))
                    amends (assoc :amends amends)
@@ -778,9 +794,9 @@
                           (conj (entry-blocker :lines :lines-missing))
                           (and reason? (str/blank? (:reason entry)))
                           (conj (entry-blocker :reason :reason-missing))
-                          (and (= "transfer" kind) (not (:from-warehouse-id entry)))
+                          (and (= "transfer" kind) (not (some entry [:from-warehouse-id :from-warehouse-name])))
                           (conj (entry-blocker :from-warehouse-id :warehouse-missing))
-                          (and (= "transfer" kind) (not (:to-warehouse-id entry)))
+                          (and (= "transfer" kind) (not (some entry [:to-warehouse-id :to-warehouse-name])))
                           (conj (entry-blocker :to-warehouse-id :warehouse-missing))
                           (and (= "production" kind) (seq lines) (not-any? #(= "input" (:side %)) lines))
                           (conj (entry-blocker :lines :inputs-missing))

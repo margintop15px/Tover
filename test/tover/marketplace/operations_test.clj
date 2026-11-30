@@ -300,13 +300,11 @@
 (deftest old-operation
   (support/with-store
     (fn [repo _]
-      (let [{:keys [observe! intake! entry source-id entry-of classify]} (setup! repo)]
-        (testing "Given a posting before the cutover"
+      (let [{:keys [observe! intake! pending entry-of]} (setup! repo)]
+        (testing "Given a posting before the cutover, then it is proposed: no cutover gate"
           (observe! (operation "P0" 1 :occurred-at "2026-10-20T09:00:00Z"))
-          (is (= 0 (intake!)))
-          (testing "then it has no entry and is listed under History"
-            (is (nil? (entry (entry-of "P0"))))
-            (is (= "history" (classify (source-id "P0"))))))))))
+          (is (= 1 (intake!)))
+          (is (= "sale" (:kind (pending (entry-of "P0"))))))))))
 
 
 (deftest nothing-matched-yet
@@ -318,9 +316,12 @@
           (seed-all! ctx (concat (for [sku skus] [::sync/external-product-observed (listing sku (str "Listing " sku))])
                                  (for [n (range 340)]
                                    [::sync/source-operation-observed (operation (str "U" n) 1 :lines (lines (nth skus (mod n 12)) "1"))])))
-          (is (= 0 (intake!)))
-          (testing "then all 340 are visible and no entry exists"
-            (is (empty? (filter (comp provenance/import-entry-id? :entry-id) (records-of ctx ::entries/entries :entry-id))))
+          (is (= 340 (intake!)))
+          (testing "then all 340 are pending entries, each line named after its listing"
+            (let [imported (filter (comp provenance/import-entry-id? :entry-id) (runtime/coeffect ::entries/pending ctx {}))]
+              (is (= 340 (count imported)))
+              (is (= (set (map #(str "Listing " %) skus)) (set (map (comp :product-name first :lines) imported))))
+              (is (every? #(nil? (:stock-item-id (first (:lines %)))) imported)))
             (is (= {"match product" 340} (frequencies (apply classify (map #(source-id (str "U" %)) (range 340))))))))))))
 
 
@@ -462,28 +463,91 @@
         (is (= [1 2] ((juxt :revision :entry-revision) (import (source-id "P1")))) "the same source revision")))))
 
 
-(deftest no-longer-resolvable-unedited-entry-is-withdrawn
+(deftest unmapped-warehouse-unedited-entry-names-it
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx observe! intake! entry pending import source-id entry-of classify]} (setup! repo)]
+      (let [{:keys [ctx observe! intake! pending source-id entry-of classify]} (setup! repo)]
         (observe! (operation "P1" 1))
         (observe! (operation "P2" 1 :lines (lines "200" "1")))
         (intake!)
         (save! ctx (entry-of "P2") 1 {:occurred-at "2026-11-10T09:00:00Z"
                                       :lines       [{:line-id (str (source-id "P2") "/1") :stock-item-id "blue" :warehouse-id "home" :quantity 2}]})
         (execute! ctx ::warehouses/change-warehouse-mapping "unmap" {:external-warehouse-id seller :mapping-revision 1})
-        (is (= 1 (intake!)) "only the unedited entry is withdrawn")
-        (testing "the unedited entry is withdrawn and the operation waits for its match"
-          (is (= "discarded" (:status (entry (entry-of "P1")))))
-          (is (nil? (pending (entry-of "P1"))))
-          (is (nil? (import (source-id "P1"))))
+        (is (= 1 (intake!)) "only the unedited entry follows")
+        (testing "the unedited entry names the Ozon warehouse"
+          (is (= [["pending" connector 2]] [((juxt :status :saved-by :revision) (pending (entry-of "P1")))]))
+          (is (= [{:warehouse-name "Seller 3"}] (map #(select-keys % [:warehouse-id :warehouse-name]) (:lines (pending (entry-of "P1"))))))
           (is (= "match warehouse" (classify (source-id "P1")))))
         (testing "a member's edit is kept"
           (is (= member (:saved-by (pending (entry-of "P2"))))))
-        (testing "matched again, it is proposed again"
+        (testing "matched again, it takes the warehouse again"
           (execute! ctx ::warehouses/change-warehouse-mapping "remap" {:external-warehouse-id seller :mapping-revision 2 :warehouse-id "home"})
           (is (= 1 (intake!)))
-          (is (= ["pending" connector 3] ((juxt :status :saved-by :revision) (pending (entry-of "P1"))))))))))
+          (is (= ["pending" connector 3 ["home"]]
+                 ((juxt :status :saved-by :revision (comp (partial mapv :warehouse-id) :lines)) (pending (entry-of "P1"))))))))))
+
+
+(deftest no-effect-unedited-entry-is-withdrawn
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [observe! intake! entry pending import source-id entry-of]} (setup! repo)]
+        (observe! (operation "P1" 1))
+        (intake!)
+        (observe! (operation "P1" 2 :status "cancelled" :occurred-at nil :handed-over-at nil))
+        (is (= 1 (intake!)))
+        (is (= "discarded" (:status (entry (entry-of "P1")))))
+        (is (nil? (pending (entry-of "P1"))))
+        (is (nil? (import (source-id "P1"))))))))
+
+
+;; Marketplace 7 · Review Focus 4 and 5
+
+
+(deftest dismissed-not-reproposed-after-new-revision
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! entry pending entry-of]} (setup! repo)
+            id (entry-of "P1")]
+        (observe! (operation "P1" 1))
+        (is (= 1 (intake!)))
+        (execute! ctx ::entries/discard-inventory-draft "discard" {:workspace-id workspace :entry-id id :revision 1})
+        (is (= 0 (intake!)) "an overlapping re-sync creates no entry")
+        (observe! (operation "P1" 2 :lines (lines "100" "2")))
+        (is (= 0 (intake!)) "a new Ozon revision stays dismissed")
+        (is (nil? (pending id)))
+        (is (= ["discarded" 2] ((juxt :status :revision) (entry id))))))))
+
+
+(deftest accepted-not-reproposed
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! entry pending entry-of]} (setup! repo)
+            id (entry-of "P1")]
+        (observe! (operation "P1" 1))
+        (is (= 1 (intake!)))
+        (accept! ctx id 1)
+        (is (= 0 (intake!)) "an overlapping re-sync creates no entry")
+        (observe! (operation "P1" 2 :lines (lines "100" "2")))
+        (is (= 0 (intake!)) "nor does a new Ozon revision of an accepted operation")
+        (is (nil? (pending id)))
+        (is (= "accepted" (:status (entry id))))))))
+
+
+(deftest member-edit-kept-on-new-revision
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! entry import source-id entry-of]} (setup! repo)
+            id (entry-of "P1")]
+        (observe! (operation "P1" 1 :lines (lines "999" "1")))
+        (is (= 1 (intake!)) "an unknown listing is proposed as a new item")
+        (save! ctx id 1 {:occurred-at "2026-11-10T09:00:00Z"
+                         :lines       [{:line-id (str (source-id "P1") "/1") :stock-item-id "red" :warehouse-id "home" :quantity 1}]})
+        (let [edited (entry id)]
+          (observe! (operation "P1" 2 :lines (lines "999" "4")))
+          (is (= 1 (intake!)))
+          (is (= [2 member] ((juxt :revision :saved-by) (entry id))) "the entry revision is unchanged")
+          (is (= edited (entry id)))
+          (is (true? (:source-conflict (import (source-id "P1"))))))))))
 
 
 (deftest history-shows-ozon-account
@@ -704,7 +768,7 @@
 (deftest line-before-cutover-names-the-line
   (support/with-store
     (fn [repo _]
-      (let [{:keys [ctx observe! intake! pending source-id entry-of classify]} (setup! repo)
+      (let [{:keys [ctx observe! intake! pending source-id entry-of]} (setup! repo)
             id (entry-of "P1")
             rid (acceptance/record-revision-id "count-green" 1)
             day (java.time.Instant/parse "2026-11-15T00:00:00Z")
@@ -727,7 +791,6 @@
                     {:rows [{:external-product-id (str c ":300") :listing-revision 1 :stock-item-id "green" :item-revision 1}]})
           (observe! (operation "P1" 1 :lines (lines "100" "1" "300" "1")))
           (is (= 1 (intake!)))
-          (is (= "remove old lines" (classify (source-id "P1"))))
           (let [selection {:selection [{:entry-id id :revision 1}] :order [id]}
                 review    (runtime/read-model ctx ::acceptance/inventory-review selection)]
             (is (some #{problem} (:problems review)))
