@@ -205,8 +205,14 @@
   "What an unedited entry says, to tell a repeat from a change."
   {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map]] :any]}
   [entry lines]
-  [(present (select-keys entry [:kind :occurred-at :from-warehouse-id :to-warehouse-id :reason]))
-   (mapv #(present (select-keys % [:line-id :stock-item-id :quantity :warehouse-id :unit-price])) lines)])
+  [(present (select-keys entry [:kind :occurred-at :from-warehouse-id :to-warehouse-id :from-warehouse-name :to-warehouse-name
+                                :reason]))
+   ;; Names too: a listing or warehouse observed (or renamed) after the operation replaces a fallback name.
+   (mapv #(-> (select-keys % [:line-id :stock-item-id :product-name :article :unit :quantity :warehouse-id :warehouse-name
+                              :unit-price])
+              (assoc :barcodes (some-> (seq (:barcodes %)) sort vec))
+              present)
+         lines)])
 
 
 (defn- entry-data

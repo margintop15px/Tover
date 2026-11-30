@@ -533,6 +533,49 @@
         (is (= "accepted" (:status (entry id))))))))
 
 
+(deftest listing-observed-later-renames-the-unedited-entry
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! pending import source-id entry-of]} (setup! repo)
+            id (entry-of "P1")]
+        (observe! (operation "P1" 1 :lines (lines "999" "1")))
+        (is (= 1 (intake!)))
+        (is (= ["999" nil nil] ((juxt :product-name :article :barcodes) (first (:lines (pending id))))) "a fallback name first")
+        (testing "When the listing is observed, the same source revision"
+          (seed! ctx ::sync/external-product-observed
+                 (assoc (listing "999" "Футболка M")
+                        :identifiers (observations/write-json [{:type "sku" :value "999" :active true} {:type "article" :value "T-100" :active true}
+                                                               {:type "barcode" :value "4600000000017" :active true}])))
+          (is (= 1 (intake!)))
+          (testing "then the unedited entry takes the listing's name, article and barcodes"
+            (let [entry (pending id)]
+              (is (= [2 connector] ((juxt :revision :saved-by) entry)))
+              (is (= ["Футболка M" "T-100" ["4600000000017"] "pcs"] ((juxt :product-name :article :barcodes :unit) (first (:lines entry))))))
+            (is (= [1 2] ((juxt :revision :entry-revision) (import (source-id "P1"))))))
+          (testing "and a sweep with no change emits nothing"
+            (is (= 0 (intake!)))
+            (is (= 2 (:revision (pending id))))))))))
+
+
+(deftest warehouse-observed-later-renames-the-unedited-entry
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! pending entry-of]} (setup! repo)
+            id (entry-of "P1")
+            store (str c ":fbo:9")]
+        (observe! (operation "P1" 1 :from-warehouse store))
+        (is (= 1 (intake!)))
+        (is (= ["9"] (map :warehouse-name (:lines (pending id)))) "the source id first")
+        (seed! ctx ::sync/external-warehouse-observed
+               {:external-warehouse-id store :entity-id store :connection-id c :source-id "9" :revision 1
+                :payload-hash          (apply str (repeat 64 "c"))  :adapter-version "test"      :observed-at    at    :last-observed-at at
+                :source-revision-id    (str store "#1")             :name            "Хоругвино" :warehouse-type "fbo" :active           true
+                :facts                 (observations/write-json {})})
+        (is (= 1 (intake!)))
+        (is (= ["Хоругвино"] (map :warehouse-name (:lines (pending id)))))
+        (is (= 0 (intake!)) "a sweep with no change emits nothing")))))
+
+
 (deftest member-edit-kept-on-new-revision
   (support/with-store
     (fn [repo _]
