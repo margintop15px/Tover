@@ -935,6 +935,7 @@
       :data-on:operations-add       (->expr (.catch (@action ::add-operation evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:operations-save      (->expr (.catch (@action ::save-operation evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:stock-review         (->expr (.catch (@view :tover.inventory.web/review evt.detail ~review) (fn [_] (.requestFailed el "review"))))
+      :data-on:operations-check     (->expr (.catch (@view :tover.inventory.web/review evt.detail ~review) (fn [_] (.requestFailed el "check"))))
       :data-on:stock-describe       (->expr (.catch (@action :tover.inventory.web/describe-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:stock-discard        (->expr (.catch (@action :tover.inventory.web/discard-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:stock-accept         (->expr (.catch (@action :tover.inventory.web/accept evt.detail ~options) (fn [_] (.requestFailed el "save"))))

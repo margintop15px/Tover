@@ -484,9 +484,12 @@
                         (let [step     (some #(when (neg? (:balance-after % 0)) %) (:steps after))
                               record   (some #(when (= (:record-revision-id step) (:record-revision-id %)) %) (:records proposed))
                               entry-id (some #(when (= (:record-id record) (get-in % [:target :record-id] (:entry-id %))) (:entry-id %)) picked)
+                              pair?    #(= [stock-item-id warehouse-id] [(:stock-item-id %) (:warehouse-id %)])
+                              ;; `tentative` numbers a record's lines in the order of the entry's expanded lines; a
+                              ;; line that does not hold the pair is not trusted, and the warning marks the entry.
                               line     (if entry-id
-                                         (nth (filter #(= entry-id (:entry-id %)) usable) (:position step) nil)
-                                         (some #(when (= [stock-item-id warehouse-id] [(:stock-item-id %) (:warehouse-id %)]) %) usable))]
+                                         (some-> (nth (filter #(= entry-id (:entry-id %)) usable) (:position step) nil) (#(when (pair? %) %)))
+                                         (some #(when (pair? %) %) usable))]
                           [{:entry-id      (or entry-id (:entry-id line) (first order)) :line-id (:line-id line) :code :negative-balance
                             :stock-item-id stock-item-id :warehouse-id warehouse-id :occurred-at occurred-at}])))]
     {:valid?        (and (empty? problems) (seq selection) (= (set order) (set (map :entry-id selection))))

@@ -269,8 +269,8 @@ export class InventoryWorkbench extends HTMLElement {
   }
   // Reviews `rows` (whole entries, each at the newest revision this page knows) in their order; Submit and the
   // selection check both ask through here. Returns the request id the answer carries.
-  check(rows, requestId = crypto.randomUUID(), more = {}) {
-    this.emit('stock-review', { requestId, selection: rows.map(row => ({ 'entry-id': row['entry-id'], revision: Math.max(row.revision, this.revisions.get(row['entry-id']) ?? 0) })), order: rows.map(row => row['entry-id']), ...more });
+  check(rows, requestId = crypto.randomUUID(), more = {}, event = 'stock-review') {
+    this.emit(event, { requestId, selection: rows.map(row => ({ 'entry-id': row['entry-id'], revision: Math.max(row.revision, this.revisions.get(row['entry-id']) ?? 0) })), order: rows.map(row => row['entry-id']), ...more });
     return requestId;
   }
   requestReview() {
@@ -278,9 +278,12 @@ export class InventoryWorkbench extends HTMLElement {
   }
   // A page that checks its selection shows the marks here; the stock page has none.
   showCheck() {}
+  // A background check that could not be read says nothing; the next change checks again.
+  checkFailed() { this.checkKey = null; this.checkRequest = null; }
   // A selection check's answer: only the newest request's counts.
   set checkResponse(response) {
     if (!this.grid || !response || response.requestId !== this.checkRequest || !this.fresh(response)) return;
+    if (!response.review) { this.checkFailed(); return; }
     this.showCheck(reviewMarks(response.review));
   }
   set reviewResponse(response) {

@@ -160,10 +160,14 @@ class OperationsWorkbench extends InventoryWorkbench {
     if (key === this.checkKey) return;
     this.checkKey = key;
     if (!rows.length) { this.checkRequest = null; this.showCheck(new Map()); return; }
-    this.checkRequest = this.check(rows, `check-${++this.checks}`, { check: true });
+    this.checkRequest = this.check(rows, `check-${++this.checks}`, { check: true }, 'operations-check');
   }
+  // The marks show with the next model the grid gets; while a cell is being edited the answer waits for the editor
+  // to close, so it never redraws the grid under the member's typing.
   showCheck(marks) {
     this.marks = marks;
+    clearTimeout(this.heldCheck);
+    if (this.grid.querySelector('.inventory-cell-editing')) { this.heldCheck = setTimeout(() => this.showCheck(this.marks), 300); return; }
     this.presentModel(this.grid.model?.viewport?.start ?? 0);
   }
   // Problems and warnings of the last check on the cells they concern, for selected rows only.
@@ -191,7 +195,7 @@ class OperationsWorkbench extends InventoryWorkbench {
   }
   showModel(model) {
     this.model = model;
-    if (!this.scope.pending) { this.choices.clear(); this.marks = new Map(); this.checkKey = null; this.checkRequest = null; clearTimeout(this.checkTimer); }
+    if (!this.scope.pending) { this.choices.clear(); this.marks = new Map(); this.checkKey = null; this.checkRequest = null; clearTimeout(this.checkTimer); clearTimeout(this.heldCheck); }
     this.selected = this.scope.pending ? this.chosen(model) : null;
     if (!this.pending && !this.queued.size) this.amending.clear();
     if (this.grid.rowDetail && !(model.rows.some(row => row.id === this.grid.rowDetail.rowId) && this.showRevisions())) this.grid.rowDetail = null;
@@ -330,6 +334,7 @@ class OperationsWorkbench extends InventoryWorkbench {
   requestFailed(kind) {
     if (kind === 'save') { this.pending = null; this.smart.busy = false; this.setStatus('Failed', t('Could not save. Your edit is retained; retry when connected.')); }
     else if (kind === 'table') this.retryNotice(this.notice, () => this.refreshTable());
+    else if (kind === 'check') this.checkFailed();
     else if (kind === 'review') this.setStatus('Failed', t('Could not check the pending changes. Try again.'));
     else if (kind === 'items') { this.smart.items = []; this.grid.itemOptionsResponse = { requestId: this.itemsRequest, status: 'failed', options: [] }; }
     else if (kind === 'suppliers') this.grid.referenceOptionsResponse = { requestId: this.suppliersRequest, status: 'failed', options: [] };

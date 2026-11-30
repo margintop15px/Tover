@@ -562,6 +562,18 @@
     (is (= #{:negative-balance} (warned (review (facts [(made 1)] more) "m"))) "5 in stock, 12 needed")))
 
 
+(deftest the-negative-warning-names-a-later-line
+  (testing "a two-line transfer whose second line leaves more than there is"
+    (let [transfer (operation "transfer" "t" {:from-warehouse-id "main" :to-warehouse-id "back"}
+                              {:stock-item-id "tee-m" :warehouse-id nil :quantity 1} {:stock-item-id "tee-m" :warehouse-id nil :quantity 30})]
+      (is (= [["t" "t-1"]] (map (juxt :entry-id :line-id) (:warnings (review (facts [transfer] (assoc more :history at-150)) "t")))))))
+  (testing "a production listing its output first, whose second input goes below zero"
+    (let [made (operation "production" "m" {}
+                          {:stock-item-id "mug-1" :quantity 1 :side "output"} {:stock-item-id "tee-m" :quantity 1 :side "input"}
+                          {:stock-item-id "tee-m" :quantity 20 :side "input"})]
+      (is (= [["m" "m-2"]] (map (juxt :entry-id :line-id) (:warnings (review (facts [made] more) "m"))))))))
+
+
 (deftest defect-moves-to-the-counterpart
   (let [defect #(operation "defect" % {:reason "torn"} {:stock-item-id "tee-m" :quantity 2})
         result (review (facts [(defect "d") (assoc (defect "e") :occurred-at (day 18))] more) "e" "d")]

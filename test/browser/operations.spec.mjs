@@ -520,3 +520,39 @@ test('ticking a row shows its problems', async ({ page }) => {
   await discardAll(page, [imported]);
   expect(errors).toEqual([]);
 });
+
+test('a check answer never disturbs the cell being typed', async ({ page }) => {
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  page.on('dialog', dialog => dialog.accept());
+  await signIn(page);
+  await page.goto('/operations');
+  const grid = page.locator('#operations-grid');
+  await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
+  const workbench = page.locator('operations-workbench');
+  // A member's purchase is ticked; each saved cell changes its revision, so the selection is checked again.
+  const { group, line } = await addOperation(page, 'purchase');
+  const entry = group.slice(0, -1);
+  await expect(grid.locator(`input[data-review-entry="${entry}"]`)).toBeChecked();
+  const before = await workbench.evaluate(node => node.checks);
+  const quantity = await editor(grid, line, 'quantity', '.inventory-cell-editor > input');
+  await quantity.fill('2'); await quantity.press('Enter');
+  // Typing starts in the next cell before the check is sent and answered.
+  const price = await editor(grid, line, 'price', '.inventory-cell-editor > input');
+  await price.pressSequentially('12');
+  await expect.poll(() => workbench.evaluate((node, before) => node.checks > before && node.handled?.has(node.checkRequest), before), { timeout: 10_000 }).toBe(true);
+  await page.waitForTimeout(300);
+  await expect(price).toBeVisible();
+  await expect(price).toHaveValue('12');
+  await price.press('Enter');
+  await idle(page, 'operations-workbench');
+  await expect(grid.locator(`td[data-entry-id="${line}"][data-path="price"]`)).toHaveText('12');
+  // A check that cannot be read, or whose request fails, stays silent and is sent again on the next change.
+  expect(await workbench.evaluate(node => {
+    node.checkKey = 'seen'; node.checkRequest = 'check-unread'; node.checkResponse = { requestId: 'check-unread', review: null };
+    const unread = [node.checkKey, node.notice.textContent];
+    node.checkKey = 'seen'; node.requestFailed('check');
+    return [...unread, node.checkKey, node.notice.textContent];
+  })).toEqual([null, '', null, '']);
+  await discardAll(page, [entry]);
+  expect(errors).toEqual([]);
+});
