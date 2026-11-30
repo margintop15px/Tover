@@ -345,7 +345,7 @@
     :archive-blocked (cond
                        (:warehouse-id related)
                        (let [w (:warehouse-id related)] (i18n/t "Cannot archive: stock in {p0}. Count it to 0 there first." {:p0 (warehouse w w)}))
-                       ;; Board 46: the shipment as the Transit view names it (`Posting P1`).
+                       ;; Board 46: the shipment by its marketplace number (`Posting P1`).
                        (:source-operation-id related)
                        (i18n/t "Cannot archive: {p0} is in transit." {:p0 (provenance/shipment-label (:source-operation-id related))})
                        (get entry (:other-entry-id related)) (i18n/t "Cannot archive: pending {p0}." {:p0 (get entry (:other-entry-id related))})
