@@ -748,10 +748,8 @@
           (is (= 1 (intake!)))
           (let [selection {:selection [{:entry-id id :revision 1}] :order [id]}
                 review    (runtime/read-model ctx ::acceptance/inventory-review selection)]
-            (is (= :negative-balance
-                   (first (rejection #(execute! ctx ::acceptance/accept-reviewed-inventory-changes "acc-short"
-                                                (merge selection {:workspace-id workspace :acceptance-id "acc-short" :fingerprint (:fingerprint review)})))))
-                "alone, the shortage is never accepted as a negative balance"))
+            (is (= [:negative-balance] (map :code (:warnings review))) "alone, the shortage is only a warning")
+            (is (= [] (:problems review))))
           (testing "a count before it in the same selection covers it"
             (execute! ctx ::entries/save-shared-inventory-entry "count"
                       {:workspace-id workspace :entry-id "count" :kind "correction" :occurred-at "2026-11-09T09:00:00Z"
@@ -870,7 +868,7 @@
           (observe! (operation "P1" 1))
           (intake!)
           (is (= [{:entry-id (entry-of "P1") :source-operation-id (source-id "P1") :occurred-at (java.time.Instant/parse "2026-11-10T09:00:00Z")
-                   :eligible false           :failing-conditions  ["validation"]}]
+                   :eligible false           :failing-conditions  []}]
                  (eligibility ctx c)))
           (automatic!)
           (testing "then it is not accepted and its next step is `fix shortage`"

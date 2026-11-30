@@ -141,7 +141,7 @@
 (defn- shortage
   {:malli/schema [:=> [:cat :map] [:maybe :any]]}
   [facts]
-  (some #(when (= :negative-balance (:code %)) ((juxt :stock-item-id :warehouse-id :occurred-at) %)) (:problems (review facts))))
+  (some #(when (= :negative-balance (:code %)) ((juxt :stock-item-id :warehouse-id :occurred-at) %)) (:warnings (review facts))))
 
 
 ;; Facts of an accepted revision
@@ -505,7 +505,7 @@
 (deftest amended-below-later-sales
   (let [f (amend (history opening (sale 5 4)) {:quantity 3})]
     (is (= ["red" "main" (day 5)] (shortage f)) "names the item, warehouse and sale date")
-    (is (= :negative-balance (:type (rejection #(accept f)))) "nothing is accepted")))
+    (is (:valid? (review f)) "a shortage only warns")))
 
 
 (deftest openings-cannot-be-cancelled

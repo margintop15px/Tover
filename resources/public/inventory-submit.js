@@ -265,7 +265,7 @@ export class InventoryWorkbench extends HTMLElement {
     if (ties.length && ties.length === review.problems.length) { this.chooseOrder(response, ties); return; }
     if (!review['valid?']) { this.setStatus('Failed', review.problems.map(problem => problem.message).join(' ')); return; }
     this.pending = { kind: 'accept', commandId: crypto.randomUUID() };
-    this.setStatus('Saving');
+    this.setStatus('Saving', (review.warnings ?? []).map(warning => warning.message).join(' '));
     this.emit('stock-accept', { workspaceId: this.workspaceId, selection: response.selection, order: response.order, ordered: response.ordered, fingerprint: review.fingerprint, commandId: this.pending.commandId });
   }
   // Entries on one stock at the same second need the member's order (chapter 17): they are listed in the order

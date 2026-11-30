@@ -245,7 +245,7 @@
     (is (= [] (of-type plan ::provenance/cutover-baseline-established)) "the baseline stays as it was")
     (testing "the timeline is revalidated"
       (let [low (assoc-in amend [:lines 0 :quantity] 2)]
-        (is (= :negative-balance (:type (failure #(accept (facts h p low))))))))))
+        (is (= [:negative-balance] (map :code (:warnings (review (facts h p low))))))))))
 
 
 (deftest baseline-correction-is-not-cancelled

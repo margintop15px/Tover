@@ -674,9 +674,10 @@
                    :related (dissoc p :entry-id :line-id :stock-item-id :field :code)}
                   names)
     (if-let [negative (and (= :negative-balance code) (:occurred-at p))]
-      (i18n/t "{p0} in {p1} would go below zero on {p2}."
-              {:p0 (get (:item names) (:stock-item-id p) (:stock-item-id p)) :p1 (get (:warehouse names) (:warehouse-id p) (:warehouse-id p))
-               :p2 (str/replace (subs (str negative) 0 16) "T" " ")})
+      (str (i18n/t "Stock would go below zero.") " "
+           (i18n/t "{p0} in {p1} would go below zero on {p2}."
+                   {:p0 (get (:item names) (:stock-item-id p) (:stock-item-id p)) :p1 (get (:warehouse names) (:warehouse-id p) (:warehouse-id p))
+                    :p2 (str/replace (subs (str negative) 0 16) "T" " ")}))
       (let [text (i18n/t (or (problem-text (:cause p)) (problem-text code) (second (acceptance/rejection code)) "Check this value."))]
         (if-let [entry (get (:entry names) (:entry-id p))] (str entry ": " text) text)))))
 
@@ -904,6 +905,7 @@
                                                                             :valueBefore (some-> (:value-before %) (amount currency))
                                                                             :valueAfter (some-> (:value-after %) (amount currency)))))
                                      (update :registrations (partial mapv #(update % :type (fn [t] (i18n/t (str/capitalize (str/replace (name t) "-" " ")))))))
+                                     (update :warnings (partial mapv #(assoc % :message (problem-message % {:warehouse label :item label}))))
                                      (update :problems (partial mapv #(assoc % :message
                                                                              (if (= :order-required (:code %))
                                                                                (i18n/t "{p0} in {p1}: changes at the same second need an order."

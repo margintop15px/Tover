@@ -425,7 +425,7 @@
 
 (defn review
   "The exact effects of accepting `selection` in `order` now: before/after per affected pair, required registrations,
-  blocking problems and the fingerprint acceptance must match (nil when `facts` say `:fingerprint? false`, for a caller
+  blocking problems, non-blocking warnings and the fingerprint acceptance must match (nil when `facts` say `:fingerprint? false`, for a caller
   that never compares it). Nothing here is stored."
   {:malli/schema [:=> [:cat :map Selection] :map]}
   [{:keys [entries history now] :as facts} {:keys [selection order ordered?] :as input}]
@@ -469,10 +469,11 @@
                                         (counts-without-history history usable)
                                         (units-required facts usable changes)
                                         (when-not ordered? (ties usable))
-                                        (changes/problems facts usable changes after)
-                                        (when-let [{:keys [stock-item-id warehouse-id occurred-at]} (:error after)]
-                                          [{:entry-id     (first order) :line-id     nil         :code :negative-balance :stock-item-id stock-item-id
-                                            :warehouse-id warehouse-id  :occurred-at occurred-at}]))))]
+                                        (changes/problems facts usable changes after))))
+        ;; A balance below zero never blocks acceptance; the member is told about it.
+        warnings (vec (when-let [{:keys [stock-item-id warehouse-id occurred-at]} (:error after)]
+                        [{:entry-id     (first order) :line-id     nil         :code :negative-balance :stock-item-id stock-item-id
+                          :warehouse-id warehouse-id  :occurred-at occurred-at}]))]
     {:valid?        (and (empty? problems) (seq selection) (= (set order) (set (map :entry-id selection))))
      :effects       (vec (for [[item warehouse :as pair] pairs
                                :let [b (get-in before [:balances pair]) a (get-in after [:balances pair])]]
@@ -481,6 +482,7 @@
                             :value-before    (if b (valuation/value b) 0M) :value-after    (if a (valuation/value a) 0M)}))
      :registrations (registrations facts usable)
      :problems      problems
+     :warnings      warnings
      :lines         usable
      :records       proposed
      :item-events   (item-events facts usable changes)
@@ -532,7 +534,6 @@
   {:entry-changed         [:review-outdated "The selection changed since the review. Review it again."]
    :entry-incomplete      [:review-outdated "A selected entry is incomplete. Review it again."]
    :future-occurrence     [:future-occurrence "An occurrence time is later than now."]
-   :negative-balance      [:negative-balance "Stock would go below zero."]
    :second-opening        [:second-opening "This stock item already has an opening in this warehouse."]
    :opening-not-first     [:second-opening "An opening must come first in its stock timeline."]
    :uniqueness-conflict   [:uniqueness-conflict "A barcode or article belongs to another product."]

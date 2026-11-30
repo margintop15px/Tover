@@ -478,7 +478,15 @@
                   (update-in [:history :lines] conj {:record-line-id "x#1/0" :record-revision-id "x#1" :position 0 :stock-item-id "tee-m"
                                                      :warehouse-id   "main"  :quantity-change    -4}))]
     (is (= :review-outdated (:type (rejection #(accept later seen)))))
-    (is (= :negative-balance (:type (rejection #(accept later (input later "s"))))) "a new review shows the shortage")))
+    (is (= [:negative-balance] (map :code (:warnings (acceptance/review (assoc (acceptance/review-input later) :now (:now later)) {:selection [{:entry-id "s" :revision 1}] :order ["s"]}))))
+        "a new review warns of the shortage")
+    (is (seq (of-type (accept later (input later "s")) ::acceptance/inventory-record-accepted)) "and it is accepted")))
+
+
+(deftest accept-sale-without-stock
+  (let [f    (trade-facts [(operation "sale" "s" {:store-id "web"} {:stock-item-id "tee-m" :quantity 3 :unit-price "150.00"})])
+        plan (accept f (input f "s"))]
+    (is (= [[-3]] (map (juxt :quantity-change) (of-type plan ::acceptance/inventory-record-line-accepted))))))
 
 
 (deftest operations-through-the-store

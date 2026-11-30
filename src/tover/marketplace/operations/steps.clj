@@ -272,7 +272,7 @@
   scope's next count."
   {:malli/schema [:=> [:cat :map :map :map] [:maybe Correction]]}
   [{:keys [history]} entry result]
-  (when-let [{:keys [stock-item-id warehouse-id]} (some #(when (= :negative-balance (:code %)) %) (:problems result))]
+  (when-let [{:keys [stock-item-id warehouse-id]} (some #(when (= :negative-balance (:code %)) %) (:warnings result))]
     (when-let [at (some-> (instant (:occurred-at entry)) (.minusSeconds 1))]
       (let [records        (into (vec (:records history)) (get-in result [:records :records]))
             lines          (into (vec (:lines history)) (get-in result [:records :lines]))

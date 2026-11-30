@@ -130,3 +130,11 @@
 (deftest count-never-excuses-an-earlier-shortage
   (is (= :negative-balance
          (:type (:error (replay (record "o" {:kind "opening"} [5]) (record "s" {:on 3} [-6]) (count-of "c" 10 4)))))))
+
+
+(deftest valuation-negative-then-purchase
+  (let [r (replay (record "s" {:on 1} [-3]) (record "p" {:on 2} [5 "10.00"]))
+        b (get-in r [:balances ["i" "w"]])]
+    (is (some? (:error r)) "the shortage is still reported")
+    (is (= 2 (:quantity b)))
+    (is (= 10.0000M (:average b)))))

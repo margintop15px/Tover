@@ -57,6 +57,12 @@
   (set (map :code (:problems review))))
 
 
+(defn- warned
+  {:malli/schema [:=> [:cat :map] [:set :any]]}
+  [review]
+  (set (map :code (:warnings review))))
+
+
 (def accepted-opening
   {:records [{:record-revision-id "r#1" :record-id "r"   :revision    1       :acceptance-id "a" :kind "opening" :occurred-at (day 1)
               :sequence           0     :cancelled false :recorded-at (day 1)}]
@@ -226,7 +232,7 @@
                                            :occurred-at        (day 10) :sequence  0   :cancelled false :recorded-at   (day 10)})
                     (update :lines conj {:record-line-id "s#1/0" :record-revision-id "s#1" :position 0 :stock-item-id "tee-m"
                                          :warehouse-id   "main"  :quantity-change    -5}))]
-    (is (= #{:negative-balance} (problems (review (facts [(assoc (correction "c" [["main" 3]] []) :occurred-at (day 5))] {:history history}) "c"))))))
+    (is (= #{:negative-balance} (warned (review (facts [(assoc (correction "c" [["main" 3]] []) :occurred-at (day 5))] {:history history}) "c"))))))
 
 
 (deftest count-needs-history
@@ -440,8 +446,10 @@
 
 (deftest sale-shortage-names-the-pair
   (let [result (review (facts [(operation "sale" "s" {} {:stock-item-id "tee-m" :quantity 6})] (assoc suppliers :history opened-5)) "s")]
-    (is (= #{:negative-balance} (problems result)))
-    (is (= ["tee-m" "main" (day 19)] ((juxt :stock-item-id :warehouse-id :occurred-at) (first (:problems result)))))))
+    (is (:valid? result))
+    (is (= [] (:problems result)))
+    (is (= #{:negative-balance} (warned result)))
+    (is (= ["tee-m" "main" (day 19)] ((juxt :stock-item-id :warehouse-id :occurred-at) (first (:warnings result)))))))
 
 
 (deftest backdated-sale-breaks-a-later-one
@@ -451,7 +459,7 @@
                     (update :lines conj {:record-line-id "s#1/0" :record-revision-id "s#1" :position 0 :stock-item-id "tee-m"
                                          :warehouse-id   "main"  :quantity-change    -4}))]
     (is (= #{:negative-balance}
-           (problems (review (facts [(operation "sale" "n" {:occurred-at (day 5)} {:stock-item-id "tee-m" :quantity 2})] (assoc suppliers :history history)) "n"))))))
+           (warned (review (facts [(operation "sale" "n" {:occurred-at (day 5)} {:stock-item-id "tee-m" :quantity 2})] (assoc suppliers :history history)) "n"))))))
 
 
 (deftest purchase-covers-a-pending-sale
@@ -511,7 +519,7 @@
       "a customer return enters at the average, whatever price it carries")
   (is (= [[3 300M]] (values (review (facts [(operation "supplier-return" "r" {:supplier-id "tex"} {:stock-item-id "tee-m" :quantity 2})] more) "r"))))
   (is (= #{:supplier-missing} (problems (review (facts [(operation "supplier-return" "r" {} {:stock-item-id "tee-m" :quantity 2})] more) "r"))))
-  (is (= #{:negative-balance} (problems (review (facts [(operation "supplier-return" "r" {:supplier-id "tex"} {:stock-item-id "tee-m" :quantity 6})] more) "r")))))
+  (is (= #{:negative-balance} (warned (review (facts [(operation "supplier-return" "r" {:supplier-id "tex"} {:stock-item-id "tee-m" :quantity 6})] more) "r")))))
 
 
 (def at-150
@@ -528,7 +536,7 @@
   (let [transfer #(operation "transfer" "t" {:from-warehouse-id "main" :to-warehouse-id "back"} {:stock-item-id "tee-m" :warehouse-id nil :quantity %})]
     (is (= [["tee-m" "back" 5 750M] ["tee-m" "main" 15 2250M]]
            (sort (cells (review (facts [(transfer 5)] (assoc more :history at-150)) "t")))))
-    (is (= #{:negative-balance} (problems (review (facts [(transfer 21)] (assoc more :history at-150)) "t"))))
+    (is (= #{:negative-balance} (warned (review (facts [(transfer 21)] (assoc more :history at-150)) "t"))))
     (is (= [[:entry-incomplete :to-warehouse-id]]
            (map (juxt :code :field) (:problems (review (facts [(assoc (transfer 5) :to-warehouse-id nil)] more) "t")))))))
 
@@ -542,7 +550,7 @@
         "two units share 120.00")
     (is (= #{:outputs-missing} (problems (review (facts [(operation "production" "m" {} {:stock-item-id "tee-m" :quantity 1 :side "input"})] more) "m"))))
     (is (= #{:inputs-missing} (problems (review (facts [(operation "production" "m" {} {:stock-item-id "mug-1" :quantity 1 :side "output"})] more) "m"))))
-    (is (= #{:negative-balance} (problems (review (facts [(made 1)] more) "m"))) "5 in stock, 12 needed")))
+    (is (= #{:negative-balance} (warned (review (facts [(made 1)] more) "m"))) "5 in stock, 12 needed")))
 
 
 (deftest defect-moves-to-the-counterpart
@@ -557,7 +565,7 @@
 (deftest write-off-at-the-average
   (let [write-off #(operation "write-off" "w" {:reason "lost"} {:stock-item-id "tee-m" :quantity %})]
     (is (= [[3 300M]] (values (review (facts [(write-off 2)] more) "w"))))
-    (is (= #{:negative-balance} (problems (review (facts [(write-off 6)] more) "w"))))
+    (is (= #{:negative-balance} (warned (review (facts [(write-off 6)] more) "w"))))
     (is (= #{:reason-missing} (problems (review (facts [(dissoc (write-off 2) :reason)] more) "w"))))))
 
 
@@ -579,11 +587,25 @@
                                          :warehouse-id   "main"  :quantity-change    -4}))
         f       #(facts [%] (assoc more :history history))]
     (is (= #{:negative-balance}
-           (problems (review (f (operation "transfer" "t" {:occurred-at (day 5) :from-warehouse-id "main" :to-warehouse-id "back"} {:stock-item-id "tee-m" :warehouse-id nil :quantity 2})) "t"))))
+           (warned (review (f (operation "transfer" "t" {:occurred-at (day 5) :from-warehouse-id "main" :to-warehouse-id "back"} {:stock-item-id "tee-m" :warehouse-id nil :quantity 2})) "t"))))
     (is (= #{:negative-balance}
-           (problems (review (f (operation "write-off" "w" {:occurred-at (day 5) :reason "lost"} {:stock-item-id "tee-m" :quantity 2})) "w"))))))
+           (warned (review (f (operation "write-off" "w" {:occurred-at (day 5) :reason "lost"} {:stock-item-id "tee-m" :quantity 2})) "w"))))))
 
 
 (deftest archived-transfer-warehouse-blocks
   (is (= #{:archived-reference}
          (problems (review (facts [(operation "transfer" "t" {:from-warehouse-id "main" :to-warehouse-id "old"} {:stock-item-id "tee-m" :warehouse-id nil :quantity 1})] more) "t")))))
+
+
+(deftest sale-without-stock-is-valid-with-warning
+  (let [result (review (facts [(operation "sale" "s" {} {:stock-item-id "mug-1" :quantity 3})] more) "s")]
+    (is (:valid? result) (pr-str (:problems result)))
+    (is (= [] (:problems result)))
+    (is (= [:negative-balance] (map :code (:warnings result))))
+    (is (= [-3] (map :quantity-after (:effects result))))))
+
+
+(deftest transfer-uncovered-source-warns
+  (let [result (review (facts [(operation "transfer" "t" {:from-warehouse-id "main" :to-warehouse-id "back"} {:stock-item-id "mug-1" :warehouse-id nil :quantity 2})] more) "t")]
+    (is (:valid? result) (pr-str (:problems result)))
+    (is (= [:negative-balance] (map :code (:warnings result))))))

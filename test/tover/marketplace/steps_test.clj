@@ -349,7 +349,7 @@
   (let [result (steps/classify (balance 2) posting-of-3)]
     (is (= "fix shortage" (:next-step result)))
     (is (false? (steps/eligible? (balance 2) posting-of-3)))
-    (is (= ["validation"] (:failing-conditions result)))))
+    (is (= [] (:failing-conditions result)) "a shortage only warns, so validation passes")))
 
 
 (deftest ozon-counted-differently
@@ -466,7 +466,7 @@
     (baselined) no-time-terminal ["completeness" "validation"]
     (aside) posting ["set aside"]
     (edited-conflict) posting ["member edit" "source conflict"]
-    (balance 2) posting ["validation"])
+    (balance 2) posting [])
   (testing "an archived item or warehouse"
     (is (= ["mapping" "validation"] (:failing-conditions (steps/classify (assoc-in (baselined) [:catalogue :warehouses 0 :status] "archived") posting))))))
 
