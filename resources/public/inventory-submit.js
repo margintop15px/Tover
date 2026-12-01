@@ -46,6 +46,7 @@ export class InventoryWorkbench extends HTMLElement {
     this.notice.setAttribute('role', status === 'Failed' ? 'alert' : 'status');
   }
   retryNotice(node, retry) {
+    node.setAttribute('role', 'alert');
     const button = element('button', { type: 'button', textContent: t('Retry') });
     button.addEventListener('click', retry);
     node.replaceChildren(document.createTextNode(`${t('Could not load stock.')} `), button);
@@ -218,7 +219,7 @@ export class InventoryWorkbench extends HTMLElement {
         this.leavePreview();
       }
       // A warning the review gave stays readable once the changes are saved.
-      this.setStatus('Saved', request.warnings ?? '');
+      this.setStatus('Saved', request.warnings ? `${t('Saved')}. ${request.warnings}` : '');
     } else {
       this.setStatus('Failed', response.message);
     }

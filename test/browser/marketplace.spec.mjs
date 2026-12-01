@@ -182,6 +182,10 @@ test('negative balance warns but submits', async ({ page }) => {
   await expect(grid(page).locator(`tr[data-row-id^="${sale}|"] .stock-finding-error`)).toHaveCount(0);
   await submit(page);
   expect(await pendingIds(page)).not.toContain(sale);
+  // The warning stays readable after saving, said as saved, not as a refusal.
+  const notice = page.locator('.operations-workbench .stock-notice');
+  await expect(notice).toHaveText(/^Saved\. Stock would go below zero\..* UTC\.$/);
+  await expect(notice).toHaveAttribute('role', 'status');
   // The accepted sale is a record on the Operations page, with its source badge.
   await expect.poll(() => workbench(page).evaluate((node, id) => node.model.rows.some(row => row.groupId === id), sale)).toBe(true);
   const record = await workbench(page).evaluate((node, id) => node.model.rows.find(row => row.groupId === id).id, sale);
