@@ -1250,8 +1250,8 @@
 
 
 (defn- fetch-item
-  "The open run of a connection with what the fetcher needs; nil without one. `:env` is nil only when the sealed key
-  is absent or cannot be decrypted."
+  "The open run of a connection with what the fetcher needs; nil without one. `:env` is nil only when the key has
+  expired, or the sealed key is absent or cannot be decrypted."
   {:malli/schema [:=> [:cat :map :map] [:maybe FetchItem]]}
   [{:keys [bel/system scope] :as context} connection]
   (let [marketplace  (get-in system [:resources :marketplace])
@@ -1261,8 +1261,10 @@
       {:workspace-id    (str workspace-id)
        :run             run
        :positions       (runtime/coeffect ::connection-positions context {:connection-id (:connection-id connection)})
-       :env             (some->> (connector/api-key marketplace workspace-id (:secret-ref connection))
-                                 (ozon/env marketplace (:provider-account-id connection)))
+       ;; An expired key is rejected before Ozon is asked: Ozon answers it with 403, which would strike off every domain.
+       :env             (when-not (some-> (instant (:key-expires-at connection)) (.isBefore (Instant/now)))
+                          (some->> (connector/api-key marketplace workspace-id (:secret-ref connection))
+                                   (ozon/env marketplace (:provider-account-id connection))))
        :attempts        (:attempts marketplace)
        :known-orders    #(known-orders context (:connection-id connection))
        :stored-supplies #(stored-supplies context (:connection-id connection) %)

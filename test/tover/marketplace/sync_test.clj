@@ -1937,6 +1937,31 @@
             (is (= [["failed" "rejected"] ["failed" "rejected"]] (states)))))))))
 
 
+(deftest an-expired-key-rejects-the-credentials-without-calling-ozon
+  (support/with-store
+    (fn [repo _]
+      (let [calls       (atom 0)
+            marketplace {:verify (constantly nil) :repo repo :key key-bytes :pacer (atom {})
+                         :post   (fn [path body _] (swap! calls inc) (update (ozon path body) :body json/write-json-str))}
+            system      (support/bel-system {:repo repo :marketplace marketplace})
+            ctx         (assoc (context system) :scope scope)
+            row         #(runtime/read-model ctx ::connections/connections {:connection-id c})]
+        (runtime/execute! ctx ::stores/register-store {:command-id "st1" :input {:store-id "s" :name "Ozon shop"}})
+        (runtime/execute! ctx ::connections/connect-marketplace-account
+                          {:command-id c
+                           :input      {:connection-id        c :store-id "s" :provider "ozon" :client-id "123"
+                                        :secret-ref           (connector/store-secret! marketplace workspace "123")
+                                        :verification-outcome "verified" :account-currency             "RUB"
+                                        :key-expires-at       "2020-01-01T00:00:00Z" :readable-domains ["products" "supplies"]}})
+        (runtime/execute! ctx ::sync/start-marketplace-sync
+                          {:command-id "R1" :input {:attempt-id "R1" :run-id "R1" :connection-id c :trigger "member"}})
+        (is (= [nil] (map :env (runtime/coeffect ::sync/runs-to-fetch {:bel/system system} {}))))
+        (dotimes [_ 3] (runtime/run-processors! system))
+        (is (= ["failed" "rejected"] ((juxt :run-state :credentials-state) (row))))
+        (is (= "products supplies" (:readable-domains (row))) "an expired key strikes off no data")
+        (is (zero? @calls))))))
+
+
 (deftest parts-of-a-figure-add-up-through-the-store
   (support/with-store
     (fn [repo _]
