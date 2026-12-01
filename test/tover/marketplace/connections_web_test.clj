@@ -383,6 +383,15 @@
           (is (str/includes? html "API key expires") "the key's expiry is shown"))))))
 
 
+(deftest an-expiring-key-is-warned-about
+  (let [now  (java.time.Instant/parse "2026-12-01T12:00:00Z")
+        html #(str (web/key-expiry-warning (some-> % java.time.Instant/parse) now))]
+    (is (= "" (html nil)))
+    (is (= "" (html "2026-12-09T12:00:00Z")) "more than a week ahead")
+    (is (str/includes? (html "2026-12-07T12:00:00Z") "expires soon"))
+    (is (str/includes? (html "2026-11-28T12:35:00Z") "has expired"))))
+
+
 (deftest status-links-to-operations
   (with-context
     (fn [ctx _]

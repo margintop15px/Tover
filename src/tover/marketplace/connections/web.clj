@@ -20,7 +20,8 @@
     [tover.shared.schema :as schema]
     [tover.shared.ui.forms :refer [form]])
   (:import
-    [clojure.lang ExceptionInfo]))
+    [clojure.lang ExceptionInfo]
+    [java.time Duration Instant]))
 
 
 (def problems
@@ -249,6 +250,23 @@
    "rfbs-returns" "rFBS returns" "supplies"              "Supplies"              "removals"        "Removals"})
 
 
+(def key-warning-period
+  "How long before the API key expires the connection page warns."
+  (Duration/ofDays 7))
+
+
+(defn key-expiry-warning
+  "A warning when the API key expires within `key-warning-period` or has expired; nil otherwise."
+  {:malli/schema [:=> [:cat [:maybe :any] :any] [:maybe schema/Hiccup]]}
+  [^Instant expires-at ^Instant now]
+  (when (and expires-at (.isBefore expires-at (.plus now ^Duration key-warning-period)))
+    [:p.management-section.key-warning {:role "alert"}
+     (if (.isAfter now expires-at)
+       (i18n/t "The API key has expired. Replace the credentials to resume the sync.")
+       (i18n/t "The API key expires soon. Replace the credentials before then so the sync keeps running."))
+     " " (team/moment expires-at)]))
+
+
 (defn- action-form
   {:malli/schema [:=> [:cat :map :qualified-keyword :string :string] schema/Hiccup]}
   [request action label connection-id]
@@ -307,6 +325,7 @@
                 [:p (i18n/t "Paused by {name}" {:name (or (get-in paused [:paused-by :display-name]) (i18n/t "Unavailable user"))})
                  " " (team/moment (:paused-at paused))]
                 (when (:can-resume? paused) [:div.management-buttons (action-form request ::resume (i18n/t "Resume") connection-id)])])
+             (key-expiry-warning (:key-expires-at status) (Instant/now))
              (when (:currency-notice? status)
                [:p.management-section {:role "status"}
                 (i18n/t "The seller account uses {account} and the workspace uses {workspace}. Imported prices and costs are left blank."
