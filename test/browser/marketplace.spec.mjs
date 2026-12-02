@@ -131,7 +131,9 @@ test('pick an existing product for an unrecognised row', async ({ page }) => {
   await preview(page, [unknown]);
   const peeler = line(unknown, '2');
   const choice = await editor(page, peeler, 'item', '.inventory-goods-choice');
-  await expect(choice.locator('option').filter({ hasText: 'Teapot' })).toHaveCount(1);
+  await expect(choice.locator('option').filter({ hasText: /^Teapot$/ })).toHaveCount(1);
+  // Round 2: the product itself is offered as a new variant too.
+  await expect(choice.locator('option').filter({ hasText: /^Teapot — new variant$/ })).toHaveCount(1);
   await choice.selectOption({ label: 'Teapot' });
   await idle(page);
   await expect(cell(page, peeler, 'product')).toHaveText('Teapot');
