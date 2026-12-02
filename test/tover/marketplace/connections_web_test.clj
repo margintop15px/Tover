@@ -531,7 +531,7 @@
   (with-context
     (fn [ctx _]
       (accept! ctx (act ctx ::web/connect connect-form))
-      (let [details (re-find #"<details[^>]*>" (page ctx ::web/connection {:connection-id "c-1"}))]
+      (let [details (re-find #"<details[^>]*replace-credentials[^>]*>" (page ctx ::web/connection {:connection-id "c-1"}))]
         (is (str/includes? details "data-preserve-attr=\"open\""))
         (testing "a morph from the list or from another connection must not match it"
           (is (str/includes? details "id=\"replace-credentials-c-1\""))
