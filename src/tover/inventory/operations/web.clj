@@ -642,7 +642,7 @@
   entry's source operation, a `move:` entry's connection. A detected move adds the snapshots it was found between
   (`moves` by entry id, from `Detected Move Proposed`); an import its `import-note` (`imports` by entry id)."
   {:malli/schema [:=> [:cat :map [:maybe :map]] [:maybe :map]]}
-  [{:keys [sources moves imports]} {:keys [entry-id] :as entry}]
+  [{:keys [sources moves imports]} {:keys [entry-id]}]
   (when-let [connection-id (cond (provenance/move-entry-id? entry-id) (provenance/move-connection entry-id)
                                  (provenance/import-entry-id? entry-id) (source-connection sources (provenance/import-source entry-id))
                                  (provenance/correction-entry-id? entry-id) (source-connection sources (provenance/correction-source entry-id)))]
