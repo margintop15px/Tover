@@ -392,6 +392,21 @@
     (is (str/includes? (html "2026-11-28T12:35:00Z") "has expired"))))
 
 
+(deftest coverage-is-collapsed
+  (with-context
+    (fn [ctx _]
+      (accept! ctx (act ctx ::web/connect connect-form))
+      (let [html (page ctx ::web/connection {:connection-id "c-1"})]
+        (is (re-find #"<details class=\"management-disclosure coverage\"><summary>Not synced yet</summary>" html)
+            "closed, with a summary before any sync"))))
+  (is (= "2 of 15 unavailable" (web/coverage-summary [{:readable? false} {:readable? false}] 15)))
+  (is (= ["Covered until" " " [:time {:datetime "2026-11-26T12:16:00Z"}]]
+         (update (vec (web/coverage-summary [{:readable? true :covered-until (java.time.Instant/parse "2026-11-26T12:16:00Z")}
+                                             {:readable? true :covered-until (java.time.Instant/parse "2026-11-28T12:16:00Z")}
+                                             {:readable? true}] 3))
+                 2 #(subvec % 0 2)))))
+
+
 (deftest status-links-to-operations
   (with-context
     (fn [ctx _]

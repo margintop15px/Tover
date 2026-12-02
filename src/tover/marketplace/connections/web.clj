@@ -267,6 +267,18 @@
      " " (team/moment expires-at)]))
 
 
+(defn coverage-summary
+  "The collapsed coverage table's summary: how many domains the key cannot read, else the oldest covered-until,
+  else that nothing was synced yet."
+  {:malli/schema [:=> [:cat [:sequential :map] :int] [:or :string [:sequential :any]]]}
+  [domains total]
+  (let [unavailable (count (remove :readable? domains))
+        oldest      (first (sort (keep :covered-until (filter :readable? domains))))]
+    (cond (pos? unavailable) (i18n/t "{n} of {total} unavailable" {:n unavailable :total total})
+          oldest (list (i18n/t "Covered until") " " (team/moment oldest))
+          :else (i18n/t "Not synced yet"))))
+
+
 (defn- action-form
   {:malli/schema [:=> [:cat :map :qualified-keyword :string :string] schema/Hiccup]}
   [request action label connection-id]
@@ -346,15 +358,17 @@
                                            (when (and can-manage? (= "active" (:sync-state status)))
                                              (action-form request ::pause (i18n/t "Pause") connection-id))])]
                  (when (seq buttons) (into [:div.management-buttons] buttons))))
-             [:div.management-section.management-table-wrap
-              [:table.management-table
-               [:thead [:tr [:th {:scope "col"} (i18n/t "Data")] [:th {:scope "col"} (i18n/t "Covered until")]]]
-               (into [:tbody]
-                     (for [{:keys [domain readable? covered-until]} (:domains status)]
-                       [:tr [:td (i18n/t (domain-labels domain))]
-                        [:td (cond (not readable?) (i18n/t "Unavailable for this API key")
-                                   covered-until (team/moment covered-until)
-                                   :else (i18n/t "Not yet"))]]))]]
+             [:details.management-disclosure.coverage
+              [:summary (coverage-summary (:domains status) (count (:domains status)))]
+              [:div.management-section.management-table-wrap
+               [:table.management-table
+                [:thead [:tr [:th {:scope "col"} (i18n/t "Data")] [:th {:scope "col"} (i18n/t "Covered until")]]]
+                (into [:tbody]
+                      (for [{:keys [domain readable? covered-until]} (:domains status)]
+                        [:tr [:td (i18n/t (domain-labels domain))]
+                         [:td (cond (not readable?) (i18n/t "Unavailable for this API key")
+                                    covered-until (team/moment covered-until)
+                                    :else (i18n/t "Not yet"))]]))]]]
              (when can-manage?
                (list
                  ;; The refresh keeps it open or closed; the id keeps that from reaching another connection's page.
