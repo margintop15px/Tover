@@ -1655,12 +1655,14 @@
             (is (contains? (runtime/coeffect ::sync/existing in-scope {:connection-id c :observations [posting]}) (str c ":fbs:1"))
                 "a posting's warehouse is loaded to tell FBS from rFBS")))
 
-        (testing "only a handed-over posting is complete"
+        (testing "only a handed-over posting, or a supply Ozon completed, is complete"
           (let [operations (operations)]
             (is (= {"fbs-posting" 3 "fbo-posting" 3 "return" 1 "rfbs-return" 1 "supply" 1 "removal" 2} (frequencies (map :kind operations)))
                 "every kind")
             (is (= #{["fbs-posting" "S-1" "2026-11-21T10:00:00Z" "2026-11-21T10:00:00Z" (str c ":fbs:1")]
-                     ["fbo-posting" "F-1" "2026-11-21T09:00:00Z" "2026-11-21T09:00:00Z" (str c ":fbo:77")]}
+                     ["fbo-posting" "F-1" "2026-11-21T09:00:00Z" "2026-11-21T09:00:00Z" (str c ":fbo:77")]
+                     ;; Board 2026-12-02: a completed supply happened at the order's last state change.
+                     ["supply" "600" "2026-12-01T23:44:38.338631Z" nil (str c ":supply-origin:2")]}
                    (set (map (juxt :kind :source-id :occurred-at :handed-over-at :from-warehouse) (filter :complete operations)))))
             (is (every? #(seq (json/read-json (:missing %))) (remove :complete operations)) "any other says what is missing")
             (is (= [["fbo" true "[\"receiving warehouse\"]"]]
