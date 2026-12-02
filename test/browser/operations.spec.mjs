@@ -557,3 +557,29 @@ test('a check answer never disturbs the cell being typed', async ({ page }) => {
   await discardAll(page, [entry]);
   expect(errors).toEqual([]);
 });
+
+test('editing keeps row order', async ({ page }) => {
+  page.on('dialog', dialog => dialog.accept());
+  await signIn(page);
+  await page.goto('/operations');
+  const grid = page.locator('#operations-grid');
+  await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
+  await page.locator('.stock-pending-filter').click();
+  await idle(page, 'operations-workbench');
+  const mine = [];
+  for (let n = 0; n < 3; n++) mine.push((await addOperation(page, 'purchase')).group.slice(0, -1));
+  const order = () => grid.evaluate((node, mine) => [...new Set(node.model.rows.map(row => row.groupId))].filter(id => mine.includes(id)), mine);
+  const before = await order();
+  expect(before).toHaveLength(3);
+  // The second row's date would sort it first; while editing, it stays second.
+  await type(page, `${before[1]}|`, 'occurred-at', '2000-01-02T10:00');
+  await expect.poll(() => grid.evaluate((node, id) => node.model.pending.find(entry => entry['entry-id'] === id)?.revision, before[1])).toBeGreaterThan(1);
+  expect(await order()).toEqual(before);
+  // Leaving and entering Preview again takes the server's order.
+  await page.locator('.stock-pending-filter').click();
+  await idle(page, 'operations-workbench');
+  await page.locator('.stock-pending-filter').click();
+  await idle(page, 'operations-workbench');
+  expect((await order())[0]).toBe(before[1]);
+  await discardAll(page, mine);
+});

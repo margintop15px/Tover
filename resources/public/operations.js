@@ -196,8 +196,36 @@ class OperationsWorkbench extends InventoryWorkbench {
       return { ...row, cells };
     }) };
   }
+  // While the same view refreshes, operations already shown keep their place; a new one goes after its server
+  // neighbour. Submit, Preview, mode, sort, filter or source changes and reloads take the server's order.
+  steady(model) {
+    const key = JSON.stringify([this.scope, this.mode, this.order, this.source]);
+    const blocks = [];
+    model.rows.forEach((row, y) => {
+      const last = blocks[blocks.length - 1];
+      if (last && last.id === row.groupId) last.rows.push(row); else blocks.push({ id: row.groupId, start: y, rows: [row] });
+    });
+    const shown = key === this.orderKey ? this.groupOrder : null;
+    this.orderKey = key;
+    if (shown) {
+      const known = blocks.filter(block => shown.has(block.id)).sort((a, b) => shown.get(a.id) - shown.get(b.id));
+      blocks.forEach((block, i) => {
+        if (shown.has(block.id)) return;
+        known.splice(i ? known.indexOf(blocks[i - 1]) + 1 : 0, 0, block);
+      });
+      blocks.splice(0, blocks.length, ...known);
+    }
+    this.groupOrder = new Map(blocks.map((block, i) => [block.id, i]));
+    if (!shown) return model;
+    const rows = [], merges = [];
+    blocks.forEach((block, n) => {
+      for (const merge of model.merges ?? []) if (merge.row >= block.start && merge.row < block.start + block.rows.length) merges.push({ ...merge, row: merge.row - block.start + rows.length });
+      rows.push(...block.rows.map(row => ({ ...row, groupIndex: n })));
+    });
+    return { ...model, rows, merges };
+  }
   showModel(model) {
-    this.model = model;
+    this.model = model = this.steady(model);
     if (!this.scope.pending) { this.choices.clear(); this.marks = new Map(); this.checkKey = null; this.checkRequest = null; clearTimeout(this.checkTimer); clearTimeout(this.heldCheck); }
     this.selected = this.scope.pending ? this.chosen(model) : null;
     if (!this.pending && !this.queued.size) this.amending.clear();
