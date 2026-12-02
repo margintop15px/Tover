@@ -342,25 +342,46 @@
 
 
 (deftest picked-product-registers-the-variant
-  (doseq [[label expected] [["pot" (str "item:" teapot "/1")] ["red" "red"]]]
+  ;; Board 17, 2026-12-02: a label the product has is that item only when the articles match too.
+  (doseq [[label article expected] [["pot" "TP-1" (str "item:" teapot "/1")] [" RED " nil "red"]]]
     (support/with-store
       (fn [repo _]
         (let [{:keys [ctx] :as setup} (setup! repo)
               entry                   (provenance/import-entry-id teapot)]
           (unknown-teapot! setup)
           (testing (str "Round 2 · Given the member picked product Mug for the Teapot listing, variant " label)
-            (let [line (-> (pending-line ctx teapot) (dissoc :product-name) (assoc :product-id "mug" :variant-label label :article "TP-1"))]
+            (let [line (cond-> (-> (pending-line ctx teapot) (dissoc :product-name :article) (assoc :product-id "mug" :variant-label label))
+                         article (assoc :article article))]
               (save! ctx entry 1 {:occurred-at "2026-11-10T09:00:00Z" :lines [line]})))
-          (let [events (accept! ctx (str "acc-" label) teapot)]
-            (testing "no product is registered; a new label registers the item under Mug, a taken one is that item"
+          (let [events (accept! ctx (str "acc-" (str/trim label)) teapot)]
+            (testing "no product is registered; a new label registers the item under Mug, a taken one with the same article is that item"
               (is (empty? (of-type events :tover.catalogues.products.model/product-registered)))
-              (is (= (if (= "red" label) [] [[expected "mug" label]])
+              (is (= (if (= "red" expected) [] [[expected "mug" label]])
                      (map (comp (juxt :stock-item-id :product-id :variant-label) :data)
                           (of-type events :tover.inventory.stock-items.model/stock-item-registered)))))
             (testing "and the listing is mapped to it"
               (is (= [[(str c ":300") expected]]
                      (map (comp (juxt :external-product-id :stock-item-id) :data)
                           (of-type events :tover.marketplace.products.model/external-product-mapped)))))))))))
+
+
+(deftest a-taken-variant-with-another-article-blocks
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx] :as setup} (setup! repo)
+            entry                   (provenance/import-entry-id teapot)]
+        (unknown-teapot! setup)
+        (testing "Board 17, 2026-12-02 · Given Mug's variant red (no article) picked for a listing with article TP-1"
+          (let [line (-> (pending-line ctx teapot) (dissoc :product-name) (assoc :product-id "mug" :variant-label "red" :article "TP-1"))]
+            (save! ctx entry 1 {:occurred-at "2026-11-10T09:00:00Z" :lines [line]})))
+        (let [{:keys [problems valid? registrations]} (review-of ctx teapot)]
+          (testing "the review blocks the line on its variant, naming the existing item and its article"
+            (is (not valid?))
+            (is (= [{:entry-id entry :line-id (str teapot "/1") :field :variant-label :code :variant-article-differs :stock-item-id "red" :article ""}]
+                   (filterv #(= :variant-article-differs (:code %)) problems)))
+            (is (not-any? #(= :stock-item (:type %)) registrations) "no stock item is registered"))
+          (is (= [:validation "This variant exists with another article. Pick that stock item, or rename the variant."]
+                 (acceptance/rejection :variant-article-differs))))))))
 
 
 (deftest picked-item-changes-mapping

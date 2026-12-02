@@ -342,8 +342,20 @@
                           made        (when-not (:stock-item-id line) (named ctx :product (:product-name line)))
                           product     (or (get-in label [:product (or (:product-id i) (:product-id line))]) (:text made) (:product-name line) "")
                           variant     (if (and preview? (:product-id line) (not (:stock-item-id line)))
-                                        ;; Round 2: a new variant of a picked product; the member may rename it.
-                                        (will-create {:value (or (:variant-label line) "") :editor {:type "text"} :target (t "variant-label")} true)
+                                        ;; Round 2: a variant of a picked product; the member may rename it. Board 17, 2026-12-02: a
+                                        ;; label the product has is that item, on an imported line only with the same article.
+                                        (let [cell  {:value (or (:variant-label line) "") :editor {:type "text"} :target (t "variant-label")}
+                                              same  (some #(when (and (= "active" (:status %)) (= (:product-id line) (:product-id %))
+                                                                      (some-> (acceptance/text-key (:variant-label line)) (= (acceptance/text-key (:variant-label %)))))
+                                                             %)
+                                                          (:stock-items catalogue))
+                                              have  (or (some-> (:article same) str/trim) "")
+                                              other (and same (str/starts-with? (str entry) "import:") (not= have (or (some-> (:article line) str/trim) "")))]
+                                          (cond (nil? same) (will-create cell true)
+                                                other (assoc (add-class cell "stock-finding stock-finding-error")
+                                                             :title (i18n/t "{item} already has article {article}. Pick that stock item, or rename the variant."
+                                                                            {:item (get-in label [:item (:stock-item-id same)] (:variant-label same)) :article have}))
+                                                :else cell))
                                         {:value (or (:variant-label i) (:variant-label line) "") :readOnly true})
                           leaving     (into [(thumb ctx line
                                                     (will-create {:value       name :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")

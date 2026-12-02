@@ -662,6 +662,9 @@
           ;; The rule names the Tover warehouse another Ozon warehouse already maps to.
           (= :fbo-warehouse-taken code) (i18n/t "Already used for another Ozon warehouse: {warehouse}."
                                                 {:warehouse (get (:warehouse names) (:warehouse-id p) (:warehouse-id p))})
+          ;; Board 17, 2026-12-02: names the existing variant and its article.
+          (= :variant-article-differs code) (i18n/t "{item} already has article {article}. Pick that stock item, or rename the variant."
+                                                    {:item (get (:item names) (:stock-item-id p) (:stock-item-id p)) :article (:article p "")})
           (get (:entry names) (:entry-id p)) (str (get (:entry names) (:entry-id p)) ": " text)
           :else text)))))
 

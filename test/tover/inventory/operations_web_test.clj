@@ -666,6 +666,27 @@
       (is (:readOnly (cell-at model "p|p-0" "item")) "a picked stock item's variant stays read-only"))))
 
 
+(deftest an-existing-variant-shows-in-the-item-cell
+  (let [line-id (:line-id (first (:lines import-unknown)))
+        row     (str (:entry-id import-unknown) "|" line-id)
+        cell    (fn [label article]
+                  (let [line (cond-> (-> (first (:lines import-unknown)) (dissoc :product-name :article) (assoc :product-id "tee" :variant-label label))
+                               article (assoc :article article))]
+                    (cell-at (connected {:pending [(assoc import-unknown :lines [line])] :preview? true}) row "item")))
+        created #(boolean (re-find #"operations-will-create" (str (:className %))))]
+    (testing "Board 17, 2026-12-02 · label and article match: the existing variant, nothing created"
+      (let [c (cell " m " "T-100")]
+        (is (not (created c)))
+        (is (not (re-find #"stock-finding" (str (:className c)))))
+        (is (= "text" (get-in c [:editor :type])) "still renamable")))
+    (testing "label matches, article differs: marked, naming the existing variant's article"
+      (let [c (cell "M" "F-1")]
+        (is (not (created c)))
+        (is (re-find #"stock-finding" (str (:className c))))
+        (is (= "T-shirt / M already has article T-100. Pick that stock item, or rename the variant." (:title c)))))
+    (is (created (cell "L" "F-1")) "no match: will be created")))
+
+
 (deftest the-listing-facts-come-from-the-server-only
   (testing "Review fix · values a client sent are dropped; the listing's barcodes stay separate, zeros left out"
     (is (= {"field" "item" "listing-article" "beret-ol" "listing-barcodes" "4600000000011,4600000000028"}

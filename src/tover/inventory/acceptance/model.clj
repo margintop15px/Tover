@@ -181,7 +181,8 @@
     (mapv (fn [{:keys [stock-item-id] :as line}]
             (cond
               stock-item-id line
-              (items (variant line)) (assoc line :stock-item-id (items (variant line)))
+              ;; Board 17, 2026-12-02: a picked product's existing label; the review checks its article.
+              (items (variant line)) (assoc line :stock-item-id (items (variant line)) :matched-variant? true)
               :else (assoc line :stock-item-id (str "item:" (new-items (variant line))) :new-item? true)))
           resolved)))
 
@@ -470,7 +471,16 @@
                        :let [status-of (get-in status [index (get line id-key)])]
                        :when (and (false? (get line new?)) (= "archived" status-of))]
                    {:entry-id (:entry-id line) :line-id (:line-id line) :field field :code :archived-reference})
-        blocked  (distinct (concat amended blocked named))
+        ;; Board 17, 2026-12-02: on an imported line, a picked product's existing variant is that item only when the
+        ;; articles match too (trimmed; both blank match); otherwise the member picks the item or renames the variant.
+        article  #(or (some-> % str/trim) "")
+        variants (for [line  lines
+                       :when (and (:matched-variant? line) (str/starts-with? (str (:entry-id line)) "import:"))
+                       :let  [have (article (:article (some #(when (= (:stock-item-id line) (:stock-item-id %)) %) (:stock-items facts))))]
+                       :when (not= have (article (:article line)))]
+                   {:entry-id      (:entry-id line)      :line-id (:line-id line) :field :variant-label :code :variant-article-differs
+                    :stock-item-id (:stock-item-id line) :article have})
+        blocked  (distinct (concat amended blocked named variants))
         usable   (if (seq blocked) [] lines)
         changes  (if (seq blocked) [] (picked-changes picked))
         proposed (tentative (if (seq blocked) [] sellers) usable order now)
@@ -560,37 +570,38 @@
 
 (def rejection
   "Review problem code to the `Accept Reviewed Inventory Changes` rejection it raises."
-  {:entry-changed         [:review-outdated "The selection changed since the review. Review it again."]
-   :entry-incomplete      [:review-outdated "A selected entry is incomplete. Review it again."]
-   :future-occurrence     [:future-occurrence "An occurrence time is later than now."]
-   :second-opening        [:second-opening "This stock item already has an opening in this warehouse."]
-   :opening-not-first     [:second-opening "An opening must come first in its stock timeline."]
-   :uniqueness-conflict   [:uniqueness-conflict "A barcode or article belongs to another product."]
-   :duplicate-variant     [:uniqueness-conflict "This product already has a stock item with this variant."]
-   :unknown-unit          [:validation "Choose a unit from the list."]
-   :supplier-missing      [:validation "Choose a supplier."]
-   :lines-missing         [:validation "Add at least one line."]
-   :reason-missing        [:validation "Enter a reason."]
-   :inputs-missing        [:validation "Add at least one input."]
-   :outputs-missing       [:validation "Add at least one output."]
-   :side-missing          [:validation "Choose input or output."]
-   :direction-missing     [:validation "Choose received or paid."]
-   :counterparty-missing  [:validation "Choose a supplier or store."]
-   :amount-missing        [:validation "Enter an amount above 0."]
-   :supplier-name-taken   [:supplier-name-taken "A supplier with this name already exists."]
-   :archived-reference    [:archived-reference "Restore the archived record first."]
-   :target-not-current    [:target-not-current "This operation changed since it was loaded. Review the latest values."]
-   :already-cancelled     [:already-cancelled "This operation is already cancelled."]
-   :count-without-history [:validation "This stock has no history here. Declare opening stock first."]
-   :unit-required         [:validation "Set the stock item's unit first."]
-   :order-required        [:order-required "Entries for the same stock at the same second need an order."]
-   :unit-locked           [:unit-locked "The unit is fixed once the item has stock history."]
-   :field-conflict        [:field-conflict "Two selected entries change the same stock item field."]
-   :move-conflict         [:move-conflict "The move would make a value belong to two products."]
-   :restore-needs-product [:restore-needs-product "Restore the product first."]
-   :archive-blocked       [:archive-blocked "The item has stock or other pending work."]
-   :fbo-warehouse-taken   [:validation "Already used for another Ozon warehouse."]
-   :already-accepted      [:already-accepted "This operation is already accepted."]})
+  {:entry-changed           [:review-outdated "The selection changed since the review. Review it again."]
+   :entry-incomplete        [:review-outdated "A selected entry is incomplete. Review it again."]
+   :future-occurrence       [:future-occurrence "An occurrence time is later than now."]
+   :second-opening          [:second-opening "This stock item already has an opening in this warehouse."]
+   :opening-not-first       [:second-opening "An opening must come first in its stock timeline."]
+   :uniqueness-conflict     [:uniqueness-conflict "A barcode or article belongs to another product."]
+   :duplicate-variant       [:uniqueness-conflict "This product already has a stock item with this variant."]
+   :unknown-unit            [:validation "Choose a unit from the list."]
+   :supplier-missing        [:validation "Choose a supplier."]
+   :lines-missing           [:validation "Add at least one line."]
+   :reason-missing          [:validation "Enter a reason."]
+   :inputs-missing          [:validation "Add at least one input."]
+   :outputs-missing         [:validation "Add at least one output."]
+   :side-missing            [:validation "Choose input or output."]
+   :direction-missing       [:validation "Choose received or paid."]
+   :counterparty-missing    [:validation "Choose a supplier or store."]
+   :amount-missing          [:validation "Enter an amount above 0."]
+   :supplier-name-taken     [:supplier-name-taken "A supplier with this name already exists."]
+   :archived-reference      [:archived-reference "Restore the archived record first."]
+   :target-not-current      [:target-not-current "This operation changed since it was loaded. Review the latest values."]
+   :already-cancelled       [:already-cancelled "This operation is already cancelled."]
+   :count-without-history   [:validation "This stock has no history here. Declare opening stock first."]
+   :unit-required           [:validation "Set the stock item's unit first."]
+   :order-required          [:order-required "Entries for the same stock at the same second need an order."]
+   :unit-locked             [:unit-locked "The unit is fixed once the item has stock history."]
+   :field-conflict          [:field-conflict "Two selected entries change the same stock item field."]
+   :move-conflict           [:move-conflict "The move would make a value belong to two products."]
+   :restore-needs-product   [:restore-needs-product "Restore the product first."]
+   :archive-blocked         [:archive-blocked "The item has stock or other pending work."]
+   :fbo-warehouse-taken     [:validation "Already used for another Ozon warehouse."]
+   :variant-article-differs [:validation "This variant exists with another article. Pick that stock item, or rename the variant."]
+   :already-accepted        [:already-accepted "This operation is already accepted."]})
 
 
 (defn- registration-events

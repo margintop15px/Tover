@@ -543,6 +543,12 @@
     (is (= ["c" "correction"] [(get-in shop [:target :entry]) (get-in shop [:target :values "kind"])]) "typing there edits the count")))
 
 
+(deftest a-taken-variant-names-its-article
+  (is (= "T-shirt / M already has article T-100. Pick that stock item, or rename the variant."
+         (web/problem-message {:entry-id "e" :line-id "l" :code :variant-article-differs :stock-item-id "tee-m" :article "T-100"}
+                              {:item {"tee-m" "T-shirt / M"}}))))
+
+
 (deftest a-product-linked-to-ozon-shows-its-thumbnail
   (let [model (web/stock-grid table {:mode "units" :entries opening :images {"tee-m" "https://cdn1.ozone.ru/tee.jpg"}})]
     (is (= "https://cdn1.ozone.ru/tee.jpg" (:image (column model "tee-m" "product")))))
