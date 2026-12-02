@@ -634,6 +634,38 @@
         "another edit keeps the Ozon warehouses")))
 
 
+(deftest a-product-pick-prefills-the-variant
+  (testing "Round 2 · the goods picker offers the product as a new variant besides its stock items"
+    (is (= [{:value "tee-m" :label "T-shirt / M · T-100"} {:value "product:tee" :label "T-shirt — new variant"}]
+           (:options (operations/item-options catalogue "T-s")))))
+  (let [line-id (:line-id (first (:lines import-unknown)))
+        pick    (fn [saved value & [listing]] (first (:lines (input (merge {"field" "item" "line-id" line-id "value" value} listing) saved))))
+        ozon    {"listing-article" "beret-ol" "listing-barcode" "460000"}
+        product (pick import-unknown "product:tee" ozon)]
+    (is (= {:line-id line-id :product-id "tee" :variant-label "beret-ol" :article "beret-ol" :barcodes ["460000"] :unit "pcs"
+            :warehouse-name "Хоругвино" :quantity "2"}
+           product)
+        "the Ozon article becomes the new variant; the Ozon name is gone")
+    (is (= {:line-id line-id :product-id "tee" :variant-label "F-1" :article "F-1" :barcodes ["4600000000099"] :unit "pcs"
+            :warehouse-name "Хоругвино" :quantity "2"}
+           (pick import-unknown "product:tee"))
+        "without listing facts the line's own article and barcodes stay")
+    (let [item  (pick (assoc import-unknown :lines [product]) "tee-m" ozon)
+          again (pick (assoc import-unknown :lines [item]) "product:tee" ozon)]
+      (is (= {:line-id line-id :stock-item-id "tee-m" :warehouse-name "Хоругвино" :quantity "2"} item) "a stock item clears the variant fields")
+      (is (= product again) "picking the product again refills them from the listing"))
+    (is (= "Berets" (:variant-label (first (:lines (input {"field" "variant-label" "line-id" line-id "value" "Berets"}
+                                                          (assoc import-unknown :lines [product]))))))
+        "the member may rename the variant")
+    (let [model (connected {:pending [purchase (assoc import-unknown :lines [product])] :preview? true})
+          row   (str (:entry-id import-unknown) "|" line-id)
+          cell  (cell-at model row "item")]
+      (is (= ["T-shirt" "beret-ol"] [(column model row "product") (:value cell)]))
+      (is (= ["text" "variant-label"] [(get-in cell [:editor :type]) (get-in cell [:target :field])]) "«Позиция» is editable")
+      (is (re-find #"operations-will-create" (:className cell)) "the variant will be created")
+      (is (:readOnly (cell-at model "p|p-0" "item")) "a picked stock item's variant stays read-only"))))
+
+
 (deftest the-source-select-is-one-node
   (let [options #(map (fn [[_ {:keys [value selected]} label]] [value selected label]) (drop 2 %))
         one     (operations/source-select {:connections [{:connection-id "c-1" :account-label "Shop"}] :source "imported"})

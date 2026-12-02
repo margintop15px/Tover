@@ -100,10 +100,19 @@
                   (:occurred-at saved) (assoc :occurred-at (str (:occurred-at saved)))
                   (pos? revision) (assoc :expected-revision revision))
         item    (fn [l]
-                  (let [id (or (:stock-item-id ((by :stock-item-id stock-items) value))
-                               (when value (let [r (references/resolve value catalogue)] (or (:stock-item-id r) r))))
-                        l  (dissoc l :stock-item-id :product-id :product-name :variant-label :article :barcodes :unit)]
-                    (cond (string? id) (cond-> (assoc l :stock-item-id id)
+                  (let [picked (some->> value (re-find #"^product:(.+)$") second)
+                        id     (or (:stock-item-id ((by :stock-item-id stock-items) value))
+                                   (when (and value (not picked)) (let [r (references/resolve value catalogue)] (or (:stock-item-id r) r))))
+                        was    l
+                        l      (dissoc l :stock-item-id :product-id :product-name :variant-label :article :barcodes :unit)]
+                    (cond picked
+                          ;; Round 2: a picked product takes the Ozon article as its new variant, never a guess.
+                          (let [article  (or (v "listing-article") (:article was))
+                                barcodes (or (some-> (v "listing-barcode") vector) (seq (:barcodes was)))]
+                            (cond-> (assoc l :product-id picked :unit (or (:unit was) "pcs"))
+                              article (assoc :variant-label article :article article)
+                              barcodes (assoc :barcodes (vec barcodes))))
+                          (string? id) (cond-> (assoc l :stock-item-id id)
                                          ;; An Ozon warehouse name is the line's warehouse until the member picks one.
                                          (and (not (some l [:warehouse-id :warehouse-name])) (not= "transfer" kind))
                                          (put :warehouse-id (or (when (= "output" (:side l)) (some #(when (= "input" (:side %)) (:warehouse-id %)) lines))
@@ -121,6 +130,7 @@
       "copy" (-> (dissoc entry :amends :cancel)
                  (assoc :occurred-at value :copies (v "copies") :lines (vec (map-indexed #(assoc %2 :line-id (str entry-id "-" %1)) lines))))
       "occurred-at" (put (assoc entry :lines lines) :occurred-at value)
+      "variant-label" (assoc entry :lines (change #(put % :variant-label value)))
       "reason" (put (assoc entry :lines lines) :reason value)
       "supplier" (let [typed (v "referenceName")
                        known (when typed (some #(when (and (active? %) (= (records/name-key typed) (records/name-key (:name %)))) (:supplier-id %)) suppliers))]
@@ -331,7 +341,10 @@
                           name        (or (get-in label [:item (:stock-item-id line)]) (:product-name line) "")
                           made        (when-not (:stock-item-id line) (named ctx :product (:product-name line)))
                           product     (or (get-in label [:product (or (:product-id i) (:product-id line))]) (:text made) (:product-name line) "")
-                          variant     {:value (or (:variant-label i) (:variant-label line) "") :readOnly true}
+                          variant     (if (and preview? (:product-id line) (not (:stock-item-id line)))
+                                        ;; Round 2: a new variant of a picked product; the member may rename it.
+                                        (will-create {:value (or (:variant-label line) "") :editor {:type "text"} :target (t "variant-label")} true)
+                                        {:value (or (:variant-label i) (:variant-label line) "") :readOnly true})
                           leaving     (into [(thumb ctx line
                                                     (will-create {:value       name                                                                                                     :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
                                                                   :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}
@@ -864,14 +877,16 @@
 
 
 (defn item-options
-  "Active stock items matching the typed text, for the goods editor."
+  "Active stock items, then products as `product:<id>` new variants, matching the typed text, for the goods editor."
   {:malli/schema [:=> [:cat [:maybe :map] :string] :map]}
   [catalogue text]
   (if-not catalogue
     {:status "failed" :options []}
     {:status  "ok"
-     :options (vec (for [{:keys [kind id label]} (references/suggest (if (str/blank? text) "" text) catalogue) :when (= "stock-item" kind)]
-                     {:value id :label label}))}))
+     :options (vec (for [{:keys [kind id label]} (references/suggest (if (str/blank? text) "" text) catalogue)]
+                     (if (= "product" kind)
+                       {:value (str "product:" id) :label (i18n/t "{product} — new variant" {:product label})}
+                       {:value id :label label})))}))
 
 
 (defview item-choices
@@ -911,6 +926,13 @@
         table                   (runtime/read-model context ::stock/stock-table {:hide-empty? true})
         values                  (update-keys values name)
         {:strs [amends copies]} (update-vals values not-empty)
+        ;; Round 2: a product picked on an imported line takes its Ozon listing's article and barcode.
+        listing                 (when (and (= "item" (get values "field")) (str/starts-with? (str (get values "value")) "product:"))
+                                  (get (:lines (web/read-or-nil context :tover.marketplace.operations.model/pending-import-listings {:entry-ids [entryId]}))
+                                       (get values "line-id")))
+        values                  (cond-> values
+                                  (not (str/blank? (:article listing))) (assoc "listing-article" (:article listing))
+                                  (not (str/blank? (:barcode listing))) (assoc "listing-barcode" (:barcode listing)))
         pending                 (fn [id] (some #(when (= id (:entry-id %)) %) (:entries (runtime/read-model context ::entries/pending-entries {}))))
         accepted                (fn [id] (some #(when (some (comp #{id} :record-revision-id) (cons % (:revisions %))) (movements/collapse % (:lines %)))
                                                (runtime/read-model context ::acceptance/accepted-operations {})))

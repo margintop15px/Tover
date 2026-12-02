@@ -341,6 +341,28 @@
                  (select-keys (pending-line ctx (str c ":fbs-posting:T2")) [:stock-item-id :warehouse-id :product-name :warehouse-name]))))))))
 
 
+(deftest picked-product-registers-the-variant
+  (doseq [[label expected] [["pot" (str "item:" teapot "/1")] ["red" "red"]]]
+    (support/with-store
+      (fn [repo _]
+        (let [{:keys [ctx] :as setup} (setup! repo)
+              entry                   (provenance/import-entry-id teapot)]
+          (unknown-teapot! setup)
+          (testing (str "Round 2 · Given the member picked product Mug for the Teapot listing, variant " label)
+            (let [line (-> (pending-line ctx teapot) (dissoc :product-name) (assoc :product-id "mug" :variant-label label :article "TP-1"))]
+              (save! ctx entry 1 {:occurred-at "2026-11-10T09:00:00Z" :lines [line]})))
+          (let [events (accept! ctx (str "acc-" label) teapot)]
+            (testing "no product is registered; a new label registers the item under Mug, a taken one is that item"
+              (is (empty? (of-type events :tover.catalogues.products.model/product-registered)))
+              (is (= (if (= "red" label) [] [[expected "mug" label]])
+                     (map (comp (juxt :stock-item-id :product-id :variant-label) :data)
+                          (of-type events :tover.inventory.stock-items.model/stock-item-registered)))))
+            (testing "and the listing is mapped to it"
+              (is (= [[(str c ":300") expected]]
+                     (map (comp (juxt :external-product-id :stock-item-id) :data)
+                          (of-type events :tover.marketplace.products.model/external-product-mapped)))))))))))
+
+
 (deftest picked-item-changes-mapping
   (support/with-store
     (fn [repo _]
