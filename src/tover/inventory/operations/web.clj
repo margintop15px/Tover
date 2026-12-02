@@ -312,7 +312,7 @@
                           t           #(assoc (target % line) :id (str gid "|" (:line-id line)))
                           out?        (or pair? (= "input" (:side line)))
                           in?         (= "output" (:side line))
-                          about       [{:value (or (:article i) "") :readOnly true}
+                          about       [{:value (or (:article i) (:article line) "") :readOnly true}
                                        {:value (or (i18n/unit-label (:unit i)) (:unit i) "") :readOnly true}]
                           units       (fn [cell sign] (if money?
                                                         {:value (money (when (and q p) (* q p)) currency) :readOnly true :className "inventory-cell-number"}
@@ -533,13 +533,14 @@
 
 
 (def ^:private column-labels
-  {"select"  ""        "actions" ""     "kind"      "Type"      "occurred-at" "Occurred at" "supplier" "Supplier"   "store"  "Store"  "reason" "Reason" "product" "Product" "item" "Stock item"
-   "article" "Article" "unit"    "Unit" "warehouse" "Warehouse" "quantity"    "Quantity"    "price"    "Unit price" "source" "Source"})
+  {"select"   ""         "actions"      ""        "kind"         "Type"         "occurred-at" "Occurred at" "supplier" "Supplier"   "store"  "Store"  "reason" "Reason" "product" "Product" "item" "Stock item"
+   "article"  "Article"  "unit"         "Unit"    "warehouse"    "Warehouse"    "quantity"    "Quantity"    "price"    "Unit price" "source" "Source"
+   "ozon-sku" "Ozon SKU" "ozon-barcode" "Barcode" "ozon-article" "Ozon article" "ozon-name"   "Ozon name"})
 
 
 (def ^:private column-widths
-  {"select"   40  "actions" 130 "kind"   150 "occurred-at" 180 "supplier" 150 "store" 140 "reason" 150 "product" 220 "item" 140 "article" 110 "unit" 90 "warehouse" 140
-   "quantity" 130 "price"   140 "source" 150})
+  {"select"   40  "actions" 130 "kind"   150 "occurred-at" 180 "supplier"     150 "store"        140 "reason"    150 "product" 220 "item" 140 "article" 110 "unit" 90 "warehouse" 140
+   "quantity" 130 "price"   140 "source" 150 "ozon-sku"    120 "ozon-barcode" 140 "ozon-article" 140 "ozon-name" 220})
 
 
 ;; Imported operations (board chapter 45 slice 5)
@@ -655,6 +656,23 @@
     (mapv (fn [row] (update row :cells #(vec (concat (subvec (vec %) 0 at) [(source-cell badge)] (subvec (vec %) at))))) rows)))
 
 
+(def ^:private ozon-columns
+  ["ozon-sku" "ozon-barcode" "ozon-article" "ozon-name"])
+
+
+(defn- with-listing
+  "An operation's rows with the Ozon listing's SKU, barcode, article and name before the actions cell; blank on rows
+  whose line names no listing (`listings`: line id -> fields)."
+  {:malli/schema [:=> [:cat [:sequential :map] [:maybe :map]] [:vector :map]]}
+  [rows listings]
+  (mapv (fn [{:keys [line] :as row}]
+          (let [l (get listings line)]
+            (update row :cells #(let [cells (vec %)]
+                                  (conj (into (pop cells) (for [k [:sku :barcode :article :name]] {:value (or (get l k) "") :readOnly true}))
+                                        (peek cells))))))
+        rows))
+
+
 (defn operations-grid
   "New pending operations first (oldest first), then accepted ones newest first, with their pending revisions and
   cancellations in place; in preview only pending ones, each with \"Include in submit\", and the accepted ones in
@@ -667,7 +685,7 @@
   (\"imported\" or a connection id) keeps only the operations of that source. `:imports` (import rows of the pending
   entries) note an imported row's proposal findings and the facts it still lacks on its source cell."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves imports] :as view}]
+  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves imports listings] :as view}]
   (let [origin    (by :record-id provenance)
         ctx       {:catalogue catalogue :currency currency             :label   (names catalogue)      :actors actors :provenance origin
                    :sources   sources :moves      (by :entry-id moves) :imports (by :entry-id imports)
@@ -679,7 +697,7 @@
         source    (when sources? source)
         mine      (filter #(or (contains? (set operation-kinds) (:kind %)) (and sources? (fix? %))) pending)
         heads     (concat (if preview? (take 2 group-columns) [(second group-columns)]) (when sources? extra-columns) (drop 2 group-columns))
-        keys      (vec (concat heads line-columns))
+        keys      (vec (concat heads (if sources? (concat (pop line-columns) ozon-columns [(peek line-columns)]) line-columns)))
         shared    (count heads)
         badge     (fn [{:keys [gid entry]}]
                     (or (connector-source ctx entry) (some-> (origin gid) (select-keys [:connection-id :connection-label]))))
@@ -689,7 +707,7 @@
         blocks    (arrange (for [g     (groups mine accepted below editing preview?)
                                  :let  [b (when sources? (badge g))]
                                  :when (of-source b)]
-                             (cond-> (group ctx g preview? money?) sources? (decorate b preview?)))
+                             (cond-> (group ctx g preview? money?) sources? (decorate b preview?) sources? (with-listing listings)))
                            keys view)
         ;; In Preview the page's selection check marks problems of the selected rows instead (Marketplace 7), stock
         ;; included. A field conflict across pending entries still marks every row; a name shared by several lines or
@@ -786,10 +804,14 @@
         ;; Unreadable, imported rows show their connection without their proposal's notes.
         imports   (when (seq sources)
                     (let [ids (filterv provenance/import-entry-id? (map :entry-id (:entries work)))]
-                      (when (seq ids) (:imports (web/read-or-nil context ::provenance/pending-imports {:entry-ids ids})))))]
+                      (when (seq ids) (:imports (web/read-or-nil context ::provenance/pending-imports {:entry-ids ids})))))
+        ;; Unreadable, imported rows show blank Ozon columns.
+        listings  (when (seq sources)
+                    (let [ids (filterv provenance/import-entry-id? (map :entry-id (:entries work)))]
+                      (when (seq ids) (:lines (web/read-or-nil context :tover.marketplace.operations.model/pending-import-listings {:entry-ids ids})))))]
     (when (and work catalogue accepted)
       (operations-grid (assoc view :catalogue catalogue :pending (:entries work) :findings (:findings work) :accepted accepted :currency currency
-                              :sources sources :source source :provenance origin :moves moves :imports imports
+                              :sources sources :source source :provenance origin :moves moves :imports imports :listings listings
                               :actors (into {} (map (juxt (comp str :actor) :actor-label))
                                             (actors/enrich context (map #(hash-map :actor %)
                                                                         (distinct (concat (keep :actor (mapcat :revisions accepted)) (keep :accepted-by origin)))))))))))

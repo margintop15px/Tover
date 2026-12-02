@@ -134,6 +134,38 @@
        :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})))
 
 
+(defn import-listings
+  "Marketplace 7 · the Ozon listing each line of the import entries `entry-ids` names, as `proposals/listing-fields`,
+  by line id; lines naming no single listing are left out."
+  {:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string :map]]}
+  [context entry-ids]
+  (let [operations (vals (sync/load-rows context ::sync/source-operations (mapv provenance/import-source (filter provenance/import-entry-id? entry-ids))))
+        listings   (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %})) (sort (set (map :connection-id operations))))
+        by-id      (into {} (map (juxt :external-product-id identity)) listings)
+        facts      {:products listings :operations (by-source operations)}]
+    (into {} (for [{:keys [source-operation-id] :as operation} operations
+                   [line-key {:keys [external-product-id]}]    (proposals/line-links facts operation)
+                   :let [listing (get by-id external-product-id)]
+                   :when listing]
+               [(str source-operation-id "/" line-key)
+                (proposals/listing-fields listing)]))))
+
+
+(defmethod runtime/coeffect ::import-listings
+  [_ context {:keys [entry-ids]}]
+  (if (seq entry-ids) (import-listings context entry-ids) {}))
+
+
+(defreadmodel pending-import-listings
+  ;; Marketplace 7 · the Ozon listing of each line of the given pending import entries: the Operations page's Ozon columns.
+  {:input  [:map [:entry-ids [:vector [:string {:max 800}]]]]
+   :output [:map [:lines [:map-of :string :map]]]
+   :policy ::records/workspace-member
+   :cofx   [[:lines ::import-listings (fn [_ input] input)]]}
+  [{:keys [lines]} _]
+  {:lines lines})
+
+
 (defmethod provenance/link-facts :imported-operations
   ;; Marketplace 7: what acceptance needs to save the links of the selected import entries' lines, each row loaded by
   ;; id except the connections' listings, definitions and every connection's warehouse mappings (the FBO rule).

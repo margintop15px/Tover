@@ -258,6 +258,15 @@
         (:identifiers listing)))
 
 
+(defn listing-fields
+  "What the Operations page shows of an Ozon listing: its SKUs, barcodes, article and name (identifiers joined by
+  \", \")."
+  {:malli/schema [:=> [:cat [:maybe :map]] [:map [:sku :string] [:barcode :string] [:article :string] [:name :string]]]}
+  [listing]
+  (let [joined #(str/join ", " (identifier-values listing %))]
+    {:sku (joined "sku") :barcode (joined "barcode") :article (joined "article") :name (or (some-> (:name listing) str/trim) "")}))
+
+
 (defn with-indexes
   "`facts` with `guard-facts` indexed once, for candidates and the Mapping Guard, for every line of an intake round."
   {:malli/schema [:=> [:cat :map] :map]}

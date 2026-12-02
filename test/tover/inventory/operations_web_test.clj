@@ -545,6 +545,20 @@
     (is (:readOnly (cell-at model row "item")))))
 
 
+(deftest imported-rows-show-ozon-columns
+  (let [row      (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")
+        listings {"c:fbo-posting:P7/1" {:sku "123" :barcode "460000" :article "beret-ol" :name "Берет оливковый"}}
+        model    (connected {:pending [purchase import-unknown] :listings listings :preview? true})
+        keys     ["ozon-sku" "ozon-barcode" "ozon-article" "ozon-name"]]
+    (is (= ["123" "460000" "beret-ol" "Берет оливковый"] (map #(column model row %) keys)))
+    (is (every? :readOnly (map #(cell-at model row %) keys)))
+    (is (= ["" "" "" ""] (map #(column model "p|p-0" %) keys)) "a member's row has none")
+    (is (= ["ozon-sku" "ozon-barcode" "ozon-article" "ozon-name" "actions"] (take-last 5 (map :key (:columns model)))))
+    (is (= ["Ozon SKU" "Barcode" "Ozon article" "Ozon name"] (map #(some (fn [c] (when (= % (:key c)) (:label c))) (:columns model)) keys)))
+    (is (= "F-1" (column model row "article")) "an unresolved line shows the Ozon article")
+    (is (not-any? #{"ozon-sku"} (map :key (:columns (grid false)))) "no connection, no Ozon columns")))
+
+
 (deftest a-name-tover-knows-shows-the-existing-record
   (testing "Marketplace 7 · a name acceptance resolves to an existing record shows that record, not (will be created)"
     (let [named (fn [product warehouse]

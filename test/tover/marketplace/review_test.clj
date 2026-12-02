@@ -98,3 +98,16 @@
           (is (str/includes? html "Ozon \\u00b7 Shop") "the imported rows are on the page")
           (doseq [text ["Ivan" "Petrov" "79990001122" "Lenina"]]
             (is (not (str/includes? html text)) text)))))))
+
+
+(deftest imported-lines-show-their-ozon-listing
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! source-id]} (ot/setup! repo)]
+        (observe! (operation "P1" 1))
+        (is (= 1 (intake!)))
+        (let [shown (model ctx {})
+              at    #(.indexOf ^java.util.List (mapv :key (:columns shown)) %)
+              row   (some #(when (= (str (source-id "P1") "/1") (:line %)) %) (:rows shown))]
+          (testing "a resolved line still shows the Ozon listing it came from"
+            (is (= ["100" "Mug red"] (map #(get-in row [:cells (at %) :value]) ["ozon-sku" "ozon-name"])))))))))
