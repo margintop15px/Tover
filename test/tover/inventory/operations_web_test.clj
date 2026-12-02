@@ -56,8 +56,8 @@
 (deftest operations-are-groups-of-lines
   (let [model (grid false)]
     (is (= ["p|p-0" "p|p-1" "s|0"] (map :id (:rows model))))
-    (is (= [["T-shirt / M" "Main" "5" "200.00"] ["T-shirt / M" "Back" "2" ""]]
-           (for [row ["p|p-0" "p|p-1"]] (map #(column model row %) ["item" "warehouse" "quantity" "price"]))))
+    (is (= [["T-shirt" "M" "Main" "5" "200.00"] ["T-shirt" "M" "Back" "2" ""]]
+           (for [row ["p|p-0" "p|p-1"]] (map #(column model row %) ["product" "item" "warehouse" "quantity" "price"]))))
     (is (= ["Textiles LLC" ""] (map #(column model "p|p-0" %) ["supplier" "store"])))
     (is (= #{0} (set (map :row (:merges model)))) "the purchase's shared cells span its two lines")
     (testing "normal mode is read-only; every operation offers Edit and Copy, an accepted one Cancel and its revisions"
@@ -244,7 +244,8 @@
     (is (= "to-warehouse" (get-in (second (:rows model)) [:cells (.indexOf ^java.util.List (mapv :key (:columns model)) "warehouse") :target :field]))
         "the green warehouse edits the destination"))
   (let [model (pending-grid {:entry-id "d" :revision 1 :kind "defect" :occurred-at at :reason "torn" :lines [{:line-id "d-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 1}]})]
-    (is (= "T-shirt / M · defect (will be created)" (column model "d|d-0|in" "item")))))
+    (is (= ["T-shirt" "M · defect"] [(column model "d|d-0|in" "product") (column model "d|d-0|in" "item")]))
+    (is (re-find #"operations-will-create" (:className (cell-at model "d|d-0|in" "item"))) "the defect stock item will be created")))
 
 
 (deftest production-inputs-red-outputs-green
@@ -463,7 +464,7 @@
 
 (deftest no-next-step-column
   (testing "Marketplace 7 · an imported operation is an ordinary row: its connection badge, no next step and no decision groups"
-    (is (= ["kind" "source" "occurred-at" "supplier" "store" "reason" "item"] (take 7 (map :key (:columns (connected {}))))))
+    (is (= ["kind" "source" "occurred-at" "supplier" "store" "reason" "product"] (take 7 (map :key (:columns (connected {}))))))
     (is (= ["select" "kind" "source" "occurred-at"] (take 4 (map :key (:columns (connected {:preview? true}))))))
     (is (not-any? #{"next-step"} (map :key (:columns (connected {:source "imported"})))))
     (is (not-any? :header (:rows (connected {:source "imported"}))))
@@ -507,7 +508,7 @@
 
 
 (deftest the-table-is-unchanged-without-connections
-  (is (= ["kind" "occurred-at" "supplier" "store" "reason" "item" "article" "unit" "warehouse" "quantity" "price" "actions"]
+  (is (= ["kind" "occurred-at" "supplier" "store" "reason" "product" "item" "article" "unit" "warehouse" "quantity" "price" "actions"]
          (map :key (:columns (grid false)))))
   (is (nil? (:imported (grid false)))))
 
@@ -530,12 +531,18 @@
       (let [model (connected {:pending [import-unknown import-supply] :preview? preview?})
             row   (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")
             leg   (str (:entry-id import-supply) "|c:supply:S1/1")]
-        (is (= ["Футболка M (will be created)" "Хоругвино (will be created)"] (map #(column model row %) ["item" "warehouse"])))
-        (is (= ["Хоругвино (will be created)" "Тверь (will be created)"] [(column model leg "warehouse") (column model (str leg "|in") "warehouse")]))
-        (is (= "T-shirt / M" (column model leg "item")) "a resolved line has no label"))))
+        (is (= ["Футболка M" "Хоругвино"] (map #(column model row %) ["product" "warehouse"])))
+        (is (every? #(and (re-find #"operations-will-create" (:className %)) (= "Will be created on submit" (:title %)))
+                    [(cell-at model row "product") (cell-at model row "warehouse") (cell-at model leg "warehouse") (cell-at model (str leg "|in") "warehouse")]))
+        (is (= ["Хоругвино" "Тверь"] [(column model leg "warehouse") (column model (str leg "|in") "warehouse")]))
+        (is (= ["T-shirt" "M"] [(column model leg "product") (column model leg "item")]) "a resolved line has no marker")
+        (is (not (re-find #"operations-will-create" (or (:className (cell-at model leg "product")) ""))))
+        (is (not (str/includes? (pr-str (:rows model)) "will be created)")) "no text suffix"))))
   (let [model (connected {:pending [import-unknown] :preview? true})
         row   (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")]
-    (is (= ["Футболка M" ""] [(:value (cell-at model row "item")) (:value (cell-at model row "warehouse"))]) "editors start from the name and no choice")))
+    (is (= ["Футболка M" ""] [(:value (cell-at model row "product")) (:value (cell-at model row "warehouse"))]) "editors start from the name and no choice")
+    (is (= "goods" (get-in (cell-at model row "product") [:editor :type])) "the product cell picks the stock item")
+    (is (:readOnly (cell-at model row "item")))))
 
 
 (deftest a-name-tover-knows-shows-the-existing-record
@@ -544,10 +551,11 @@
                   (let [entry (assoc-in import-unknown [:lines 0] (merge (first (:lines import-unknown)) {:product-name product :warehouse-name warehouse}))
                         model (connected {:pending [entry] :preview? true})
                         row   (str (:entry-id entry) "|c:fbo-posting:P7/1")]
-                    (map #(column model row %) ["item" "warehouse"])))]
-      (is (= ["T-shirt" "Хоругвино (will be created)"] (named "  t-shirt " "Хоругвино")) "the product matches by name, case and spacing aside")
-      (is (= ["Футболка M (will be created)" "Main"] (named "Футболка M" "MAIN")) "the warehouse matches by name")
-      (is (= ["Футболка M (will be created)" "Хоругвино (will be created)"] (named "Футболка M" "Хоругвино")) "neither matches")
+                    (map #(let [c (cell-at model row %)] (str (or (:display c) (:value c)) (when (re-find #"operations-will-create" (or (:className c) "")) " +")))
+                         ["product" "warehouse"])))]
+      (is (= ["T-shirt" "Хоругвино +"] (named "  t-shirt " "Хоругвино")) "the product matches by name, case and spacing aside")
+      (is (= ["Футболка M +" "Main"] (named "Футболка M" "MAIN")) "the warehouse matches by name")
+      (is (= ["Футболка M +" "Хоругвино +"] (named "Футболка M" "Хоругвино")) "neither matches")
       (is (= "Old (archived)" (second (named "Футболка M" "old"))) "an archived match is the archived record, which blocks"))))
 
 

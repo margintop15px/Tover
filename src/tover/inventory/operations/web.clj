@@ -152,14 +152,14 @@
 
 
 (def ^:private line-columns
-  ["item" "article" "unit" "warehouse" "quantity" "price" "actions"])
+  ["product" "item" "article" "unit" "warehouse" "quantity" "price" "actions"])
 
 
 (def ^:private finding-column
-  {:supplier-id       "supplier"  :supplier-name   "supplier"  :store-id   "store" :occurred-at   "occurred-at" :lines        "kind"
-   :stock-item-id     "item"      :product-name    "item"      :product-id "item"  :variant-label "item"        :warehouse-id "warehouse"
-   :warehouse-name    "warehouse" :quantity        "quantity"  :unit-cost  "price" :unit-price    "price"       :reason       "reason"
-   :from-warehouse-id "warehouse" :to-warehouse-id "warehouse" :direction  "kind"  :side          "kind"        :amount       "quantity"  :amends "kind"})
+  {:supplier-id       "supplier"  :supplier-name   "supplier"  :store-id   "store"   :occurred-at   "occurred-at" :lines        "kind"
+   :stock-item-id     "product"   :product-name    "product"   :product-id "product" :variant-label "item"        :warehouse-id "warehouse"
+   :warehouse-name    "warehouse" :quantity        "quantity"  :unit-cost  "price"   :unit-price    "price"       :reason       "reason"
+   :from-warehouse-id "warehouse" :to-warehouse-id "warehouse" :direction  "kind"    :side          "kind"        :amount       "quantity"  :amends "kind"})
 
 
 (def operation-kinds
@@ -245,17 +245,25 @@
 (defn- named
   "Marketplace 7 · what a product or warehouse name on a line (an Ozon listing or warehouse without an id) becomes at
   Submit, by the lookup acceptance uses: the existing record of that name, labelled as it is (and as archived, which
-  blocks), else `<name> (will be created)`."
-  {:malli/schema [:=> [:cat :map [:enum :product :warehouse] [:maybe :string]] [:maybe :string]]}
+  blocks), else the name, which Submit creates (`:create?`)."
+  {:malli/schema [:=> [:cat :map [:enum :product :warehouse] [:maybe :string]] [:maybe [:map [:text :string] [:create? :boolean]]]]}
   [{:keys [catalogue label by-name]} kind name]
   (when-not (str/blank? name)
     (let [[rows id-key] (case kind :product [(:products catalogue) :product-id] :warehouse [(:warehouses catalogue) :warehouse-id])
           index         (or (get by-name kind) (acceptance/name-index rows id-key))
           id            (get index (acceptance/text-key name))]
       (if id
-        (cond-> (get-in label [kind id] name)
-          (not (active? (some #(when (= id (get % id-key)) %) rows))) (str " " (i18n/t "(archived)")))
-        (str name " " (i18n/t (if (= :warehouse kind) "(warehouse will be created)" "(will be created)")))))))
+        {:text    (cond-> (get-in label [kind id] name)
+                    (not (active? (some #(when (= id (get % id-key)) %) rows))) (str " " (i18n/t "(archived)")))
+         :create? false}
+        {:text name :create? true}))))
+
+
+(defn- will-create
+  "A cell naming a record Submit creates: a corner marker, said in the title."
+  {:malli/schema [:=> [:cat :map [:maybe :boolean]] :map]}
+  [cell create?]
+  (cond-> cell create? (-> (add-class "operations-will-create") (assoc :title (i18n/t "Will be created on submit")))))
 
 
 (defn- group-rows
@@ -277,9 +285,12 @@
         payment?  (= "payment" kind)
         pair?     (contains? #{"transfer" "defect"} kind)
         ro        {:value "" :readOnly true}
-        wh-name   (fn [id name] (or (get-in label [:warehouse id]) (when-not id (named ctx :warehouse name)) ""))
-        wh        (fn [id name field t] {:value  (or id "") :display (wh-name id name)
-                                         :editor {:type "select" :allowEmpty true :options (options (:warehouses catalogue) :warehouse-id id)} :target (t field)})
+        wh-named  (fn [id name] (when-not (or id (get-in label [:warehouse id])) (named ctx :warehouse name)))
+        wh-name   (fn [id name] (or (get-in label [:warehouse id]) (:text (wh-named id name)) ""))
+        wh-cell   (fn [cell id name] (will-create (assoc cell :value (if (contains? cell :editor) (or id "") (wh-name id name))) (:create? (wh-named id name))))
+        wh        (fn [id name field t] (wh-cell {:display (wh-name id name)
+                                                  :editor  {:type "select" :allowEmpty true :options (options (:warehouses catalogue) :warehouse-id id)} :target (t field)}
+                                                 id name))
         shared    (into (if preview? [(if entry {:selection {:id entry :label (i18n/t "Include in submit")}} {:value ""})] [])
                         [(if payment?
                            {:value  (or direction "") :display (web/kind-label kind direction) :className "operations-kind"
@@ -308,9 +319,13 @@
                                                         (cond-> (merge {:value (some-> (:quantity line) str) :className "inventory-cell-number"} cell)
                                                           (and sign q) (assoc :prefix sign))))
                           name        (or (get-in label [:item (:stock-item-id line)]) (:product-name line) "")
-                          shown       (or (when-not (:stock-item-id line) (named ctx :product (:product-name line))) name)
-                          leaving     (into [{:value       name :display shown :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
-                                              :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}]
+                          made        (when-not (:stock-item-id line) (named ctx :product (:product-name line)))
+                          product     (or (get-in label [:product (or (:product-id i) (:product-id line))]) (:text made) (:product-name line) "")
+                          variant     {:value (or (:variant-label i) (:variant-label line) "") :readOnly true}
+                          leaving     (into [(will-create {:value       name :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
+                                                           :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}
+                                                          (:create? made))
+                                             variant]
                                             (conj about
                                                   (if (= "transfer" kind)
                                                     (wh from-warehouse-id from-warehouse-name "from-warehouse" t)
@@ -320,14 +335,14 @@
                                                   {:value   ""
                                                    :actions (if (< 1 (count lines)) [(assoc (t "remove") :type "operation-cell" :label (i18n/t "Remove line") :icon "×" :value "")] [])}))
                           counterpart (when (= "defect" kind) (movements/counterpart (:stock-items catalogue) (:stock-item-id line)))
-                          entering    (into [{:value    (cond (nil? counterpart) shown
-                                                              (:new-item? counterpart) (str name " · " (i18n/t "defect") " " (i18n/t "(will be created)"))
-                                                              :else (get-in label [:item (:stock-item-id counterpart)] ""))
-                                              :readOnly true}]
+                          entering    (into [(will-create {:value product :readOnly true} (and (nil? counterpart) (:create? made)))
+                                             (cond (nil? counterpart) variant
+                                                   (:new-item? counterpart) (will-create {:value (str (:value variant) " · " (i18n/t "defect")) :readOnly true} true)
+                                                   :else {:value (or (:variant-label (item (:stock-item-id counterpart))) "") :readOnly true})]
                                             (conj about
                                                   (if (= "transfer" kind)
                                                     (wh to-warehouse-id to-warehouse-name "to-warehouse" t)
-                                                    {:value (wh-name (:warehouse-id line) (:warehouse-name line)) :readOnly true})
+                                                    (wh-cell {:readOnly true} (:warehouse-id line) (:warehouse-name line)))
                                                   (units {:readOnly true} "+")
                                                   ro ro))]
                       (cond-> [(line-row (:line-id line) (cond out? "operations-out" in? "operations-in") leaving)]
@@ -343,7 +358,7 @@
                                                        :placeholder (str "+ " (i18n/t (case side "input" "Add input" "output" "Add output" "Add line")))}]
                                                      (repeat (dec (count line-columns)) ro)))
                                      :new-line? true)))))
-        rows      (cond payment? [(line-row "" nil [ro ro ro ro
+        rows      (cond payment? [(line-row "" nil [ro ro ro ro ro
                                                     {:value  (or amount "")    :display (payment-amount (decimal amount) currency)
                                                      :editor {:type "decimal"} :target  (target "amount") :className "inventory-cell-number"}
                                                     ro ro])]
@@ -369,7 +384,8 @@
                               {:value (get-in label [:supplier supplier-id] "")}
                               {:value (get-in label [:store store-id] "")}
                               {:value (or reason "")}
-                              {:value (get-in label [:item (:stock-item-id line)] "")}
+                              {:value (get-in label [:product (:product-id i)] "")}
+                              {:value (or (:variant-label i) "")}
                               {:value (or (:article i) "")}
                               {:value (or (i18n/unit-label (:unit i)) (:unit i) "")}
                               {:value (get-in label [:warehouse (:warehouse-id line)] "")}
@@ -517,12 +533,12 @@
 
 
 (def ^:private column-labels
-  {"select"  ""        "actions" ""     "kind"      "Type"      "occurred-at" "Occurred at" "supplier" "Supplier"   "store"  "Store"  "reason" "Reason" "item" "Stock item"
+  {"select"  ""        "actions" ""     "kind"      "Type"      "occurred-at" "Occurred at" "supplier" "Supplier"   "store"  "Store"  "reason" "Reason" "product" "Product" "item" "Stock item"
    "article" "Article" "unit"    "Unit" "warehouse" "Warehouse" "quantity"    "Quantity"    "price"    "Unit price" "source" "Source"})
 
 
 (def ^:private column-widths
-  {"select"   40  "actions" 130 "kind"   150 "occurred-at" 180 "supplier" 150 "store" 140 "reason" 150 "item" 220 "article" 110 "unit" 90 "warehouse" 140
+  {"select"   40  "actions" 130 "kind"   150 "occurred-at" 180 "supplier" 150 "store" 140 "reason" 150 "product" 220 "item" 140 "article" 110 "unit" 90 "warehouse" 140
    "quantity" 130 "price"   140 "source" 150})
 
 

@@ -182,7 +182,7 @@ class OperationsWorkbench extends InventoryWorkbench {
       const cells = [...row.cells];
       const byColumn = new Map();
       for (const mark of found) {
-        const x = at(codeColumns[mark.code] ?? fields[mark.field] ?? (mark.line ? 'item' : 'kind'));
+        const x = at(codeColumns[mark.code] ?? fields[mark.field] ?? (mark.line ? 'product' : 'kind'));
         if (x >= 0 && cells[x]) byColumn.set(x, [...(byColumn.get(x) ?? []), mark]);
       }
       for (const [x, marks] of byColumn) {
@@ -289,7 +289,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     };
     return {
       placeholder: t('Search or add… choose fields or type a value'), addLabel: t('Add operation'), typeHint: t('Choose an operation type'),
-      searchKey: 'item', searchHint: t('Stock item begins with'), notReady: t('Check the quantities, amount and warehouses.'),
+      searchKey: 'product', searchHint: t('Stock item begins with'), notReady: t('Check the quantities, amount and warehouses.'),
       kinds: () => choices().kinds, columns: () => this.filterColumns(), columnValues: key => this.columnValues(key), fields,
       begin: kind => ({ kind, values: { 'occurred-at': now() }, lines: kind === 'payment' ? [] : kind === 'production' ? [{ side: 'input' }, { side: 'output' }] : [{}] }),
       lineKinds: draft => (draft.kind === 'production' ? [{ side: 'input', label: t('Add input') }, { side: 'output', label: t('Add output') }]

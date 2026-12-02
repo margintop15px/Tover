@@ -98,13 +98,18 @@ test('ticking an unknown row shows will-be-created badges', async ({ page }) => 
   const grater = line(unknown, '1');
   const peeler = line(unknown, '2');
   // The badges show before the row is ticked, and stay once it is.
-  await expect(cell(page, grater, 'item')).toHaveText('Grater (Ozon) (will be created)');
+  await expect(cell(page, grater, 'product')).toHaveText('Grater (Ozon)');
   await tickOnly(page, [unknown]);
   await expect(box(page, unknown)).toBeChecked();
-  await expect(cell(page, grater, 'item')).toHaveText('Grater (Ozon) (will be created)');
-  await expect(cell(page, peeler, 'item')).toHaveText('Peeler (Ozon) (will be created)');
-  await expect(cell(page, grater, 'warehouse')).toHaveText('Pushkino (will be created)');
-  await expect(cell(page, peeler, 'warehouse')).toHaveText('Pushkino (will be created)');
+  await expect(cell(page, grater, 'product')).toHaveText('Grater (Ozon)');
+  await expect(cell(page, peeler, 'product')).toHaveText('Peeler (Ozon)');
+  await expect(cell(page, grater, 'warehouse')).toHaveText('Pushkino');
+  await expect(cell(page, peeler, 'warehouse')).toHaveText('Pushkino');
+  // Marked by a corner, not by text in the cell.
+  for (const [row, key] of [[grater, 'product'], [peeler, 'product'], [grater, 'warehouse']]) {
+    await expect(cell(page, row, key)).toHaveClass(/operations-will-create/);
+    await expect(cell(page, row, key)).toHaveAttribute('title', 'Will be created on submit');
+  }
   // The selection check finds nothing that blocks Submit.
   await expect.poll(() => workbench(page).evaluate(node => node.checks)).toBeGreaterThan(0);
   await expect(grid(page).locator(`tr[data-row-id^="${unknown}|"] .stock-finding-error`)).toHaveCount(0);
@@ -122,12 +127,13 @@ test('pick an existing product for an unrecognised row', async ({ page }) => {
   await expect(choice.locator('option').filter({ hasText: 'Teapot' })).toHaveCount(1);
   await choice.selectOption({ label: 'Teapot' });
   await idle(page);
-  await expect(cell(page, peeler, 'item')).toHaveText('Teapot');
+  await expect(cell(page, peeler, 'product')).toHaveText('Teapot');
+  await expect(cell(page, peeler, 'product')).not.toHaveClass(/operations-will-create/);
   // The other line and the warehouse still name what Submit will create; a reload keeps the pick.
-  await expect(cell(page, line(unknown, '1'), 'item')).toHaveText('Grater (Ozon) (will be created)');
-  await expect(cell(page, peeler, 'warehouse')).toHaveText('Pushkino (will be created)');
+  await expect(cell(page, line(unknown, '1'), 'product')).toHaveText('Grater (Ozon)');
+  await expect(cell(page, peeler, 'warehouse')).toHaveText('Pushkino');
   await preview(page, [unknown]);
-  await expect(cell(page, peeler, 'item')).toHaveText('Teapot');
+  await expect(cell(page, peeler, 'product')).toHaveText('Teapot');
   expect(errors).toEqual([]);
 });
 
@@ -135,7 +141,7 @@ test('submit creates warehouse and product and links them', async ({ page }) => 
   const errors = watch(page);
   await signIn(page);
   await preview(page, [unknown]);
-  await expect(cell(page, line(unknown, '2'), 'item')).toHaveText('Teapot');
+  await expect(cell(page, line(unknown, '2'), 'product')).toHaveText('Teapot');
   await tickOnly(page, [unknown]);
   await submit(page);
   expect(await pendingIds(page)).not.toContain(unknown);
@@ -149,7 +155,7 @@ test('submit creates warehouse and product and links them', async ({ page }) => 
   // A later sync reports U2, another peeler from Pushkino: both are linked now, so it names Teapot and Pushkino.
   await preview(page, [resold]);
   await expect(box(page, resold)).not.toBeChecked();
-  await expect(cell(page, line(resold), 'item')).toHaveText('Teapot');
+  await expect(cell(page, line(resold), 'product')).toHaveText('Teapot');
   await expect(cell(page, line(resold), 'warehouse')).toHaveText('Pushkino');
   expect(errors).toEqual([]);
 });
@@ -201,7 +207,7 @@ test('detected move is a transfer row', async ({ page }) => {
   const out = await workbench(page).evaluate((node, id) => node.model.rows.find(row => row.groupId === id && row.line).id, move);
   await expect(box(page, move)).not.toBeChecked();
   await expect(cell(page, out, 'kind')).toHaveText('Transfer');
-  await expect(cell(page, out, 'item')).toHaveText('Sieve');
+  await expect(cell(page, out, 'product')).toHaveText('Sieve');
   await expect(cell(page, out, 'warehouse')).toHaveText('Hub A');
   await expect(cell(page, out, 'quantity')).toHaveText('−5');
   await expect(cell(page, `${out}|in`, 'warehouse')).toHaveText('Hub B');
