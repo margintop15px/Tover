@@ -447,7 +447,7 @@
                                :label (i18n/t (if (contains? (:provenance ctx) gid) "Revisions and source" "Revisions"))})
                      (and preview? entry) (conj (do-action "operation-discard" (i18n/t "Discard pending changes") "🗑"))
                      (not (or preview? cancelled?)) (conj {:type "stock-edit" :id gid :label (i18n/t "Edit") :icon "✎"})
-                     (not preview?) (conj (do-action "operation-copy" (i18n/t "Copy") "⧉" {:source (if (and entry (not struck?)) entry-id (:record-revision-id op))}))
+                     (not (or preview? (and entry (nil? op) (re-find #"^(?:import|move):" (str entry-id))))) (conj (do-action "operation-copy" (i18n/t "Copy") "⧉" {:source (if (and entry (not struck?)) entry-id (:record-revision-id op))}))
                      (and op (not (or preview? struck?))) (conj (do-action "operation-cancel" (i18n/t "Cancel operation") "⊘")))
         suffix     (cond cancelled? (i18n/t "(cancelled)") struck? (i18n/t "(will be cancelled)"))
         open?      (fn [x] (and preview? (or (< x fixed) (not struck?) (= (dec shared) x))))]
@@ -517,7 +517,7 @@
 
 
 (def ^:private column-labels
-  {"select"  ""        "actions" ""     "kind"      "Kind"      "occurred-at" "Occurred at" "supplier" "Supplier"   "store"  "Store"  "reason" "Reason" "item" "Stock item"
+  {"select"  ""        "actions" ""     "kind"      "Type"      "occurred-at" "Occurred at" "supplier" "Supplier"   "store"  "Store"  "reason" "Reason" "item" "Stock item"
    "article" "Article" "unit"    "Unit" "warehouse" "Warehouse" "quantity"    "Quantity"    "price"    "Unit price" "source" "Source"})
 
 
@@ -667,7 +667,9 @@
         shared    (count heads)
         badge     (fn [{:keys [gid entry]}]
                     (or (connector-source ctx entry) (some-> (origin gid) (select-keys [:connection-id :connection-label]))))
-        of-source (fn [b] (or (nil? source) (boolean (and b (or (= "imported" source) (= source (:connection-id b)))))))
+        of-source (fn [b] (cond (nil? source) true
+                                (= "member" source) (nil? b)
+                                :else (boolean (and b (or (= "imported" source) (= source (:connection-id b)))))))
         blocks    (arrange (for [g     (groups mine accepted below editing preview?)
                                  :let  [b (when sources? (badge g))]
                                  :when (of-source b)]
@@ -742,10 +744,10 @@
 
 
 (defn source-of
-  "The asked source when it is \"imported\" or one of the workspace's connections, else none."
+  "The asked source when it is \"imported\", \"member\" or one of the workspace's connections, else none."
   {:malli/schema [:=> [:cat [:maybe :string] [:sequential :map]] [:maybe :string]]}
   [source connections]
-  (when (or (= "imported" source) (some #(= source (:connection-id %)) connections)) source))
+  (when (or (#{"imported" "member"} source) (some #(= source (:connection-id %)) connections)) source))
 
 
 (defn- table-model
@@ -873,14 +875,16 @@
 
 
 (defn source-select
-  "Board 45 `Inventory Review` · the Imported filter: every operation, only imported ones, or one connection's;
+  "Board 45 `Inventory Review` · the source filter: every operation, user-made ones, imported ones, or one connection's when there are several;
   nothing without connections."
   {:malli/schema [:=> [:cat [:map [:connections [:sequential :map]] [:source {:optional true} [:maybe :string]]]] [:maybe schema/Hiccup]]}
   [{:keys [connections source]}]
   (when (seq connections)
     (into [:select.operations-source {:aria-label (i18n/t "Operation source")}]
-          (for [[value label] (into [["" (i18n/t "All operations")] ["imported" (i18n/t "Imported")]]
-                                    (for [connection connections] [(:connection-id connection) (sync/connector-label connection)]))]
+          (for [[value label] (into [["" (i18n/t "All operations")] ["member" (i18n/t "User-made")] ["imported" (i18n/t "From Ozon")]]
+                                    ;; One connection is the same set as From Ozon: it gets no option of its own.
+                                    (when (< 1 (count connections))
+                                      (for [connection connections] [(:connection-id connection) (sync/connector-label connection)])))]
             [:option {:value value :selected (= value (or source ""))} label]))))
 
 

@@ -586,8 +586,26 @@
 
 
 (deftest the-source-select-is-one-node
-  (let [select (operations/source-select {:connections [{:connection-id "c-1" :account-label "Shop"}] :source "c-1"})]
-    (is (= :select.operations-source (first select)))
-    (is (= [["" false] ["imported" false] ["c-1" true]] (map (fn [[_ {:keys [value selected]}]] [value selected]) (drop 2 select))))
-    (is (= "Ozon · Shop" (last (last select))) "the connection reads as its rows do")
+  (let [options #(map (fn [[_ {:keys [value selected]} label]] [value selected label]) (drop 2 %))
+        one     (operations/source-select {:connections [{:connection-id "c-1" :account-label "Shop"}] :source "imported"})
+        two     (operations/source-select {:connections [{:connection-id "c-1" :account-label "Shop"} {:connection-id "c-2" :account-label "Other"}]
+                                           :source      "c-2"})]
+    (is (= :select.operations-source (first one)))
+    (is (= [["" false "All operations"] ["member" false "User-made"] ["imported" true "From Ozon"]] (options one))
+        "one connection: no option of its own")
+    (is (= [["" false] ["member" false] ["imported" false] ["c-1" false] ["c-2" true]] (map (partial take 2) (options two))))
+    (is (= "Ozon · Other" (last (last two))) "the connection reads as its rows do")
+    (is (= "member" (operations/source-of "member" [])))
     (is (nil? (operations/source-select {:connections []})))))
+
+
+(deftest member-filter-and-type-title
+  (is (= ["p" "s"] (distinct (map :groupId (:rows (connected {:source "member"}))))))
+  (is (= "Type" (some #(when (= "kind" (:key %)) (:label %)) (:columns (connected {}))))))
+
+
+(deftest no-copy-for-an-unaccepted-import
+  (let [model   (connected {})
+        actions (fn [gid] (some->> (:rows model) (filter #(= gid (:groupId %))) first :cells last :actions (map :type) set))]
+    (is (not (contains? (actions (:entry-id import-sale)) "operation-copy")))
+    (is (contains? (actions "p") "operation-copy") "a member's draft keeps it")))
