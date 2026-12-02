@@ -95,6 +95,6 @@
         (intake!)
         (let [{:bel/keys [fn query]} (bel/get-page ::operations-web/page)
               html                   (chassis/html (:html (fn (query (assoc ctx :request {:tover/identity {:workspace-id workspace}}) {:source "imported"}))))]
-          (is (str/includes? html "Ozon · Shop") "the imported rows are on the page")
+          (is (str/includes? html "Ozon \\u00b7 Shop") "the imported rows are on the page")
           (doseq [text ["Ivan" "Petrov" "79990001122" "Lenina"]]
             (is (not (str/includes? html text)) text)))))))
