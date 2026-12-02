@@ -574,22 +574,41 @@
 
 
 (deftest an-imported-row-notes-its-proposal
-  (let [entry (:entry-id import-unknown)
-        row   (str entry "|c:fbo-posting:P7/1")
-        note  (fn [pending imports] (cell-at (connected {:pending [pending] :imports imports :preview? true}) row "source"))
-        found {:source-operation-id "c:fbo-posting:P7" :entry-id entry :missing "[\"receiving warehouse\",\"actual time\"]"
-               :findings            "[\"Ozon listing changed: item-archived active → archived\",\"Compensated by Ozon\"]"}]
-    (testing "Marketplace 7 · the proposal's findings and the facts the entry still lacks are on the source cell"
-      (let [cell (note (update-in import-unknown [:lines 0] dissoc :warehouse-name) [found])]
-        (is (= "Ozon listing changed: item-archived active → archived\nCompensated by Ozon\nMissing: receiving warehouse"
-               (:title cell)))
+  (let [entry    (:entry-id import-unknown)
+        row      (str entry "|c:fbo-posting:P7/1")
+        model    (fn [pending imports] (connected {:pending [pending] :imports imports :preview? true}))
+        found    {:source-operation-id "c:fbo-posting:P7" :entry-id entry
+                  :missing             "[\"receiving warehouse\",\"actual time\",\"line quantity\"]"
+                  :findings            "[\"Ozon listing changed: item-archived active → archived\",\"Compensated by Ozon\"]"}
+        missing? #(boolean (re-find #"stock-finding-missing" (or (:className %) "")))]
+    (testing "Marketplace 7 · the proposal's findings are on the source cell"
+      (let [cell (cell-at (model import-unknown [found]) row "source")]
+        (is (= "Ozon listing changed: item-archived active → archived\nCompensated by Ozon" (:title cell)))
         (is (re-find #"stock-finding-warning" (:className cell)))))
-    (testing "a fact the entry holds, here its warehouse by the Ozon name, is not missing"
-      (is (= "Ozon listing changed: item-archived active → archived\nCompensated by Ozon" (:title (note import-unknown [found])))))
+    (testing "a missing fact marks its empty cell, with no Missing text"
+      (let [m     (model (-> import-unknown (dissoc :occurred-at) (update-in [:lines 0] dissoc :warehouse-name :quantity)) [found])
+            cells (map #(cell-at m row %) ["occurred-at" "warehouse" "quantity"])]
+        (is (every? missing? cells))
+        (is (every? #(re-find #"stock-finding " (:className %)) cells))
+        (is (not-any? #(re-find #"Missing" (str (:title %))) (cons (cell-at m row "source") cells)))))
+    (testing "a fact the member filled is not marked"
+      (is (not-any? missing? (map #(cell-at (model import-unknown [found]) row %) ["occurred-at" "warehouse" "quantity"]))))
     (testing "nothing to note: the plain badge"
-      (let [cell (note import-unknown [(assoc found :missing "[]" :findings "[]")])]
+      (let [cell (cell-at (model import-unknown [(assoc found :missing "[]" :findings "[]")]) row "source")]
         (is (nil? (:title cell)))
         (is (= "operations-source" (:className cell)))))))
+
+
+(deftest a-transfer-marks-the-missing-side
+  (let [entry (dissoc import-supply :from-warehouse-name)
+        found {:source-operation-id "c:supply:S1" :entry-id (:entry-id entry) :missing "[\"warehouse\"]" :findings "[]"}
+        m     (connected {:pending [entry] :imports [found] :preview? true})
+        row   (str (:entry-id entry) "|c:supply:S1/1")
+        class #(str (:className (cell-at m % "warehouse")))]
+    (is (re-find #"stock-finding-missing" (class row)) "the empty from warehouse")
+    (is (not (re-find #"stock-finding-missing" (class (str row "|in")))) "the stated to warehouse")
+    (is (= 1 (count (filter #(re-find #"stock-finding-missing" (str (:className %))) (mapcat :cells (:rows m)))))
+        "the add-line row is not marked")))
 
 
 (deftest picking-clears-the-ozon-name

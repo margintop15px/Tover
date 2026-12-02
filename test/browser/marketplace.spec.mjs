@@ -11,6 +11,7 @@ test.describe.configure({ mode: 'serial' });
 const sale = 'import:browser-ozon:fbo-posting:S1';
 const unknown = 'import:browser-ozon:fbo-posting:U1';
 const supply = 'import:browser-ozon:supply:M1';
+const sourceless = 'import:browser-ozon:supply:M2';
 const resold = 'import:browser-ozon:fbo-posting:U2';
 const later = 'import:browser-ozon:fbo-posting:S2';
 const move = 'move:browser-ozon|browser-item-7|browser-m0|browser-hub-a|browser-hub-b';
@@ -86,8 +87,9 @@ test('ozon rows are unchecked in preview', async ({ page }) => {
   }
   await expect(cell(page, line(sale), 'kind')).toHaveText('Sale');
   await expect(cell(page, line(supply), 'kind')).toHaveText('Transfer');
-  // Nothing is ticked, so nothing is checked or marked.
-  await expect(grid(page).locator('.stock-finding')).toHaveCount(0);
+  // Nothing is ticked, so nothing is checked: only M2's missing source warehouse is marked, by the proposal.
+  await expect(grid(page).locator('.stock-finding')).toHaveClass([/stock-finding-missing/]);
+  await expect(grid(page).locator('.stock-finding')).toHaveAttribute('data-column-key', 'warehouse');
   expect(errors).toEqual([]);
 });
 
@@ -197,6 +199,23 @@ test('negative balance warns but submits', async ({ page }) => {
   const record = await workbench(page).evaluate((node, id) => node.model.rows.find(row => row.groupId === id).id, sale);
   await expect(cell(page, record, 'source')).toHaveText('Ozon · Browser shop');
   await expect(cell(page, record, 'quantity')).toHaveText('3');
+  expect(errors).toEqual([]);
+});
+
+test('a missing source warehouse marks the from row', async ({ page }) => {
+  const errors = watch(page);
+  await signIn(page);
+  await preview(page, [sourceless]);
+  const from = line(sourceless);
+  await expect(cell(page, from, 'warehouse')).toHaveClass(/stock-finding-missing/);
+  await expect(cell(page, `${from}|in`, 'warehouse')).toHaveText('Tver');
+  await expect(cell(page, `${from}|in`, 'warehouse')).not.toHaveClass(/stock-finding-missing/);
+  // Ticked, the check's problem marks the from row's warehouse only.
+  await box(page, sourceless).check();
+  await expect(cell(page, from, 'warehouse')).toHaveClass(/stock-finding-error/);
+  await expect(cell(page, `${from}|in`, 'warehouse')).not.toHaveClass(/stock-finding-error/);
+  await expect(cell(page, from, 'quantity')).not.toHaveClass(/stock-finding-error/);
+  await box(page, sourceless).uncheck();
   expect(errors).toEqual([]);
 });
 

@@ -191,6 +191,11 @@ const program = `
        (operation "supply" "M1" 1 {:status "completed" :occurred-at "2026-11-12T09:00:00Z" :from-warehouse (fbo "201")
                                    :to-warehouse (fbo "202")}
                   ["101" 1]))
+  ;; M2: a supply of a kettle to Tver whose source warehouse Ozon does not state.
+  (put ::sync/source-operation-observed
+       (operation "supply" "M2" 1 {:status "completed" :occurred-at "2026-11-12T10:00:00Z" :to-warehouse (fbo "202")
+                                   :complete false :missing (observations/write-json ["warehouse"])}
+                  ["101" 1]))
   ;; Two finished stock-by-warehouse snapshots of the sieve: 10 and 10 on the 19th, then 5 and 15 on the 20th. The
   ;; detected move: 5 from Hub A to Hub B, which Move Detection proposes as a pending Transfer.
   (doseq [[run-id observed hub-a hub-b] [["browser-m0" "2026-11-19T10:00:00Z" 10 10] ["browser-m1" at 5 15]]]

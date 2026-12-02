@@ -609,16 +609,24 @@
 
 
 (defn- import-note
-  "Marketplace 7 · what an imported row notes from its proposal (`row`, the import row): its findings, and the facts
-  it named missing that the pending `entry` still lacks; nil when there is nothing to note."
-  {:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] [:maybe :string]]}
+  "Marketplace 7 · what an imported row notes from its proposal (`row`, the import row): its findings; nil when there
+  are none. Missing facts mark their cells instead (`missing-columns`)."
+  {:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
+  [row]
+  (when-let [lines (some->> (:findings row) (#(when-not (str/blank? %) (charred/read-json %))) seq (map finding-label))]
+    (str/join "\n" lines)))
+
+
+(def ^:private fact-columns
+  {"actual time" "occurred-at" "line quantity" "quantity" "warehouse" "warehouse" "receiving warehouse" "warehouse"})
+
+
+(defn- missing-columns
+  "The columns of the facts an import `row` named missing that the pending `entry` still lacks."
+  {:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] [:set :string]]}
   [row entry]
-  (when row
-    (let [read    #(if (str/blank? %) [] (vec (charred/read-json %)))
-          missing (steps/unheld entry (read (:missing row)))
-          lines   (concat (map finding-label (read (:findings row)))
-                          (when (seq missing) [(i18n/t "Missing: {facts}" {:facts (str/join ", " (map i18n/t missing))})]))]
-      (when (seq lines) (str/join "\n" lines)))))
+  (let [named (if (str/blank? (:missing row)) [] (vec (charred/read-json (:missing row))))]
+    (into #{} (keep fact-columns) (steps/unheld entry named))))
 
 
 (defn- source-connection
@@ -642,7 +650,7 @@
           {:keys [last-agreeing-run current-run last-agreeing-at current-at]} (get moves entry-id)]
       (cond-> {:connection-id connection-id :connection-label (sync/connector-label connection)}
         (provenance/import-entry-id? entry-id)
-        (merge (some->> (import-note (get imports entry-id) entry) (hash-map :note)))
+        (merge (some->> (import-note (get imports entry-id)) (hash-map :note)))
         (and last-agreeing-run current-run)
         (assoc :evidence (i18n/t "Last agreeing snapshot {from} · current snapshot {to}"
                                  {:from (or last-agreeing-at last-agreeing-run) :to (or current-at current-run)}))))))
@@ -720,14 +728,18 @@
                                             :when (or (nil? (:line-id b)) (= :archived-reference (:code b)))]
                                         (assoc b :entry-id entry-id :level :error :blocker? true)))))
         text      (fn [f] (if (:blocker? f) (web/problem-message f {}) (web/finding-text f {})))
+        gaps      (into {} (for [e mine :let [row (get (:imports ctx) (:entry-id e))] :when row] [(:entry-id e) (missing-columns row e)]))
         mark      (fn [{:keys [entry line new-line?] :as row}]
                     (cond-> row
                       entry (update :cells
                                     (fn [cells]
                                       (mapv (fn [k cell]
-                                              (let [fs (concat (get marks [entry line k])
-                                                               (when ((cond-> #{"kind" "occurred-at" "supplier" "store" "reason"} (not new-line?) (conj "warehouse" "quantity")) k)
-                                                                 (get marks [entry nil k])))]
+                                              (let [cell (cond-> cell
+                                                           (and (not new-line?) (contains? (get gaps entry) k) (str/blank? (str (:value cell))) (str/blank? (str (:display cell))))
+                                                           (add-class "stock-finding stock-finding-missing"))
+                                                    fs   (concat (get marks [entry line k])
+                                                                 (when ((cond-> #{"kind" "occurred-at" "supplier" "store" "reason"} (not new-line?) (conj "warehouse" "quantity")) k)
+                                                                   (get marks [entry nil k])))]
                                                 (if (seq fs)
                                                   (-> cell
                                                       (add-class (str "stock-finding stock-finding-" (name (or (some (comp #{:error} :level) fs) (:level (first fs)) :error))))

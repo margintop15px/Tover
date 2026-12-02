@@ -177,7 +177,10 @@ class OperationsWorkbench extends InventoryWorkbench {
     const selected = new Set(this.selected ?? []), fields = this.model.findingColumns ?? {};
     const at = key => model.columns.findIndex(column => column.key === key);
     return { ...model, rows: model.rows.map(row => {
-      const found = selected.has(row.entry) ? (this.marks.get(row.entry) ?? []).filter(mark => !mark.line || mark.line === row.line) : [];
+      // A transfer's from (to) warehouse problem marks only the leaving (entering, `|in`) row.
+      const side = mark => /^from-warehouse/.test(mark.field ?? '') ? !String(row.line ?? '').endsWith('|in')
+        : /^to-warehouse/.test(mark.field ?? '') ? String(row.line ?? '').endsWith('|in') : true;
+      const found = selected.has(row.entry) ? (this.marks.get(row.entry) ?? []).filter(mark => (!mark.line || mark.line === row.line) && side(mark)) : [];
       if (!found.length) return row;
       const cells = [...row.cells];
       const byColumn = new Map();
