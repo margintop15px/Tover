@@ -475,7 +475,8 @@ test('preview opens with nothing ticked, and select all ticks every row', async 
   // Review fix: select all also ticks the rows outside the loaded window.
   const workbench = page.locator('operations-workbench');
   await workbench.evaluate(node => { node.windowSize = 1; node.presentModel(0); });
-  await expect.poll(() => grid.evaluate((node, ids) => ids.filter(id => node.model.rows.some(row => row.entry === id)).length, [member, imported])).toBe(1);
+  // The window now holds fewer operations than Preview lists (other tests may leave theirs pending too).
+  await expect.poll(() => grid.evaluate(node => new Set(node.model.rows.map(row => row.entry).filter(Boolean)).size < node.model.selectable.length)).toBe(true);
   await all.check();
   await expect.poll(() => workbench.evaluate((node, ids) => ids.every(id => (node.selected ?? []).includes(id)), [member, imported])).toBe(true);
   await all.uncheck();
