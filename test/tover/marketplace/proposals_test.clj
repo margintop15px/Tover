@@ -230,6 +230,16 @@
     (is (= 5 (reduce + (map :quantity lines))) "the balance falls by their sum")))
 
 
+(deftest an-unknown-listing-is-named-by-its-article
+  (letfn [(line [identifiers]
+            (select-keys (first (proposals/resolve-lines facts (assoc handed-over-posting :lines (one-line {:identifiers identifiers}))))
+                         [:product-name :article]))]
+    (testing "Round 2 · a line Tover has no listing for shows the Ozon article, not the SKU"
+      (is (= {:product-name "Берет_черный_57" :article "Берет_черный_57"}
+             (line [{:type "sku" :value "643080513"} {:type "article" :value "Берет_черный_57"} {:type "product-id" :value "777"}]))))
+    (is (= {:product-name "643080513"} (line [{:type "sku" :value "643080513"}])) "only a SKU: the SKU")))
+
+
 (deftest listing-resolution
   (letfn [(resolved [identifiers]
             (:external-product-id (first (proposals/resolve-lines facts (assoc handed-over-posting :lines (one-line {:identifiers identifiers}))))))]

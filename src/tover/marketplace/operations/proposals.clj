@@ -300,12 +300,14 @@
 
 (defn- new-item
   "Board kind table § unresolved line: the Ozon listing as a new item to register, named after the listing, else its
-  article, else its source id."
+  article, else its source id. Round 2: with no listing, the line's own Ozon article comes before its SKU."
   {:malli/schema [:=> [:cat [:maybe :map] :map] :map]}
   [listing line]
-  (let [article  (first (identifier-values listing "article"))
+  (let [stated   (json (:identifiers line))
+        value    #(some-> (:value %) str str/trim not-empty)
+        article  (or (first (identifier-values listing "article")) (some #(when (= "article" (:type %)) (value %)) stated))
         barcodes (into [] (keep candidates/usable-barcode) (identifier-values listing "barcode"))
-        fallback (some #(some-> (:value %) str str/trim not-empty) (json (:identifiers line)))]
+        fallback (some value stated)]
     (cond-> {:product-name (or (some-> (:name listing) str/trim not-empty) article (:source-id listing) fallback (:line-key line))
              :unit         candidates/default-unit}
       article (assoc :article article)
