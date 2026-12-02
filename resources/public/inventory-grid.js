@@ -980,7 +980,7 @@ export class InventoryGrid extends HTMLElement {
   }
   // Preview feedback round 2: a tri-state box heads the tick column and ticks or clears every row the table shows.
   _selectableEntries() {
-    return [...new Set((this._rows || []).flatMap(row => row.cells.filter(cell => cell?.selection).map(cell => cell.selection.id)))];
+    return this._model?.selectable ?? [...new Set((this._rows || []).flatMap(row => row.cells.filter(cell => cell?.selection).map(cell => cell.selection.id)))];
   }
   _renderSelectAll() {
     const x = (this._rows || []).reduce((found, row) => found >= 0 ? found : row.cells.findIndex(cell => cell?.selection), -1);

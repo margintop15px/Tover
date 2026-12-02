@@ -640,7 +640,7 @@
            (:options (operations/item-options catalogue "T-s")))))
   (let [line-id (:line-id (first (:lines import-unknown)))
         pick    (fn [saved value & [listing]] (first (:lines (input (merge {"field" "item" "line-id" line-id "value" value} listing) saved))))
-        ozon    {"listing-article" "beret-ol" "listing-barcode" "460000"}
+        ozon    {"listing-article" "beret-ol" "listing-barcodes" "460000"}
         product (pick import-unknown "product:tee" ozon)]
     (is (= {:line-id        line-id     :product-id "tee" :variant-label "beret-ol" :article "beret-ol" :barcodes ["460000"] :unit "pcs"
             :warehouse-name "Хоругвино" :quantity   "2"}
@@ -664,6 +664,19 @@
       (is (= ["text" "variant-label"] [(get-in cell [:editor :type]) (get-in cell [:target :field])]) "«Позиция» is editable")
       (is (re-find #"operations-will-create" (:className cell)) "the variant will be created")
       (is (:readOnly (cell-at model "p|p-0" "item")) "a picked stock item's variant stays read-only"))))
+
+
+(deftest the-listing-facts-come-from-the-server-only
+  (testing "Review fix · values a client sent are dropped; the listing's barcodes stay separate, zeros left out"
+    (is (= {"field" "item" "listing-article" "beret-ol" "listing-barcodes" "4600000000011,4600000000028"}
+           (@#'operations/listing-values {"field" "item" "listing-article" "forged" "listing-barcodes" "1"}
+                                         {:article "beret-ol" :barcodes ["4600000000011" "4600000000028"]})))
+    (is (= {"field" "item"} (@#'operations/listing-values {"field" "item" "listing-barcodes" "1"} nil))))
+  (let [line-id (:line-id (first (:lines import-unknown)))]
+    (is (= ["4600000000011" "4600000000028"]
+           (:barcodes (first (:lines (input {"field"            "item" "line-id" line-id "value" "product:tee" "listing-article" "beret-ol"
+                                             "listing-barcodes" "4600000000011,4600000000028"}
+                                            import-unknown))))))))
 
 
 (deftest the-source-select-is-one-node

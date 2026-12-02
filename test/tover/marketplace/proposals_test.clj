@@ -240,6 +240,13 @@
     (is (= {:product-name "643080513"} (line [{:type "sku" :value "643080513"}])) "only a SKU: the SKU")))
 
 
+(deftest listing-fields-keep-usable-barcodes
+  (is (= ["4600000000011" "4600000000028"]
+         (:barcodes (proposals/listing-fields {:identifiers [{:type "barcode" :value "4600000000011"} {:type "barcode" :value "0000"}
+                                                             {:type "barcode" :value "4600000000028"}]})))
+      "Review fix · each usable barcode on its own, an all-zero one left out"))
+
+
 (deftest listing-resolution
   (letfn [(resolved [identifiers]
             (:external-product-id (first (proposals/resolve-lines facts (assoc handed-over-posting :lines (one-line {:identifiers identifiers}))))))]

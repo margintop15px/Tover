@@ -272,12 +272,14 @@
 
 (defn listing-fields
   "What the Operations page shows of an Ozon listing: its SKUs, barcodes, article, name (identifiers joined by
-  \", \") and main image URL."
-  {:malli/schema [:=> [:cat [:maybe :map]] [:map [:sku :string] [:barcode :string] [:article :string] [:name :string] [:image :string]]]}
+  \", \") and main image URL; `:barcodes`, each usable barcode on its own, for a stock item registered from it."
+  {:malli/schema [:=> [:cat [:maybe :map]] [:map [:sku :string] [:barcode :string] [:article :string] [:name :string] [:image :string]
+                                            [:barcodes [:vector :string]]]]}
   [listing]
   (let [joined #(str/join ", " (identifier-values listing %))]
-    {:sku   (joined "sku") :barcode (joined "barcode") :article (joined "article") :name (or (some-> (:name listing) str/trim) "")
-     :image (or (some-> (:image listing) str/trim) "")}))
+    {:sku      (joined "sku") :barcode (joined "barcode") :article (joined "article") :name (or (some-> (:name listing) str/trim) "")
+     :image    (or (some-> (:image listing) str/trim) "")
+     :barcodes (into [] (keep candidates/usable-barcode) (identifier-values listing "barcode"))}))
 
 
 (defn with-indexes

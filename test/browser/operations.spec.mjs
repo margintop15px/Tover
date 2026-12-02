@@ -472,6 +472,15 @@ test('preview opens with nothing ticked, and select all ticks every row', async 
   for (const box of await grid.locator('input[data-review-entry]').all()) await expect(box).toBeChecked();
   await all.uncheck();
   for (const box of await grid.locator('input[data-review-entry]').all()) await expect(box).not.toBeChecked();
+  // Review fix: select all also ticks the rows outside the loaded window.
+  const workbench = page.locator('operations-workbench');
+  await workbench.evaluate(node => { node.windowSize = 1; node.presentModel(0); });
+  await expect.poll(() => grid.evaluate((node, ids) => ids.filter(id => node.model.rows.some(row => row.entry === id)).length, [member, imported])).toBe(1);
+  await all.check();
+  await expect.poll(() => workbench.evaluate((node, ids) => ids.every(id => (node.selected ?? []).includes(id)), [member, imported])).toBe(true);
+  await all.uncheck();
+  await expect.poll(() => workbench.evaluate((node, ids) => ids.some(id => (node.selected ?? []).includes(id)), [member, imported])).toBe(false);
+  await workbench.evaluate(node => { delete node.windowSize; node.presentModel(0); });
   // Leaving and entering Preview again starts over the same way.
   await grid.locator(`input[data-review-entry="${member}"]`).check();
   await page.locator('.stock-pending-filter').click();

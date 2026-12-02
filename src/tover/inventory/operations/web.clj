@@ -108,7 +108,7 @@
                     (cond picked
                           ;; Round 2: a picked product takes the Ozon article as its new variant, never a guess.
                           (let [article  (or (v "listing-article") (:article was))
-                                barcodes (or (some-> (v "listing-barcode") vector) (seq (:barcodes was)))]
+                                barcodes (or (some->> (v "listing-barcodes") (#(str/split % #",")) (keep (comp not-empty str/trim)) seq) (seq (:barcodes was)))]
                             (cond-> (assoc l :product-id picked :unit (or (:unit was) "pcs"))
                               article (assoc :variant-label article :article article)
                               barcodes (assoc :barcodes (vec barcodes))))
@@ -914,6 +914,17 @@
 ;; Actions
 
 
+(defn- listing-values
+  "Review fix: `values` with the Ozon `listing`'s first article and its usable barcodes (comma-separated) for a picked
+  product; whatever a client sent under those names is dropped."
+  {:malli/schema [:=> [:cat :map [:maybe :map]] :map]}
+  [values listing]
+  (let [article (first (keep #(not-empty (str/trim %)) (str/split (str (:article listing)) #",")))]
+    (cond-> (dissoc values "listing-article" "listing-barcodes")
+      article (assoc "listing-article" article)
+      (seq (:barcodes listing)) (assoc "listing-barcodes" (str/join "," (:barcodes listing))))))
+
+
 (defaction save-operation
   {:route-data access
    :schema     [:map [:workspaceId :uuid] [:entryId [:string {:min 1 :max 500}]] [:revision [:int {:min 0}]]
@@ -930,9 +941,7 @@
         listing                 (when (and (= "item" (get values "field")) (str/starts-with? (str (get values "value")) "product:"))
                                   (get (:lines (web/read-or-nil context :tover.marketplace.operations.model/pending-import-listings {:entry-ids [entryId]}))
                                        (get values "line-id")))
-        values                  (cond-> values
-                                  (not (str/blank? (:article listing))) (assoc "listing-article" (:article listing))
-                                  (not (str/blank? (:barcode listing))) (assoc "listing-barcode" (:barcode listing)))
+        values                  (listing-values values listing)
         pending                 (fn [id] (some #(when (= id (:entry-id %)) %) (:entries (runtime/read-model context ::entries/pending-entries {}))))
         accepted                (fn [id] (some #(when (some (comp #{id} :record-revision-id) (cons % (:revisions %))) (movements/collapse % (:lines %)))
                                                (runtime/read-model context ::acceptance/accepted-operations {})))

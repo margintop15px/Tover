@@ -157,7 +157,7 @@ export class InventoryWorkbench extends HTMLElement {
   }
   // Rows [start, start + 200), widened so a product's rows are never split.
   windowModel(start = 0, anchorId = null) {
-    const { rows, merges = [] } = this.model, size = 200, total = rows.length;
+    const { rows, merges = [] } = this.model, size = this.windowSize ?? 200, total = rows.length;
     if (anchorId) { const index = rows.findIndex(row => row.id === anchorId); if (index >= 0) start = Math.max(0, index - 66); }
     const spans = new Map();
     for (const merge of merges) for (let y = merge.row; y < merge.row + (merge.rowspan || 1); y++) spans.set(y, [merge.row, merge.row + (merge.rowspan || 1)]);
@@ -165,7 +165,9 @@ export class InventoryWorkbench extends HTMLElement {
     if (spans.has(from)) [from] = spans.get(from);
     let to = Math.min(total, from + size);
     if (to < total && spans.has(to - 1)) [, to] = spans.get(to - 1);
-    return { ...this.model, ...this.layoutFields, rows: rows.slice(from, to),
+    // Review fix: what the tick column's select-all acts on is every selectable row, not only this window.
+    const selectable = [...new Set(rows.flatMap(row => row.cells.filter(cell => cell?.selection).map(cell => cell.selection.id)))];
+    return { ...this.model, ...this.layoutFields, selectable, rows: rows.slice(from, to),
       merges: merges.filter(merge => merge.row >= from && merge.row < to).map(merge => ({ ...merge, row: merge.row - from })),
       viewport: { queryId: this.queryId, queryKey: this.queryKey, start: from, end: to, totalRows: total, windowSize: size } };
   }

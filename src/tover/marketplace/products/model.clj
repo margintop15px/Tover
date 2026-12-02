@@ -223,9 +223,12 @@
 
 (defmethod runtime/coeffect ::item-images
   [_ context _]
-  ;; ponytail: every mapping and its listing per page read; a picture column on the mapping if this grows large.
+  ;; Review fix: one scan of the mappings and, only when there are any, one of the listings (not a load per listing).
+  ;; ponytail: still the whole workspace per table read; a picture column on the mapping if this grows large.
   (let [mappings (runtime/coeffect ::mappings context {})]
-    (item-images mappings (sync/load-rows context ::sync/external-products (vec (keys mappings))))))
+    (if (empty? mappings)
+      {}
+      (item-images mappings (by-id (records/all-records context ::sync/external-products :external-product-id) :external-product-id)))))
 
 
 (defreadmodel stock-item-images

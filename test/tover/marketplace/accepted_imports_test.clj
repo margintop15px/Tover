@@ -110,7 +110,7 @@
             (is (= [{:line-key "1" :external-product-id (str c ":100") :listing "Mug red" :mapping-revision 1 :stock-item-id "red"}]
                    (map #(dissoc % :ozon) (:mappings row))))
             (is (= "Mug red" (get-in row [:mappings 0 :ozon :name])) "round 2: the listing's Ozon facts for the expanded row")
-            (is (= #{:sku :barcode :article :name :image} (set (keys (get-in row [:mappings 0 :ozon])))))
+            (is (= #{:sku :barcode :article :name :image :barcodes} (set (keys (get-in row [:mappings 0 :ozon])))))
             (is (some? (:accepted-at row)))
             (is (nil? (:pending-proposal row)))))
         (testing "and another connection's filter shows none"
@@ -478,6 +478,17 @@
         (unknown-teapot! setup)
         (is (not-any? #(= :archived-reference (:code %)) (:problems (review-of ctx teapot)))
             "a deleted product cannot be restored, so its name does not ask for it")))))
+
+
+(deftest item-images-read-listings-in-one-scan
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx]} (setup! repo)]
+        (seed! ctx ::sync/external-product-observed (assoc (@#'ot/listing "100" "Mug red") :revision 2 :source-revision-id (str c ":100#2")
+                                                           :image "https://cdn1.ozone.ru/red.jpg"))
+        (testing "Review fix · the pictures come from one scan of the listings, not one load per mapped listing"
+          (with-redefs [sync/load-rows (fn [& _] (throw (ex-info "one load per listing" {})))]
+            (is (= {"red" "https://cdn1.ozone.ru/red.jpg"} (runtime/coeffect ::products/item-images ctx {})))))))))
 
 
 (deftest a-linked-stock-item-takes-its-listing-picture
