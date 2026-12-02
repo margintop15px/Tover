@@ -745,6 +745,8 @@
    [:window {:optional true} [:map [:from :string] [:to :string]]]
    [:refetch-ids {:optional true} [:sequential :string]]
    [:skus {:optional true} [:fn fn?]]
+   ;; () -> SKUs stored operations name that no active binding of a listed (not archived) product holds.
+   [:unknown-skus {:optional true} [:fn fn?]]
    [:categories {:optional true} [:fn fn?]]
    [:sku->product {:optional true} [:fn fn?]]
    [:sku->products {:optional true} [:fn fn?]]])
@@ -826,19 +828,28 @@
     (page [] (assoc state :pending (vec (keep ids rows)) :last-id next :done? (or (empty? rows) (nil? next))) false)))
 
 
-(defmethod step "products" [_ env _ state]
-  (details state 1000
-           (fn [ids]
-             (let [{:keys [body]} (request! env "/v3/product/info/list" {:product_id ids})
-                   rows           (required (items body ["items"]))
-                   found          (set (keep #(text (get % "id")) rows))]
-               (when-not (every? found ids) (fail! :incomplete-page))
-               (map product rows)))
-           (fn [state]
-             (if (:done? state)
-               (page [] state true)
-               (by-last-id env "/v3/product/list" {:filter {:visibility "ALL"} :limit 1000}
-                           #(text (get % "product_id")) state)))))
+(defmethod step "products" [_ env {:keys [unknown-skus]} state]
+  (if (:by-sku? state)
+    ;; Board 41, 2026-12-02: SKUs that stored operations name and no listed product holds (`visibility ALL` leaves
+    ;; archived products out) are read by SKU. A SKU Ozon does not know is left out.
+    (let [[batch more] (split-at 1000 (:skus state))]
+      (if (seq batch)
+        (let [{:keys [body]} (request! env "/v3/product/info/list" {:sku (vec batch)})]
+          (page (mapv product (required (items body ["items"]))) (assoc state :skus (vec more)) false))
+        (page [] state true)))
+    (details state 1000
+             (fn [ids]
+               (let [{:keys [body]} (request! env "/v3/product/info/list" {:product_id ids})
+                     rows           (required (items body ["items"]))
+                     found          (set (keep #(text (get % "id")) rows))]
+                 (when-not (every? found ids) (fail! :incomplete-page))
+                 (map product rows)))
+             (fn [state]
+               (if (:done? state)
+                 (let [skus (vec (distinct (when unknown-skus (unknown-skus))))]
+                   (if (seq skus) (page [] {:by-sku? true :skus skus} false) (page [] state true)))
+                 (by-last-id env "/v3/product/list" {:filter {:visibility "ALL"} :limit 1000}
+                             #(text (get % "product_id")) state))))))
 
 
 (defmethod step "sku-aliases" [_ env {:keys [skus]} state]

@@ -1194,6 +1194,27 @@
     (is (nil? (:occurred-at (supply "ACCEPTANCE_AT_STORAGE_WAREHOUSE" at))) "not completed: no time yet")))
 
 
+(deftest unknown-skus-are-read-by-sku-after-the-list
+  (testing "Operations name SKUs no listed product holds (an archived product): the step reads them by SKU after the list"
+    (let [{:keys [env calls]} (env [(ok {:items [{"id"          7    "name"          "Сетка розовая"                   "offer_id" "сетка-полог-романтик-розовая" "sku" 643080513
+                                                  "is_archived" true "primary_image" ["https://cdn1.ozone.ru/net.jpg"]}]})])
+          context             {:unknown-skus (constantly ["643080513" "999" "643080513"])}
+          listed              (ozon/step "products" env context {:done? true :pending []})
+          read                (ozon/step "products" env context (edn/read-string (pr-str (:state listed))))
+          done                (ozon/step "products" env context (edn/read-string (pr-str (:state read))))]
+      (is (= [] (:observations listed)))
+      (is (not (:finished? listed)))
+      (is (= [["7" "Сетка розовая" true "https://cdn1.ozone.ru/net.jpg"]] (map (juxt :source-id :name :archived :image) (:observations read))))
+      (is (= [{:path "/v3/product/info/list" :body {:sku ["643080513" "999"]}}] (map #(select-keys % [:path :body]) @calls))
+          "one request, each SKU once; a SKU Ozon does not know is left out")
+      (is (:finished? done))))
+  (testing "nothing unknown: the list ends the step"
+    (let [{:keys [env calls]} (env [])]
+      (is (:finished? (ozon/step "products" env {:unknown-skus (constantly [])} {:done? true :pending []})))
+      (is (:finished? (ozon/step "products" env {} {:done? true :pending []})))
+      (is (empty? @calls)))))
+
+
 (deftest product-keeps-the-primary-image
   (is (= "https://cdn1.ozone.ru/a.jpg" (:image (ozon/product {"id" 1 "primary_image" ["https://cdn1.ozone.ru/a.jpg" "b.jpg"]}))))
   (is (= "https://cdn1.ozone.ru/a.jpg" (:image (ozon/product {"id" 1 "primary_image" "https://cdn1.ozone.ru/a.jpg"}))))

@@ -2130,6 +2130,17 @@
         (is (= #{"a" "b"} (sync/take-dirty! fresh :source-correction-intake #{"a" "b"} now)))))))
 
 
+(deftest unknown-skus-are-the-operations-skus-no-listed-product-holds
+  (let [held    (fn [sku & {:keys [archived active] :or {archived false active true}}]
+                  {:connection-id "c" :archived archived :identifiers (observations/write-json [{:type "sku" :value sku :active active}])})
+        context (@#'sync/context-for {:started-at "2026-12-02T10:00:00Z"} {:domain "products"}
+                                     {:workspace-id   "w" :run {} :positions {} :env nil
+                                      :products       (constantly {"c:1" (held "100") "c:2" (held "200" :archived true) "c:3" (held "300" :active false)})
+                                      :operation-skus (constantly #{"100" "200" "300" "400"})})]
+    (is (= #{"200" "300" "400"} (set ((:unknown-skus context))))
+        "Board 41, 2026-12-02 · an archived listing is read again each run, so its bindings stay current")))
+
+
 (deftest the-listing-keeps-its-image
   (let [seen  #(event % ::sync/external-product-observed)
         shown (seen (record {} {:observations [(assoc (product "A-1") :image "https://cdn1.ozone.ru/a.jpg")]}))]

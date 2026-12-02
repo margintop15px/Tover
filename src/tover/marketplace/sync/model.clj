@@ -1083,6 +1083,8 @@
 (def FetchItem
   [:map [:workspace-id :string] [:run :map] [:positions [:map-of :string :map]] [:env [:maybe ozon/Env]]
    [:products [:fn fn?]]
+   ;; () -> SKUs the connection's stored operations name.
+   [:operation-skus {:optional true} [:fn fn?]]
    [:known-orders {:optional true} [:fn fn?]] [:stored-supplies {:optional true} [:fn fn?]]
    ;; Stored figures, by id, that observations of the run may add to.
    [:figures {:optional true} [:fn fn?]]
@@ -1094,13 +1096,17 @@
   "What a domain step may know: the run's window, refetch ids and lookups over the connection's records."
   {:malli/schema [:=> [:cat :map [:maybe :map] FetchItem] ozon/Context]}
   [run {:keys [domain covered-until first-covered-at refetch-ids]}
-   {:keys [products known-orders stored-supplies] :or {known-orders (constantly #{}) stored-supplies (constantly [])}}]
+   {:keys [products known-orders stored-supplies operation-skus]
+    :or   {known-orders (constantly #{}) stored-supplies (constantly []) operation-skus (constantly #{})}}]
   (let [from     (window-start run domain)
         products (lookup products)
         listings (delay (vals (products)))
         refetch  (vec (observations/read-json refetch-ids))]
     (cond-> {:refetch-ids     refetch
              :skus            (fn [] (mapcat skus @listings))
+             ;; An archived listing is read again each run, so its bindings do not expire.
+             :unknown-skus    (fn [] (let [held (set (mapcat skus (remove :archived @listings)))]
+                                       (sort (remove held ((lookup operation-skus))))))
              :categories      (fn [] (distinct (for [p     @listings
                                                      :let  [pair (some-> (:category p) (str/split #"/"))]
                                                      :when (= 2 (count pair))]
@@ -1213,6 +1219,19 @@
       (request ::complete-marketplace-sync {:run-id run-id :outcome "completed" :unavailable-domains unavailable-domains}))))
 
 
+(defn- operation-skus
+  "SKUs the lines of a connection's stored operations name."
+  {:malli/schema [:=> [:cat :map :string] [:set :string]]}
+  [context connection-id]
+  ;; ponytail: scans the workspace's operations once per products step; an index of line SKUs if this grows large.
+  (into #{} (for [op                   (records/all-records context ::source-operations :source-operation-id)
+                  :when                (= connection-id (:connection-id op))
+                  line                 (observations/read-json (:lines op))
+                  {:keys [type value]} (:identifiers line)
+                  :when                (and (= "sku" type) (some? value))]
+              (str value))))
+
+
 (defn- known-orders
   "Order ids of a connection's stored supplies."
   {:malli/schema [:=> [:cat :map :string] [:set :string]]}
@@ -1268,6 +1287,7 @@
                                    (ozon/env marketplace (:provider-account-id connection))))
        :attempts        (:attempts marketplace)
        :known-orders    #(known-orders context (:connection-id connection))
+       :operation-skus  #(operation-skus context (:connection-id connection))
        :stored-supplies #(stored-supplies context (:connection-id connection) %)
        :figures         #(load-rows context ::source-stock (stock-ids (:connection-id connection) (:run-id run) %))
        :products        #(into {} (filter (fn [[_ p]] (= (:connection-id connection) (:connection-id p))))
