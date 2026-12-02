@@ -65,34 +65,57 @@
   (into {} (map (juxt :external-warehouse-id identity)) (runtime/coeffect ::warehouses/external-warehouses context input)))
 
 
+(defn- load-operations
+  "Source operations by id, loaded by id; a supply's shortage id (`proposals/shortage-suffix`) is derived from its
+  supply."
+  {:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string :map]]}
+  [context ids]
+  (let [suffix proposals/shortage-suffix
+        base   #(cond-> % (str/ends-with? % suffix) (subs 0 (- (count %) (count suffix))))
+        rows   (sync/load-rows context ::sync/source-operations (vec (distinct (map base ids))))]
+    (into {} (keep (fn [id]
+                     (when-let [row (get rows (base id))]
+                       (if (= id (base id)) [id row] (some->> (proposals/shortage-operation row) (vector id))))))
+          ids)))
+
+
+(defn- origin
+  "The connection's latest accepted supply source (`proposals/supply-origin`), from every source acceptance."
+  {:malli/schema [:=> [:cat :map :map :string] [:maybe :string]]}
+  [context history connection-id]
+  (proposals/supply-origin (by-source (records/all-records context ::provenance/source-acceptances :source-operation-id))
+                           (:records history) connection-id))
+
+
 (defn load-facts
   "Everything intake, moves and transit read for one connection, with the guard catalogue indexed once for the round."
   {:malli/schema [:=> [:cat :map :string] steps/Facts]}
   [context connection-id]
-  (let [input {:connection-id connection-id}]
-    (proposals/with-indexes
-      {:connection          (runtime/coeffect ::sync/connection context input)
-       :products            (runtime/coeffect ::products/listings context input)
-       :mappings            (runtime/coeffect ::products/mappings context input)
-       :guard-facts         (runtime/coeffect ::products/catalogue context input)
-       :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
-       :external-warehouses (external-warehouses context input)
-       :imports             (by-source (records/all-records context ::provenance/imports :source-operation-id))
-       :acceptances         (by-source (records/all-records context ::provenance/source-acceptances :source-operation-id))
-       :aside               (by-source (records/all-records context ::provenance/asides :source-operation-id))
+  (let [input {:connection-id connection-id}
+        facts (proposals/with-indexes
+                {:connection          (runtime/coeffect ::sync/connection context input)
+                 :products            (runtime/coeffect ::products/listings context input)
+                 :mappings            (runtime/coeffect ::products/mappings context input)
+                 :guard-facts         (runtime/coeffect ::products/catalogue context input)
+                 :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
+                 :external-warehouses (external-warehouses context input)
+                 :imports             (by-source (records/all-records context ::provenance/imports :source-operation-id))
+                 :acceptances         (by-source (records/all-records context ::provenance/source-acceptances :source-operation-id))
+                 :aside               (by-source (records/all-records context ::provenance/asides :source-operation-id))
        ;; ponytail: scans the workspace's operations; a per-connection query when several large connections exist.
-       :operations          (by-source (filter #(= connection-id (:connection-id %))
-                                               (records/all-records context ::sync/source-operations :source-operation-id)))
-       :catalogue           (runtime/coeffect ::entries/catalogue context {})
-       :history             (runtime/coeffect ::acceptance/history context {})
-       :entries             (runtime/coeffect ::entries/pending context {})
-       :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})))
+                 :operations          (by-source (filter #(= connection-id (:connection-id %))
+                                                         (records/all-records context ::sync/source-operations :source-operation-id)))
+                 :catalogue           (runtime/coeffect ::entries/catalogue context {})
+                 :history             (runtime/coeffect ::acceptance/history context {})
+                 :entries             (runtime/coeffect ::entries/pending context {})
+                 :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})]
+    (assoc facts :supply-origin (proposals/supply-origin (:acceptances facts) (:records (:history facts)) connection-id))))
 
 
 (defmethod runtime/coeffect ::operation
   [_ context {:keys [source-operation-id]}]
   (when source-operation-id
-    (get (sync/load-rows context ::sync/source-operations [source-operation-id]) source-operation-id)))
+    (get (load-operations context [source-operation-id]) source-operation-id)))
 
 
 (defmethod runtime/coeffect ::facts
@@ -114,7 +137,8 @@
           entry-id (provenance/import-entry-id source-operation-id)
           stored   (get (sync/load-rows context ::entries/entries [entry-id]) entry-id)
           changes  (when (= "pending" (:status stored)) (runtime/coeffect ::entries/changes context {:entry-id entry-id}))
-          own      (fn [rows] (into {} (filter #(= connection-id (:connection-id (val %)))) rows))]
+          own      (fn [rows] (into {} (filter #(= connection-id (:connection-id (val %)))) rows))
+          history  (runtime/coeffect ::acceptance/history context {})]
       {:connection          (runtime/coeffect ::sync/connection context input)
        :products            (runtime/coeffect ::products/listings context input)
        :mappings            (runtime/coeffect ::products/mappings context input)
@@ -126,7 +150,8 @@
        :aside               (sync/load-rows context ::provenance/asides ids)
        :operations          (own (sync/load-rows context ::sync/source-operations ids))
        :catalogue           (runtime/coeffect ::entries/catalogue context {})
-       :history             (runtime/coeffect ::acceptance/history context {})
+       :history             history
+       :supply-origin       (origin context history connection-id)
        :entries             (if (= "pending" (:status stored))
                               [(cond-> (assoc stored :lines (runtime/coeffect ::entries/lines context {:entry-id entry-id}))
                                  (seq changes) (assoc :changes changes))]
@@ -139,7 +164,7 @@
   by line id; lines naming no single listing are left out."
   {:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string :map]]}
   [context entry-ids]
-  (let [operations (vals (sync/load-rows context ::sync/source-operations (mapv provenance/import-source (filter provenance/import-entry-id? entry-ids))))
+  (let [operations (vals (load-operations context (mapv provenance/import-source (filter provenance/import-entry-id? entry-ids))))
         listings   (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %})) (sort (set (map :connection-id operations))))
         by-id      (into {} (map (juxt :external-product-id identity)) listings)
         facts      {:products listings :operations (by-source operations)}]
@@ -170,7 +195,7 @@
   ;; Marketplace 7: what acceptance needs to save the links of the selected import entries' lines, each row loaded by
   ;; id except the connections' listings, definitions and every connection's warehouse mappings (the FBO rule).
   [context entry-ids]
-  (let [operations (vals (sync/load-rows context ::sync/source-operations (mapv provenance/import-source entry-ids)))]
+  (let [operations (vals (load-operations context (mapv provenance/import-source entry-ids)))]
     (if (empty? operations)
       {}
       (let [related     (sync/load-rows context ::sync/source-operations (vec (keep :related-operation operations)))
@@ -438,7 +463,7 @@
   (if (not= "active" (get-in facts [:connection :sync-state]))
     []
     (let [facts (assoc facts :now now)]
-      (vec (for [[id operation] (sort-by key (:operations facts))
+      (vec (for [[id operation] (sort-by key (proposals/with-shortages (:operations facts)))
                  :let           [entry (get stored id {:entry nil :lines []})
                                  {:keys [propose withdraw]} (try (assess facts operation entry now)
                                                                  (catch InterruptedException error (throw error))

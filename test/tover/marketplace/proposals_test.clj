@@ -376,3 +376,56 @@
       (is (= ["red"] (map :stock-item-id (:lines entry))) "the confirmed mapping is still used")
       (is (= ["Ozon listing changed: listing-identity-changed 1 → 2"] findings))
       (is (every? #(str/starts-with? % "Ozon listing changed") findings)))))
+
+
+(deftest supplies-are-proposed-only-when-completed
+  (doseq [status ["DATA_FILLING" "READY_TO_SUPPLY" "IN_TRANSIT" "ACCEPTANCE_AT_STORAGE_WAREHOUSE" "REPORTS_CONFIRMATION_AWAITING"
+                  "CANCELLED" "REJECTED_AT_SUPPLY_WAREHOUSE"]]
+    (is (nil? (proposal (assoc supply :status status))) status))
+  (is (= "transfer" (get-in (proposal supply) [:entry :kind]))))
+
+
+(defn- supply-lines
+  {:malli/schema [:=> [:cat [:sequential :any]] :string]}
+  [pairs]
+  (observations/write-json (vec (map-indexed (fn [i [sku declared approved]]
+                                               {:line-key          (str (inc i))  :identifiers       [{:type "sku" :value sku}] :quantity  (str approved)
+                                                :declared-quantity (str declared) :approved-quantity (str approved)             :warehouse "c1:fbo:7"})
+                                             pairs))))
+
+
+(deftest a-supply-without-its-source-takes-the-last-one
+  (let [sourceless (dissoc supply :from-warehouse)]
+    (is (= "home" (get-in (proposal supply) [:entry :from-warehouse-id])) "Ozon's seller warehouse when stated")
+    (is (= "back" (get-in (proposal (assoc facts :supply-origin "back") sourceless) [:entry :from-warehouse-id]))
+        "else the latest accepted supply's source")
+    (let [p (proposal sourceless)]
+      (is (nil? (get-in p [:entry :from-warehouse-id])))
+      (is (some #{"warehouse"} (:missing p)) "else empty and missing"))
+    (testing "the latest accepted supply of the connection"
+      (let [acceptances {"c1:supply:S1" {:record-id "r1"} "c1:supply:S2"      {:record-id "r2"} "c1:supply:S2/shortage" {:record-id "r3"}
+                         "c2:supply:S9" {:record-id "r9"} "c1:fbo-posting:F1" {:record-id "r4"}}
+            records     [{:record-id "r1" :occurred-at "2026-11-01T00:00:00Z" :from-warehouse-id "old"}
+                         {:record-id "r2" :occurred-at "2026-11-02T00:00:00Z" :from-warehouse-id "new"}
+                         {:record-id "r9" :occurred-at "2026-11-09T00:00:00Z" :from-warehouse-id "other"}
+                         {:record-id "r4" :occurred-at "2026-11-09T00:00:00Z"}]]
+        (is (= "new" (proposals/supply-origin acceptances records connection)))
+        (is (nil? (proposals/supply-origin {} records connection)))))))
+
+
+(deftest a-short-supply-proposes-a-write-off
+  (let [short-supply (assoc supply :occurred-at "2026-11-20T08:00:00Z" :lines (supply-lines [["100" 25 24] ["200" 10 10]]))
+        shortage     (proposals/shortage-operation short-supply)
+        p            (proposal shortage)]
+    (is (= [24 10] (map :quantity (get-in (proposal short-supply) [:entry :lines]))) "the transfer moves what Ozon approved")
+    (is (= "c1:supply:S1/shortage" (:source-operation-id shortage)))
+    (is (= "write-off" (get-in p [:entry :kind])))
+    (is (= "shortage at Ozon acceptance" (get-in p [:entry :reason])))
+    (is (= "2026-11-20T08:00:00Z" (get-in p [:entry :occurred-at])))
+    (is (= [{:line-id "c1:supply:S1/shortage/1" :stock-item-id "red" :quantity 1 :warehouse-id "home"}]
+           (map #(select-keys % [:line-id :stock-item-id :quantity :warehouse-id]) (get-in p [:entry :lines]))))
+    (is (empty? (:missing p)))
+    (is (nil? (proposals/shortage-operation (assoc supply :lines (supply-lines [["100" 25 25] ["200" 10 10]])))) "all matched: none")
+    (is (nil? (proposals/shortage-operation (assoc supply :lines (supply-lines [["100" 25 26]])))) "a surplus: none")
+    (is (nil? (proposals/shortage-operation (assoc short-supply :status "IN_TRANSIT"))) "not completed: none")
+    (is (= ["c1:supply:S1" "c1:supply:S1/shortage"] (sort (keys (proposals/with-shortages {"c1:supply:S1" short-supply})))))))

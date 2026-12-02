@@ -676,7 +676,7 @@
 
 (defn supply
   "One supply of a `/v3/supply-order/get` order with its bundle items and its acts
-  (`/v1/supply-order/act/product/get`). The receipt time is not stated. An approved sum goes to the one bundle line
+  (`/v1/supply-order/act/product/get`). A completed one happened at the order's `state_updated_date`. An approved sum goes to the one bundle line
   of its SKU, to none when several list it; a SKU the bundle does not list adds a line."
   {:malli/schema [:=> [:cat :map :map [:sequential :map] [:sequential :map]] :map]}
   [order {:strs [supply_id state storage_warehouse]} bundle-items acts]
@@ -694,10 +694,14 @@
                          (accepted line (if (< 1 (listed (sku item) 0)) [] (get by-sku (sku item) []))))
                        stated
                        (lines stated to))
-        order-id (text (or (get order "order_id") (get order "id")))]
+        order-id (text (or (get order "order_id") (get order "id")))
+        status   (or (text state) (text (get order "state")) "unknown")
+        ;; Board 2026-12-02: a completed supply happened when Ozon completed it, the order's last state change.
+        done     (when (= "COMPLETED" status) (instant (get order "state_updated_date")))]
     (operation (cond-> {:operation-kind "supply" :source-id (required (stated-id supply_id))
-                        :status         (or (text state) (text (get order "state")) "unknown")
+                        :status         status
                         :lines          rows}
+                 done (assoc :occurred-at done)
                  ;; Read again by its order; kept per supply, as supplies of one order are recorded apart.
                  order-id (assoc :refetch-key (str order-id "/" (text supply_id)))
                  from (assoc :from-warehouse from)

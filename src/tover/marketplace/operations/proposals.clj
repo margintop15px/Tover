@@ -77,6 +77,17 @@
 (def disposed-reason "Disposed by Ozon")
 
 
+(def shortage-reason
+  "The write-off reason of a supply's shortage (board, 2026-12-02)."
+  "shortage at Ozon acceptance")
+
+
+(def shortage-suffix
+  "A supply's shortage is proposed as its own source operation `<supply>/shortage`, so it is trashed, accepted and
+  withdrawn apart from the supply's transfer: the documented exception to one entry per source operation."
+  "/shortage")
+
+
 (def compensated-finding "Compensated by Ozon")
 
 
@@ -132,6 +143,7 @@
     ("fbs-posting" "fbo-posting") (when (or occurred-at handed-over-at (contains? ozon/after-handover (status operation))) "sale")
     ("return" "rfbs-return") (when (return-counts? operation) "customer-return")
     "supply" (when (= "completed" (status operation)) "transfer")
+    "supply-shortage" (when (= "completed" (status operation)) "write-off")
     "removal" (when (= "completed" (status operation)) (if disposed "write-off" "transfer"))
     nil))
 
@@ -193,7 +205,7 @@
   [facts operation line]
   (case (:kind operation)
     ("return" "rfbs-return") (return-warehouse facts operation)
-    "supply" nil
+    ("supply" "supply-shortage") nil
     ;; A disposal is a write-off at the removal's warehouse; a removal given out is a transfer (the entry's).
     "removal" (when (:disposed operation) (warehouse facts (:from-warehouse operation)))
     (warehouse facts (or (:warehouse line) (:from-warehouse operation)))))
@@ -383,6 +395,46 @@
   [:stock-item-id :product-name :article :barcodes :unit :quantity :warehouse-id :warehouse-name :unit-price])
 
 
+(defn- decimal
+  {:malli/schema [:=> [:cat :any] [:maybe :int]]}
+  [value]
+  (whole-quantity value))
+
+
+(defn shortage-operation
+  "Of a completed supply, the source operation of its shortage: each line Ozon approved fewer of than declared, with
+  the difference as its quantity; nil when no line is short. A surplus moves what was approved and adds nothing."
+  {:malli/schema [:=> [:cat :map] [:maybe :map]]}
+  [{:keys [kind source-operation-id] :as operation}]
+  (when (and (= "supply" kind) (= "completed" (status operation)))
+    (let [short (vec (keep (fn [{:keys [declared-quantity quantity] :as line}]
+                             (let [declared (decimal declared-quantity) approved (decimal quantity)]
+                               (when (and declared approved (> declared approved))
+                                 (-> line (assoc :quantity (str (- declared approved))) (dissoc :warehouse)))))
+                           (json (:lines operation))))]
+      (when (seq short)
+        (assoc operation :source-operation-id (str source-operation-id shortage-suffix) :kind "supply-shortage"
+               :lines (observations/write-json short) :missing (observations/write-json []))))))
+
+
+(defn with-shortages
+  "Source operations by id, with each completed supply's shortage operation beside it."
+  {:malli/schema [:=> [:cat [:maybe [:map-of :string :map]]] [:map-of :string :map]]}
+  [operations]
+  (into (or operations {}) (keep #(some-> (shortage-operation %) ((juxt :source-operation-id identity)))) (vals operations)))
+
+
+(defn supply-origin
+  "The source warehouse of the connection's latest accepted supply transfer (`acceptances` source acceptance rows by
+  source operation id, `records` accepted record revisions), or nil."
+  {:malli/schema [:=> [:cat [:maybe :map] [:maybe [:sequential :map]] :string] [:maybe :string]]}
+  [acceptances records connection-id]
+  (let [ids (into #{} (keep (fn [[id row]] (when (and (str/starts-with? id (str connection-id ":supply:")) (not (str/ends-with? id shortage-suffix)))
+                                             (:record-id row))))
+                  acceptances)]
+    (:from-warehouse-id (last (sort-by (comp str :occurred-at) (filter #(and (ids (:record-id %)) (:from-warehouse-id %)) records))))))
+
+
 (defn proposal
   "Board `Propose Imported Operation` § entry: the pending entry the operation becomes with the facts still
   missing and its findings, or nil when it has no inventory effect. A line Tover cannot resolve keeps the Ozon
@@ -392,7 +444,11 @@
   (when-let [kind (entry-kind operation)]
     (let [lines     (resolve-lines facts operation)
           transfer? (= "transfer" kind)
-          from      (when transfer? (warehouse facts from-warehouse))
+          supplied? (#{"supply" "supply-shortage"} (:kind operation))
+          origin    (or (warehouse facts from-warehouse) (when supplied? (some->> (:supply-origin facts) (hash-map :warehouse-id))))
+          shortage? (= "supply-shortage" (:kind operation))
+          lines     (cond->> lines shortage? (map #(merge % origin)))
+          from      (when transfer? origin)
           to        (when transfer? (warehouse facts to-warehouse))]
       {:entry    (cond-> {:kind  kind
                           :lines (mapv #(-> (select-keys % line-keys)
@@ -403,7 +459,8 @@
                    (:warehouse-name from) (assoc :from-warehouse-name (:warehouse-name from))
                    (:warehouse-id to) (assoc :to-warehouse-id (:warehouse-id to))
                    (:warehouse-name to) (assoc :to-warehouse-name (:warehouse-name to))
-                   (= "write-off" kind) (assoc :reason disposed-reason))
-       :missing  (missing-facts operation lines)
+                   (= "write-off" kind) (assoc :reason (if shortage? shortage-reason disposed-reason)))
+       :missing  (cond-> (missing-facts operation lines)
+                   (and supplied? (nil? origin)) (-> (concat ["warehouse"]) distinct vec))
        :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
                                         (mapcat :findings lines))))})))

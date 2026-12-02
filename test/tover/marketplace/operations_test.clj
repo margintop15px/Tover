@@ -920,3 +920,56 @@
             (println (format "selection check of all %d pending imports: %.1f ms" n ms-1000))
             (is (some? (:fingerprint review-50)))
             (is (some? (:fingerprint review-1000)))))))))
+
+
+;; Board 2026-12-02 · a supply's shortage
+
+
+(defn- supply-of
+  "A completed supply of 25 red (24 approved) and 10 blue (10) from the seller warehouse to the FBO hub, at `revision`."
+  {:malli/schema [:=> [:cat :int] :map]}
+  [revision]
+  (let [id (str c ":supply:M1")]
+    (merge (operation "M1" revision)
+           {:source-operation-id id :entity-id        id  :source-revision-id (str id "#" revision)  :kind "supply" :status "completed"
+            :from-warehouse      seller :to-warehouse hub :occurred-at        "2026-11-20T08:00:00Z"
+            :lines               (observations/write-json [{:line-key "1" :identifiers [{:type "sku" :value "100"}] :quantity "24" :declared-quantity "25" :warehouse hub}
+                                                           {:line-key "2" :identifiers [{:type "sku" :value "200"}] :quantity "10" :declared-quantity "10" :warehouse hub}])})))
+
+
+(deftest a-supply-shortage-is-its-own-row
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! pending]} (setup! repo)
+            transfer (provenance/import-entry-id (str c ":supply:M1"))
+            shortage (str transfer "/shortage")]
+        (observe! (supply-of 1))
+        (intake!)
+        (is (= "transfer" (:kind (pending transfer))))
+        (is (= ["write-off" "shortage at Ozon acceptance" [["red" 1 "home"]]]
+               ((juxt :kind :reason #(mapv (juxt :stock-item-id :quantity :warehouse-id) (:lines %))) (pending shortage))))
+        (testing "trashing the shortage keeps it away after a re-sync and leaves the transfer"
+          (execute! ctx ::entries/discard-inventory-draft "discard-shortage" {:workspace-id workspace :entry-id shortage :revision 1})
+          (observe! (supply-of 2))
+          (intake!)
+          (is (nil? (pending shortage)))
+          (is (= 2 (:revision (pending transfer)))))))))
+
+
+(deftest trashing-a-supply-keeps-its-shortage
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! pending accept-imports! balance]} (setup! repo)
+            transfer (provenance/import-entry-id (str c ":supply:M1"))
+            shortage (str transfer "/shortage")]
+        (observe! (supply-of 1))
+        (intake!)
+        (execute! ctx ::entries/discard-inventory-draft "discard-transfer" {:workspace-id workspace :entry-id transfer :revision 1})
+        (observe! (supply-of 2))
+        (intake!)
+        (is (nil? (pending transfer)))
+        (is (some? (pending shortage)))
+        (testing "the shortage is accepted as a write-off"
+          (is (= 1 (accept-imports!)))
+          (is (= 9 (balance "red" "home")))
+          (is (= 0 (intake!)) "an accepted shortage is not proposed again"))))))

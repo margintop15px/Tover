@@ -1182,3 +1182,13 @@
     (let [listed (ozon/step "fbs-postings" env context (:state first-step))]
       (is (= fbs-filter (get-in (last @calls) [:body :filter])))
       (is (:finished? (ozon/step "fbs-postings" env context (:state listed)))))))
+
+
+(deftest a-completed-supply-happened-when-ozon-completed-it
+  (let [supply (fn [state order] (ozon/supply (merge {"order_id" 5} order) {"supply_id" 51 "state" state "storage_warehouse" {"warehouse_id" 2}}
+                                              [{"sku" 100 "quantity" 1}] [(act 77 100 1 1)]))
+        at     {"state_updated_date" "2026-11-20T08:00:00Z"}]
+    (is (= "2026-11-20T08:00:00Z" (:occurred-at (supply "COMPLETED" at))))
+    (is (not-any? #{"actual time"} (:missing (supply "COMPLETED" at))))
+    (is (some #{"actual time"} (:missing (supply "COMPLETED" {}))) "without Ozon's time it is missing")
+    (is (nil? (:occurred-at (supply "ACCEPTANCE_AT_STORAGE_WAREHOUSE" at))) "not completed: no time yet")))
