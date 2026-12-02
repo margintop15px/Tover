@@ -44,11 +44,20 @@
 (def ^{:malli/schema (:malli/schema (meta #'ot/failure))} failure @#'ot/failure)
 
 
-(defn- model
-  "The Operations page's table, as the page sends it, for `view`."
+(defn- page-model
+  "The Operations page's table, as the page sends it, for `view` (normal mode)."
   {:malli/schema [:=> [:cat :map :map] :map]}
   [ctx view]
   (charred/read-json (charred/write-json-str (:model (operations-web/query-page (assoc ctx :request {:tover/identity {:workspace-id workspace}}) view)))
+                     :key-fn keyword))
+
+
+(defn- model
+  "The Operations table in Preview, as the page sends it, for `view`: round 2 lists pending entries only there."
+  {:malli/schema [:=> [:cat :map :map] :map]}
+  [ctx view]
+  (charred/read-json (charred/write-json-str (@#'operations-web/table-model (assoc ctx :request {:tover/identity {:workspace-id workspace}})
+                                                                            (assoc view :preview? true)))
                      :key-fn keyword))
 
 
@@ -61,9 +70,11 @@
         (observe! (operation "P2" 1 :lines (lines "999" "1")))
         (is (= 2 (intake!)) "an unmatched listing is proposed too")
         (let [shown (model ctx {:source c})]
-          (testing "Marketplace 7 · the source filter shows the connection's entries as ordinary rows, selectable only in Preview"
+          (testing "Marketplace 7 · the source filter shows the connection's entries as ordinary rows in Preview"
             (is (= #{id (str "import:" (source-id "P2"))} (set (keep :entry (:rows shown)))))
-            (is (not-any? #(some :selection (:cells %)) (:rows shown)))))))))
+            (is (= #{id (str "import:" (source-id "P2"))} (set (keep #(some (comp :id :selection) (:cells %)) (:rows shown)))) "each is selectable")))
+        (testing "Round 2 · normal mode lists none of them"
+          (is (empty? (keep :entry (:rows (page-model ctx {:source c}))))))))))
 
 
 (deftest imported-entries-among-the-other-pending-entries
@@ -94,10 +105,12 @@
         (observe! (operation "P2" 1 :facts buyer :lines (lines "999" "1")))
         (intake!)
         (let [{:bel/keys [fn query]} (bel/get-page ::operations-web/page)
-              html                   (chassis/html (:html (fn (query (assoc ctx :request {:tover/identity {:workspace-id workspace}}) {:source "imported"}))))]
-          (is (str/includes? html "Ozon \\u00b7 Shop") "the imported rows are on the page")
-          (doseq [text ["Ivan" "Petrov" "79990001122" "Lenina"]]
-            (is (not (str/includes? html text)) text)))))))
+              html                   (chassis/html (:html (fn (query (assoc ctx :request {:tover/identity {:workspace-id workspace}}) {:source "imported"}))))
+              shown                  (model ctx {:source "imported"})
+              preview                (charred/write-json-str shown)]
+          (is (some #(= "Ozon · Shop" (:value %)) (mapcat :cells (:rows shown))) "the imported rows are in Preview")
+          (doseq [text ["Ivan" "Petrov" "79990001122" "Lenina"] page [html preview]]
+            (is (not (str/includes? page text)) text)))))))
 
 
 (deftest imported-lines-show-their-ozon-listing

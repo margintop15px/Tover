@@ -544,6 +544,6 @@
 
 
 (deftest a-product-linked-to-ozon-shows-its-thumbnail
-  (let [model (web/stock-grid table {:mode "units" :images {"tee-m" "https://cdn1.ozone.ru/tee.jpg"}})]
+  (let [model (web/stock-grid table {:mode "units" :entries opening :images {"tee-m" "https://cdn1.ozone.ru/tee.jpg"}})]
     (is (= "https://cdn1.ozone.ru/tee.jpg" (:image (column model "tee-m" "product")))))
-  (is (nil? (:image (column (web/stock-grid table {:mode "units"}) "tee-m" "product"))) "no listing, no picture"))
+  (is (nil? (:image (column (web/stock-grid table {:mode "units" :entries opening}) "tee-m" "product"))) "no listing, no picture"))

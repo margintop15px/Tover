@@ -190,7 +190,7 @@
   "A client environment for one connection from the `:marketplace` resource."
   {:malli/schema [:=> [:cat :map :string :string] Env]}
   [{:keys [post pacer]} client-id api-key]
-  {:post   post                     :pacer (or pacer (atom {}))        :client-id client-id :api-key api-key
+  {:post   post :pacer (or pacer (atom {})) :client-id client-id :api-key api-key
    :sleep  #(Thread/sleep (long %)) :clock #(System/currentTimeMillis)
    :jitter #(rand-int (inc %))})
 
@@ -330,7 +330,7 @@
   [category-id type-id row]
   (let [dictionary (text (get row "dictionary_id"))
         dictionary (when-not (= "0" dictionary) dictionary)]
-    (cond-> {:kind               "attribute-definition"                                                                     :category-id category-id :type-id type-id
+    (cond-> {:kind               "attribute-definition" :category-id category-id :type-id type-id
              :attribute-id       (required (text (get row "id")))
              :name               (or (text (get row "name")) "")
              :value-type         (cond dictionary "dictionary"
@@ -441,8 +441,8 @@
                :let  [type (fulfilment (get s "type"))]
                ;; ponytail: types outside fbo | fbs | rfbs | fbp (e.g. crossborder) are skipped until the board names them.
                :when type]
-           (cond-> {:kind            "stock"                                                              :source  "fulfilment-totals"              :product-source-id (required (text (get item "product_id")))
-                    :fulfilment-type type                                                                 :present (or (whole (get s "present")) 0)
+           (cond-> {:kind            "stock" :source "fulfilment-totals"              :product-source-id (required (text (get item "product_id")))
+                    :fulfilment-type type :present   (or (whole (get s "present")) 0)
                     :part            (part (get s "sku") (get s "shipment_type") (get s "warehouse_ids"))}
              (whole (get s "reserved")) (assoc :reserved (whole (get s "reserved"))))))))
 
@@ -461,8 +461,8 @@
   (let [product   (get sku->product (stated-id (get row "sku")))
         warehouse (analytics-warehouse row)]
     (when (and product warehouse)
-      {:kind      "stock"                                              :source "warehouse-analytics"  :product-source-id product
-       :warehouse warehouse                                            :part   (part (get row "sku"))
+      {:kind      "stock" :source "warehouse-analytics"  :product-source-id product
+       :warehouse warehouse :part (part (get row "sku"))
        :present   (required (whole (get row "available_stock_count")))})))
 
 
@@ -478,7 +478,7 @@
         stated     (stated-id (get row "product_id"))
         product    (required (if stated (candidates stated) (when (= 1 (count candidates)) (first candidates))))
         reserved   (whole (get row "reserved"))]
-    (cond-> {:kind      "stock"                                                                               :source "warehouse-stock" :product-source-id product :part sku
+    (cond-> {:kind      "stock" :source "warehouse-stock" :product-source-id product :part sku
              :warehouse (required (named-warehouse type (get row "warehouse_id") (get row "warehouse_name")))
              :present   (required (whole (get row "present")))}
       reserved (assoc :reserved reserved))))
@@ -576,7 +576,7 @@
   [kind source times warehouse]
   (let [at      (when (handed-over? kind source) (some #(instant (get source %)) times))
         planned (instant (get source "shipment_date"))]
-    (operation (cond-> {:operation-kind kind                                        :source-id (required (text (get source "posting_number")))
+    (operation (cond-> {:operation-kind kind :source-id (required (text (get source "posting_number")))
                         :status         (or (text (get source "status")) "unknown")
                         :lines          (lines (priced-products source) nil)}
                  at (assoc :occurred-at at)
@@ -622,7 +622,7 @@
   (let [moment  (instant (get-in row ["logistic" "final_moment"]))
         posting (text (get row "posting_number"))
         schema  (#{"fbo" "fbs"} (return-schema row))]
-    (operation (cond-> {:operation-kind "return"                                                          :source-id (required (text (get row "id")))
+    (operation (cond-> {:operation-kind "return" :source-id (required (text (get row "id")))
                         :status         (or (text (get-in row ["visual" "status" "sys_name"])) "unknown")
                         :compensated    (compensated? row)
                         :lines          (lines [(get row "product")] nil)}
@@ -638,7 +638,7 @@
   {:malli/schema [:=> [:cat :map] :map]}
   [ret]
   (let [posting (text (get ret "posting_number"))]
-    (operation (cond-> {:operation-kind "rfbs-return"                                                                 :source-id (required (text (or (get ret "return_id") (get ret "id"))))
+    (operation (cond-> {:operation-kind "rfbs-return" :source-id (required (text (or (get ret "return_id") (get ret "id"))))
                         :status         (or (text (get-in ret ["state" "state"])) (text (get ret "state")) "unknown")
                         :lines          (mapv #(dissoc % :quantity) (lines [(get ret "product")] nil))}
                  posting (assoc :related-operation (str "fbs-posting:" posting))))))
@@ -722,7 +722,7 @@
         disposed (when-not given (text (get row "utilization_date")))
         done     (or given disposed)
         at       (instant done)]
-    (operation (cond-> {:operation-kind "removal"                                                                                              :source-id (if (str/blank? id) (fail! :incomplete-page) id)
+    (operation (cond-> {:operation-kind "removal" :source-id (if (str/blank? id) (fail! :incomplete-page) id)
                         :status         (if done "completed" (or (text (get row "return_state")) (text (get row "state")) "requested"))
                         :disposed       (some? disposed)
                         :lines          (lines [(cond-> {"sku" (get row "sku")} done (assoc "quantity" (get row "quantity_for_return")))] nil)}
@@ -849,7 +849,7 @@
                  ;; Per-SKU errors stay unresolved; only returned relations are evidence.
                  (for [[product rows] (group-by #(text (get % "product_id")) (or (items body ["items"]) []))
                        :when          product]
-                   {:kind    "product-aliases"                                                               :source-id product
+                   {:kind    "product-aliases" :source-id product
                     :aliases (vec (keep #(identifier "sku" (stated-id (get % "sku"))
                                                      (if (text (get % "deleted_at")) "historical" "source"))
                                         rows))})))
@@ -920,10 +920,10 @@
 
 
 (defmethod step "stock-by-warehouse" [_ env {:keys [skus sku->products]} {:keys [phase pending cursor]}]
-  (let [phase                            (or phase :fbo)
-        pending                          (or pending (vec (distinct (skus))))
+  (let [phase (or phase :fbo)
+        pending (or pending (vec (distinct (skus))))
         {:keys [path sku-key type then]} (warehouse-stock-calls phase)
-        [batch more]                     (split-at 1000 pending)]
+        [batch more] (split-at 1000 pending)]
     (if (empty? batch)
       (page [] {} true)
       (let [{:keys [body]} (request! env path {sku-key (vec batch) :limit 1000 :cursor (or cursor "")})
@@ -1034,7 +1034,7 @@
   ;; refetch key), 50 postings per request, before the window is listed.
   ;; ponytail: `posting_numbers` filter per the Ozon reference; confirm with a live check.
   (let [{:keys [from to]}         (window context)
-        state                     (if (seq state) state {:pending (vec refetch-ids)})
+        state (if (seq state) state {:pending (vec refetch-ids)})
         {:keys [pending last-id]} state]
     (if (seq pending)
       (let [[batch more]              (split-at 50 pending)
@@ -1071,10 +1071,10 @@
       (let [{:keys [body]}             (request! env "/v1/supply-order/bundle" {:bundle_ids [bundle-id] :limit 100 :last_id last-id})
             {:strs [has_next last_id]} (result body)
             ;; Only what a line is made of: the rest is never stored.
-            rows                       (into (:items bundle) (map #(select-keys % ["sku" "offer_id" "product_id" "quantity" "price" "currency_code"]))
-                                             (required (items body ["items"])))
-            next                       (further last-id {"has_next" has_next "cursor" last_id})
-            bundle                     {:items rows :seen (cond-> seen next (conj next)) :last-id next :done? (nil? next)}]
+            rows (into (:items bundle) (map #(select-keys % ["sku" "offer_id" "product_id" "quantity" "price" "currency_code"]))
+                       (required (items body ["items"])))
+            next (further last-id {"has_next" has_next "cursor" last_id})
+            bundle {:items rows :seen (cond-> seen next (conj next)) :last-id next :done? (nil? next)}]
         ;; A cycle would never end.
         (when (contains? seen next) (fail! :repeated-cursor))
         (if (spent? env) bundle (recur bundle))))))
@@ -1220,11 +1220,11 @@
   [env context {:keys [pending] :as now} order]
   (let [progress (in-progress now (first pending))]
     (if-let [source (first (unread context progress order))]
-      (let [part                                                                                                          {:supply (supply-id source) :bundle-id (text (get source "bundle_id"))}
+      (let [part {:supply (supply-id source) :bundle-id (text (get source "bundle_id"))}
             {:keys [operation acts? bundle]}
             (read-supply env order source (when (= part (select-keys progress [:supply :bundle-id])) (:bundle progress)))]
         (if operation
-          {:observed [operation]                                                                                  :stop? acts?
+          {:observed [operation] :stop? acts?
            :now      (assoc now :reading {:order (:order progress) :done (conj (:done progress) (:supply part))})}
           {:stop? true :now (assoc now :reading (merge progress part {:bundle bundle}))}))
       {:observed (closed-supplies context order)
@@ -1332,20 +1332,20 @@
   ;; There is no read by id: open removals are found again by listing from where they were first covered, in
   ;; ranges no longer than the first run asks for. Ozon takes days, and at most 3 months of them.
   (let [{window-from :from window-to :to} (window context)
-        [start to]                        (removal-days (or (:reread-from context) window-from) window-to)
-        start                             (or (:start state) start)
-        from                              (or from start)
-        phase                             (or phase "from-stock")
-        until                             (str (.plusDays (LocalDate/parse from) (.toDays ^Duration first-run-days)))
-        until                             (if (.isBefore (LocalDate/parse until) (LocalDate/parse to)) until to)
+        [start to] (removal-days (or (:reread-from context) window-from) window-to)
+        start (or (:start state) start)
+        from (or from start)
+        phase (or phase "from-stock")
+        until (str (.plusDays (LocalDate/parse from) (.toDays ^Duration first-run-days)))
+        until (if (.isBefore (LocalDate/parse until) (LocalDate/parse to)) until to)
         {:keys [body]}                    (request! env (str "/v1/removal/" phase "/list")
                                                     {:date_from from :date_to until :limit removal-limit :last_id (or last-id "")})
-        rows                              (required (items body ["returns_summary_report_rows"]))
+        rows (required (items body ["returns_summary_report_rows"]))
         ;; The last page states a `last_id` too.
-        next                              (when (<= removal-limit (count rows)) (next-cursor! last-id (text (get body "last_id"))))
-        next-state                        (cond next {:phase phase :from from :last-id next}
-                                                (not= until to) {:phase phase :from until}
-                                                (= "from-stock" phase) {:phase "from-supply" :from start})]
+        next (when (<= removal-limit (count rows)) (next-cursor! last-id (text (get body "last_id"))))
+        next-state (cond next {:phase phase :from from :last-id next}
+                         (not= until to) {:phase phase :from until}
+                         (= "from-stock" phase) {:phase "from-supply" :from start})]
     (page (mapv #(removal % phase) rows) (assoc (or next-state {}) :start start) (nil? next-state))))
 
 

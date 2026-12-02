@@ -59,6 +59,12 @@
     (or (:display c) (:value c))))
 
 
+(defn- shown
+  {:malli/schema [:=> [:cat :map] :map]}
+  [view]
+  (operations/operations-grid (merge {:catalogue catalogue :pending [purchase] :findings [] :accepted accepted :currency "RUB" :preview? false} view)))
+
+
 (defn- ids
   "Row ids of `model` without Preview's blank add-line rows."
   {:malli/schema [:=> [:cat :map] [:sequential :string]]}
@@ -79,12 +85,6 @@
         (is (not-any? #(or (:editor %) (:target %)) (mapcat :cells (:rows model))))
         (is (= [["item-history" "stock-edit" "operation-copy" "operation-cancel"]] (map #(some->> % :actions seq (map :type)) (map (comp last :cells) (:rows model)))))
         (is (= ["Sale" "Web shop" "3"] (map #(column model "s|0" %) ["kind" "store" "quantity"])))))))
-
-
-(defn- shown
-  {:malli/schema [:=> [:cat :map] :map]}
-  [view]
-  (operations/operations-grid (merge {:catalogue catalogue :pending [purchase] :findings [] :accepted accepted :currency "RUB" :preview? false} view)))
 
 
 (deftest money-mode-shows-amounts-in-place-of-quantities
@@ -500,9 +500,9 @@
 (deftest a-detected-move-carries-its-connection-and-evidence
   (let [connected #(connected (assoc % :preview? true))
         model     (connected {:pending [purchase move-transfer]
-                          :moves   [{:entry-id         (:entry-id move-transfer) :connection-id "c"                    :last-agreeing-run "D1" :current-run "D2"
-                                     :last-agreeing-at "2026-11-21T06:00:00Z"    :current-at    "2026-11-22T06:00:00Z"}]})
-        row   (str (:entry-id move-transfer) "|1")]
+                              :moves   [{:entry-id         (:entry-id move-transfer) :connection-id "c"                    :last-agreeing-run "D1" :current-run "D2"
+                                         :last-agreeing-at "2026-11-21T06:00:00Z"    :current-at    "2026-11-22T06:00:00Z"}]})
+        row       (str (:entry-id move-transfer) "|1")]
     (is (= "Ozon · Shop" (column model row "source")) "a Transfer the connector proposed shows its connection")
     (is (= "Last agreeing snapshot 2026-11-21T06:00:00Z · current snapshot 2026-11-22T06:00:00Z" (:title (cell-at model row "source"))))
     (is (= "Ozon · Shop" (column (connected {:pending [move-transfer]}) row "source")) "without its evidence it still shows its connection")))
@@ -642,12 +642,12 @@
         pick    (fn [saved value & [listing]] (first (:lines (input (merge {"field" "item" "line-id" line-id "value" value} listing) saved))))
         ozon    {"listing-article" "beret-ol" "listing-barcode" "460000"}
         product (pick import-unknown "product:tee" ozon)]
-    (is (= {:line-id line-id :product-id "tee" :variant-label "beret-ol" :article "beret-ol" :barcodes ["460000"] :unit "pcs"
-            :warehouse-name "Хоругвино" :quantity "2"}
+    (is (= {:line-id        line-id     :product-id "tee" :variant-label "beret-ol" :article "beret-ol" :barcodes ["460000"] :unit "pcs"
+            :warehouse-name "Хоругвино" :quantity   "2"}
            product)
         "the Ozon article becomes the new variant; the Ozon name is gone")
-    (is (= {:line-id line-id :product-id "tee" :variant-label "F-1" :article "F-1" :barcodes ["4600000000099"] :unit "pcs"
-            :warehouse-name "Хоругвино" :quantity "2"}
+    (is (= {:line-id        line-id     :product-id "tee" :variant-label "F-1" :article "F-1" :barcodes ["4600000000099"] :unit "pcs"
+            :warehouse-name "Хоругвино" :quantity   "2"}
            (pick import-unknown "product:tee"))
         "without listing facts the line's own article and barcodes stay")
     (let [item  (pick (assoc import-unknown :lines [product]) "tee-m" ozon)
@@ -704,11 +704,11 @@
 
 (deftest the-expanded-row-shows-the-ozon-listing
   (let [details (#'operations/provenance-details
-                 {:label {:item {"tee-m" "T-shirt M"}} :actors {}}
-                 {:source-operation-id "c:fbs-posting:P1" :connection-id "c" :connection-label "Ozon · Shop" :revision 1
-                  :accepted-by         "m" :automatic false :edited false :accepted-at "2026-11-20T10:00:00Z" :later-revisions []
-                  :mappings            [{:external-product-id "c:100" :listing "Берет" :mapping-revision 1 :stock-item-id "tee-m"
-                                         :ozon {:sku "123" :barcode "460000" :article "beret-ol" :name "Берет оливковый" :image ""}}]})]
+                  {:label {:item {"tee-m" "T-shirt M"}} :actors {}}
+                  {:source-operation-id "c:fbs-posting:P1" :connection-id "c"   :connection-label "Ozon · Shop" :revision    1
+                   :accepted-by         "m" :automatic                    false :edited           false         :accepted-at "2026-11-20T10:00:00Z" :later-revisions []
+                   :mappings            [{:external-product-id "c:100" :listing "Берет" :mapping-revision 1 :stock-item-id "tee-m"
+                                          :ozon                {:sku "123" :barcode "460000" :article "beret-ol" :name "Берет оливковый" :image ""}}]})]
     (is (= ["Берет → T-shirt M · mapping revision 1 · SKU 123 · Barcode 460000 · Article beret-ol"] (:lines details)))))
 
 

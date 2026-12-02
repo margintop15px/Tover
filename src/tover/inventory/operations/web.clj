@@ -211,14 +211,14 @@
   (let [name (get-in label [:supplier supplier-id])]
     (case (get-in entries/operation-rules [kind :party])
       :supplier (if (= "purchase" kind)
-                  {:value  (or supplier-id "")                                                                                                            :display (or name supplier-name "")
+                  {:value  (or supplier-id "") :display (or name supplier-name "")
                    :editor {:type "catalogue-reference" :valueType "id" :options (if supplier-id [{:value supplier-id :label (or name supplier-id)}] [])}
-                   :target (target "supplier")                                                                                                            :title   (i18n/t "Supplier")}
-                  {:value  (or supplier-id "")                                                                                  :display (or name "")
-                   :editor {:type "select" :allowEmpty true :options (options (:suppliers catalogue) :supplier-id supplier-id)} :target  (target "supplier")})
+                   :target (target "supplier") :title   (i18n/t "Supplier")}
+                  {:value  (or supplier-id "") :display (or name "")
+                   :editor {:type "select" :allowEmpty true :options (options (:suppliers catalogue) :supplier-id supplier-id)} :target (target "supplier")})
       ;; A payment has one counterparty: choosing a supplier clears the store.
-      :either {:value  (if supplier-id (str "supplier:" supplier-id) "")                                                                                                  :display (or name "")
-               :editor {:type    "select"                                                                                                                                :allowEmpty true
+      :either {:value  (if supplier-id (str "supplier:" supplier-id) "") :display (or name "")
+               :editor {:type    "select" :allowEmpty true
                         :options (mapv #(cond-> % (seq (:value %)) (update :value (partial str "supplier:"))) (options (:suppliers catalogue) :supplier-id supplier-id))}
                :target (assoc (target "counterparty") :path "supplier")}
       {:value "" :readOnly true})))
@@ -231,10 +231,10 @@
   (let [party (get-in entries/operation-rules [kind :party])
         name  (get-in label [:store store-id] "")]
     (case party
-      :store {:value  (or store-id "")                                                                            :display name
-              :editor {:type "select" :allowEmpty true :options (options (:stores catalogue) :store-id store-id)} :target  (target "store")}
-      :either {:value  (if store-id (str "store:" store-id) "")                                                                                               :display name
-               :editor {:type    "select"                                                                                                                    :allowEmpty true
+      :store {:value  (or store-id "") :display name
+              :editor {:type "select" :allowEmpty true :options (options (:stores catalogue) :store-id store-id)} :target (target "store")}
+      :either {:value  (if store-id (str "store:" store-id) "") :display name
+               :editor {:type    "select" :allowEmpty true
                         :options (mapv #(cond-> % (seq (:value %)) (update :value (partial str "store:"))) (options (:stores catalogue) :store-id store-id))}
                :target (assoc (target "counterparty") :path "store")}
       {:value "" :readOnly true})))
@@ -278,8 +278,8 @@
 
 (defn- thumb
   "Round 2: `cell` (a «Товар» cell) with the Ozon picture of its line: the listing linked to its stock item, else the
-  listing an unresolved imported line names."
-  {:malli/schema [:=> [:cat :map :map :map] :map]}
+  listing an unresolved imported line names. A payment has no line."
+  {:malli/schema [:=> [:cat :map [:maybe :map] :map] :map]}
   [{:keys [images listings]} {:keys [stock-item-id line-id]} cell]
   (if-let [url (or (get images stock-item-id) (not-empty (get-in listings [line-id :image])))]
     (assoc cell :image url)
@@ -295,7 +295,7 @@
   not; picking an item or a warehouse replaces the name."
   {:malli/schema [:=> [:cat :map :string :map :map :boolean :boolean] [:vector :map]]}
   [{:keys [catalogue currency label] :as ctx} gid {:keys [kind occurred-at reason direction amount from-warehouse-id to-warehouse-id
-                                                          from-warehouse-name to-warehouse-name lines]                               :as facts}
+                                                          from-warehouse-name to-warehouse-name lines] :as facts}
    {:keys [entry revision] :as source} preview? money?]
   (let [item      (by :stock-item-id (:stock-items catalogue))
         target    (fn [field & [line]] (cond-> (merge source {:type "operation-cell" :id (str gid "|" (or (:line-id line) "")) :path field :kind kind :field field})
@@ -313,7 +313,7 @@
                                                  id name))
         shared    (into (if preview? [(if entry {:selection {:id entry :label (i18n/t "Include in submit")}} {:value ""})] [])
                         [(if payment?
-                           {:value  (or direction "")                                                                                                 :display (web/kind-label kind direction) :className "operations-kind"
+                           {:value  (or direction "") :display (web/kind-label kind direction) :className "operations-kind"
                             :editor {:type "select" :allowEmpty true :options [{:value "" :label ""} {:value "in" :label (i18n/t "Payment received")}
                                                                                {:value "out" :label (i18n/t "Payment made")}]}
                             :target (target "direction")}
@@ -346,7 +346,7 @@
                                         (will-create {:value (or (:variant-label line) "") :editor {:type "text"} :target (t "variant-label")} true)
                                         {:value (or (:variant-label i) (:variant-label line) "") :readOnly true})
                           leaving     (into [(thumb ctx line
-                                                    (will-create {:value       name                                                                                                     :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
+                                                    (will-create {:value       name :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
                                                                   :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}
                                                                  (:create? made)))
                                              variant]
@@ -378,13 +378,13 @@
                       (cond-> (vec (mapcat item-row lines))
                         (and preview? (every? #(some % [:stock-item-id :product-id :product-name]) lines))
                         (conj (assoc (line-row (:line-id blank) (str "operations-new-line" (case side "input" " operations-out" "output" " operations-in" ""))
-                                               (into [{:value       ""                                                                                   :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue ""
+                                               (into [{:value       "" :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue ""
                                                        :placeholder (str "+ " (i18n/t (case side "input" "Add input" "output" "Add output" "Add line")))}]
                                                      (repeat (dec (count line-columns)) ro)))
                                      :new-line? true)))))
         rows      (cond payment? [(line-row "" nil [ro ro ro ro ro
                                                     {:value  (or amount "")    :display (payment-amount (decimal amount) currency)
-                                                     :editor {:type "decimal"} :target  (target "amount")                          :className "inventory-cell-number"}
+                                                     :editor {:type "decimal"} :target  (target "amount") :className "inventory-cell-number"}
                                                     ro ro])]
                         (= "production" kind) (into (side-rows "input") (side-rows "output"))
                         :else (side-rows nil))]
@@ -400,7 +400,7 @@
         paired? (#{"transfer" "defect" "production"} kind)]
     (vec (for [[index line] (map-indexed vector (if (seq lines) lines [nil]))
                :let         [i (item (:stock-item-id line)) change (:quantity-change line) q (some-> change abs) p (when price (decimal (get line price)))]]
-           {:id        (str record-id "|" (:position line))                                                                                                        :groupId record-id
+           {:id        (str record-id "|" (:position line)) :groupId record-id
             :className (when (and paired? line) (if (neg? change) "operations-out" "operations-in"))
             :cells     (mapv #(assoc % :readOnly true)
                              [{:value (web/kind-label kind direction) :className "operations-kind"}
@@ -483,7 +483,7 @@
                      (and entry op (not struck?)) (#(compared % (render base) shared (cond-> fixed (not= "payment" kind) inc))))
         do-action  (fn [type label icon & [more]] (merge source {:type type :kind kind :group gid :label label :icon icon} more))
         actions    (cond-> []
-                     op (conj {:type  "item-history"                                                                     :id gid :row (:id (peek rows))
+                     op (conj {:type  "item-history" :id gid :row (:id (peek rows))
                                :label (i18n/t (if (contains? (:provenance ctx) gid) "Revisions and source" "Revisions"))})
                      (and preview? entry) (conj (do-action "operation-discard" (i18n/t "Discard pending changes") "🗑"))
                      (not (or preview? cancelled?)) (conj {:type "stock-edit" :id gid :label (i18n/t "Edit") :icon "✎"})
@@ -529,11 +529,11 @@
   {:malli/schema [:=> [:cat :map :map] [:vector :map]]}
   [{:keys [label actors currency]} {:keys [kind revisions]}]
   (vec (for [{:keys [revision recorded-at occurred-at actor reason cancelled supplier-id store-id amount lines]} revisions]
-         {:revision revision                                                                                                                                         :recordedAt (str recorded-at) :occurredAt (str occurred-at) :reason (or reason "") :cancelled (boolean cancelled)
+         {:revision revision :recordedAt (str recorded-at) :occurredAt (str occurred-at) :reason (or reason "") :cancelled (boolean cancelled)
           :actor    (get actors (str actor) (i18n/t "Unavailable user"))
           :facts    (into (vec (remove str/blank? [(or (get-in label [:supplier supplier-id]) (get-in label [:store store-id])) (money (decimal amount) currency)]))
                           (for [{:keys [stock-item-id warehouse-id quantity-change] :as line} lines
-                                :let                                                          [price (get line (get-in entries/operation-rules [kind :price]))]]
+                                :let [price (get line (get-in entries/operation-rules [kind :price]))]]
                             (str (get-in label [:item stock-item-id] "") " · " (get-in label [:warehouse warehouse-id] "") " · "
                                  (if (pos? quantity-change) (str "+" quantity-change) quantity-change)
                                  (when price (str " × " (money (decimal price) currency))))))})))
@@ -591,7 +591,7 @@
                                                               {:listing  (or listing external-product-id) :item (get-in label [:item stock-item-id] (or stock-item-id ""))
                                                                :revision (str mapping-revision)})
                                                       (for [[k text] [[:sku "SKU {value}"] [:barcode "Barcode {value}"] [:article "Article {value}"]]
-                                                            :let     [v (get ozon k)]                                                                 :when (not (str/blank? v))]
+                                                            :let     [v (get ozon k)] :when (not (str/blank? v))]
                                                         (i18n/t text {:value v}))))))
              :later      (vec (for [{:keys [revision observed-at status]} later-revisions]
                                 (cond-> {:revision revision :observedAt (or observed-at "")} status (assoc :status status))))}
@@ -675,7 +675,7 @@
   (when-let [connection-id (cond (provenance/move-entry-id? entry-id) (provenance/move-connection entry-id)
                                  (provenance/import-entry-id? entry-id) (source-connection sources (provenance/import-source entry-id))
                                  (provenance/correction-entry-id? entry-id) (source-connection sources (provenance/correction-source entry-id)))]
-    (let [connection                                                          (or (some #(when (= connection-id (:connection-id %)) %) sources) {:account-label connection-id})
+    (let [connection (or (some #(when (= connection-id (:connection-id %)) %) sources) {:account-label connection-id})
           {:keys [last-agreeing-run current-run last-agreeing-at current-at]} (get moves entry-id)]
       (cond-> {:connection-id connection-id :connection-label (sync/connector-label connection)}
         (provenance/import-entry-id? entry-id)
@@ -724,9 +724,9 @@
   {:malli/schema [:=> [:cat :map] :map]}
   [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves imports listings images] :as view}]
   (let [origin    (by :record-id provenance)
-        ctx       {:catalogue catalogue                                                                  :currency currency             :label   (names catalogue)      :actors actors :provenance origin
-                   :images    images                                                                     :listings listings
-                   :sources   sources                                                                    :moves    (by :entry-id moves) :imports (by :entry-id imports)
+        ctx       {:catalogue catalogue :currency currency             :label   (names catalogue)      :actors actors :provenance origin
+                   :images    images :listings    listings
+                   :sources   sources :moves      (by :entry-id moves) :imports (by :entry-id imports)
                    :by-name   {:product   (acceptance/name-index (:products catalogue) :product-id)
                                :warehouse (acceptance/name-index (:warehouses catalogue) :warehouse-id)}}
         preview?  (boolean preview?)
@@ -755,8 +755,8 @@
                             (if preview?
                               (filter (comp #{:field-conflict} :code) findings)
                               (concat findings
-                                      (for [{:keys [entry-id blockers]} mine                                                       b blockers
-                                            :when                       (or (nil? (:line-id b)) (= :archived-reference (:code b)))]
+                                      (for [{:keys [entry-id blockers]} mine b blockers
+                                            :when (or (nil? (:line-id b)) (= :archived-reference (:code b)))]
                                         (assoc b :entry-id entry-id :level :error :blocker? true)))))
         text      (fn [f] (if (:blocker? f) (web/problem-message f {}) (web/finding-text f {})))
         gaps      (into {} (for [e mine :let [row (get (:imports ctx) (:entry-id e))] :when row] [(:entry-id e) (missing-columns row e)]))
@@ -785,7 +785,7 @@
                                   [0 []] indexed))
         revision  (into {} (map (juxt :entry-id :revision)) mine)
         listed    (if source (filter revision (distinct (keep :entry rows))) (map :entry-id mine))]
-    {:id             "operations"                                                                                                                          :editable true :rowHeaders false :merges merges :editStates []
+    {:id             "operations" :editable true :rowHeaders false :merges merges :editStates []
      :layoutScope    "operations"
      :pending        (vec (for [id listed] {:entry-id id :revision (revision id) :rowId id}))
      :revisions      (into {} (for [op accepted] [(:record-id op) (revisions ctx op)]))
@@ -802,7 +802,7 @@
                       :stores     (vec (for [r (rest (options (:stores catalogue) :store-id nil))] {:id (:value r) :name (:label r)}))
                       :warehouses (vec (for [r (rest (options (:warehouses catalogue) :warehouse-id nil))] {:id (:value r) :name (:label r)}))
                       :kinds      (vec (for [k operation-kinds :let [{:keys [party price reason? new-items]} (entries/operation-rules k)]]
-                                         {:kind     k                                                  :label (web/kind-label k nil) :party (some-> party name) :price (boolean price) :reason (boolean reason?)
+                                         {:kind     k :label (web/kind-label k nil) :party (some-> party name) :price (boolean price) :reason (boolean reason?)
                                           :newItems (case new-items true "all" :outputs "outputs" nil)}))}}))
 
 
@@ -864,7 +864,7 @@
 
 
 (defview table
-  {:route-data access                                               :schema [:map [:requestId :string] [:preview :boolean] [:mode {:optional true} [:maybe [:enum "units" "money"]]]
+  {:route-data access :schema [:map [:requestId :string] [:preview :boolean] [:mode {:optional true} [:maybe [:enum "units" "money"]]]
                                [:sort {:optional true} [:maybe :string]] [:direction {:optional true} [:maybe [:enum "asc" "desc"]]]
                                [:filters {:optional true} [:maybe :map]] [:editing {:optional true} [:vector :string]]
                                [:below {:optional true} [:vector [:map [:entry :string] [:group :string]]]]
@@ -890,7 +890,7 @@
 
 
 (defview item-choices
-  {:route-data access                                               :schema [:map [:requestId :string] [:text [:string {:max 200}]]]
+  {:route-data access :schema [:map [:requestId :string] [:text [:string {:max 200}]]]
    :query      (fn [context input] {:context context :input input})}
   [{:keys [context] {:keys [requestId text]} :input}]
   {:type :signals
@@ -898,14 +898,14 @@
 
 
 (defview supplier-choices
-  {:route-data access                                               :schema [:map [:requestId :string] [:text [:string {:max 200}]]]
+  {:route-data access :schema [:map [:requestId :string] [:text [:string {:max 200}]]]
    :query      (fn [context input] {:context context :input input})}
   [{:keys [context] {:keys [requestId text]} :input}]
   (let [catalogue (web/read-or-nil context ::references/draft-catalogue {})
         query     (records/name-key (str/trim text))]
     {:type :signals
      :data {:_operationsSuppliersJson
-            (json {:requestId requestId                                                                              :status (if catalogue "ok" "failed")
+            (json {:requestId requestId :status (if catalogue "ok" "failed")
                    :options   (vec (for [s     (sort-by (comp records/name-key :name) (:suppliers catalogue))
                                          :when (and (active? s) (str/includes? (records/name-key (:name s)) query))]
                                      {:value (:supplier-id s) :label (:name s)}))})}}))
@@ -1022,7 +1022,7 @@
 
 
 (defpage page
-  {:route  "/operations"                                          :title "Operations · Tover" :parent :tover.shared.web.core/shell :route-data access :query query-page
+  {:route  "/operations" :title "Operations · Tover" :parent :tover.shared.web.core/shell :route-data access :query query-page
    :schema [:map [:source {:optional true} [:string {:max 200}]]]}
   [{:keys [model] :as props}]
   {:type :elements
