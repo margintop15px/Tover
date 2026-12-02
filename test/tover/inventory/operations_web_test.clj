@@ -45,6 +45,12 @@
   (operations/operations-grid {:catalogue catalogue :pending [purchase] :findings [] :accepted accepted :currency "RUB" :preview? preview?}))
 
 
+(defn- cell-at
+  {:malli/schema [:=> [:cat :map :string :string] :any]}
+  [model row key]
+  (get-in (some #(when (= row (:id %)) %) (:rows model)) [:cells (.indexOf ^java.util.List (mapv :key (:columns model)) key)]))
+
+
 (defn- column
   {:malli/schema [:=> [:cat :map :string :string] :any]}
   [model row key]
@@ -454,12 +460,6 @@
   {:malli/schema [:=> [:cat :map] :map]}
   [view]
   (shown (merge {:pending [purchase import-sale] :sources sources} view)))
-
-
-(defn- cell-at
-  {:malli/schema [:=> [:cat :map :string :string] :any]}
-  [model row key]
-  (get-in (some #(when (= row (:id %)) %) (:rows model)) [:cells (.indexOf ^java.util.List (mapv :key (:columns model)) key)]))
 
 
 (deftest no-next-step-column
