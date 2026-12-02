@@ -169,7 +169,9 @@ const program = `
   ;; Ozon's listings: Kettle and Sieve linked to Tover's items; Grater and Peeler unknown.
   (doseq [[sku name item] [["101" "Kettle (Ozon)" "browser-item-1"] ["107" "Sieve (Ozon)" "browser-item-7"]
                            ["109" "Grater (Ozon)" nil] ["110" "Peeler (Ozon)" nil]]]
-    (put ::sync/external-product-observed (listing sku name))
+    ;; The Kettle listing has a picture (a 1×1 GIF, so no request leaves the test).
+    (put ::sync/external-product-observed (cond-> (listing sku name)
+                                            (= "101" sku) (assoc :image "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")))
     (when item
       (put ::products/external-product-mapped
            {:external-product-id (str "browser-ozon:" sku) :connection-id "browser-ozon" :stock-item-id item :listing-revision 1

@@ -541,3 +541,9 @@
         shop  (column model "tee-m" "shop")]
     (is (= ["3 → " "7"] ((juxt :prefix :value) shop)) "the count shows, not the opening")
     (is (= ["c" "correction"] [(get-in shop [:target :entry]) (get-in shop [:target :values "kind"])]) "typing there edits the count")))
+
+
+(deftest a-product-linked-to-ozon-shows-its-thumbnail
+  (let [model (web/stock-grid table {:mode "units" :images {"tee-m" "https://cdn1.ozone.ru/tee.jpg"}})]
+    (is (= "https://cdn1.ozone.ru/tee.jpg" (:image (column model "tee-m" "product")))))
+  (is (nil? (:image (column (web/stock-grid table {:mode "units"}) "tee-m" "product"))) "no listing, no picture"))

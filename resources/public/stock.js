@@ -81,7 +81,7 @@ class StockWorkbench extends InventoryWorkbench {
     });
     // Rows are included unless unticked, so rows added during the preview are included too.
     this.addEventListener('review-selection', event => {
-      this.excluded = [...new Set(this.model.pending.map(entry => entry.rowId))].filter(id => !event.detail.selected.includes(id));
+      this.included = event.detail.selected;
       this.grid.selectedEntries = event.detail.selected;
       this.selected = event.detail.selected; this.showSubmit();
     });
@@ -162,10 +162,10 @@ class StockWorkbench extends InventoryWorkbench {
     this.presentModel(Math.max(0, focus - 66));
     // A dot says there is something to preview; in preview the table itself shows it.
     this.pendingButton.classList.toggle('has-pending', Boolean(model.pending.length) && !this.scope.pending);
-    // Preview starts with every row included; unticked rows wait for a later submit.
+    // Preview starts with nothing ticked (round 2); ticked rows stay ticked while they are pending.
     const rows = [...new Set(model.pending.filter(entry => !entry.blocked).map(entry => entry.rowId))];
-    if (!this.scope.pending) this.excluded = [];
-    this.selected = this.scope.pending ? rows.filter(id => !(this.excluded ?? []).includes(id)) : null;
+    if (!this.scope.pending) this.included = [];
+    this.selected = this.scope.pending ? rows.filter(id => (this.included ?? []).includes(id)) : null;
     this.grid.selectedEntries = this.selected ?? [];
     this.showSubmit();
     const newRow = candidate => candidate.className === 'stock-new-row' && (!this.scope.newRowId || candidate.id === this.scope.newRowId);

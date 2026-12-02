@@ -58,7 +58,15 @@ async function addOperation(page, kind) {
   return { group: `${entry}|`, line };
 }
 
+// Preview opens with nothing ticked: tick the member's own rows, as Submit took them before round 2.
+async function tickMembers(page) {
+  for (const box of await page.locator('#operations-grid input[data-review-entry]').all()) {
+    if (!/^(import|move|correction):/.test(await box.getAttribute('data-review-entry'))) await box.check();
+  }
+}
+
 async function submit(page) {
+  await tickMembers(page);
   await expect(page.locator('.stock-submit')).toBeEnabled();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
@@ -100,6 +108,7 @@ test('record a purchase and a sale, preview, submit, and see stock change', asyn
   const opened = new Date(Date.now() - 2 * 86_400_000);
   const pad = value => String(value).padStart(2, '0');
   await stockCell(`new:${productId}:M`, 'occurred-at', `${opened.getFullYear()}-${pad(opened.getMonth() + 1)}-${pad(opened.getDate())}T10:00`);
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
 
@@ -125,18 +134,20 @@ test('record a purchase and a sale, preview, submit, and see stock change', asyn
   await type(page, sale.line, 'quantity', '3');
   await type(page, sale.line, 'price', '250');
   await shot(page, 'operations-2-preview');
-  // Outside Preview the operation is read-only, in units or money; Edit returns to it.
+  // Outside Preview only accepted operations are listed: the pending sale waits in Preview.
   await page.locator('.stock-pending-filter').click();
   await idle(page, 'operations-workbench');
   expect(await grid.evaluate(node => node.model.rows.every(row => row.cells.every(cell => !cell.editor)))).toBe(true);
-  await page.locator('.stock-mode button[data-mode="money"]').click();
-  await idle(page, 'operations-workbench');
-  await expect(grid.locator(`tr[data-row-id="${sale.line}"] td[data-column-key="quantity"]`)).toHaveText('750.00');
-  await page.locator('.stock-mode button[data-mode="units"]').click();
-  await idle(page, 'operations-workbench');
-  await grid.locator(`tr[data-row-id="${sale.line}"]`).getByRole('button', { name: 'Edit' }).click();
+  await expect(grid.locator(`tr[data-row-id="${sale.line}"]`)).toHaveCount(0);
+  await page.locator('.stock-pending-filter').click();
   await idle(page, 'operations-workbench');
   await submit(page);
+  // Accepted, it is read-only outside Preview, in units or money.
+  await page.locator('.stock-mode button[data-mode="money"]').click();
+  await idle(page, 'operations-workbench');
+  await expect(grid.locator('td[data-column-key="quantity"]', { hasText: '750.00' }).first()).toBeVisible();
+  await page.locator('.stock-mode button[data-mode="units"]').click();
+  await idle(page, 'operations-workbench');
   await shot(page, 'operations-3-accepted');
   await expect.poll(() => grid.evaluate(node => node.model.pending.length)).toBe(0);
 
@@ -235,7 +246,9 @@ test('smart input: add a purchase with Done, keep it across a reload, cancel wit
   await page.reload();
   expect(await pending()).toBe(before + 1);
 
-  // Typing filters the table; the filter shows below the input and can be removed.
+  // Typing filters the table; the filter shows below the input and can be removed. The purchase waits in Preview.
+  await page.locator('.stock-pending-filter').click();
+  await idle(page, 'operations-workbench');
   await input.fill('Supplier'); await option('Supplier').first().click();
   await input.fill(`Cotton ${suffix}`); await input.press('Enter');
   await idle(page, 'operations-workbench');
@@ -305,6 +318,7 @@ test('edit, copy and cancel an accepted operation', async ({ page }) => {
   const opened = new Date(Date.now() - 2 * 86_400_000);
   const pad = value => String(value).padStart(2, '0');
   await stockCell(`new:${productId}:M`, 'occurred-at', `${opened.getFullYear()}-${pad(opened.getMonth() + 1)}-${pad(opened.getDate())}T10:00`);
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
 
@@ -317,6 +331,7 @@ test('edit, copy and cancel an accepted operation', async ({ page }) => {
   // Leaves what other tests left pending out of the submission.
   const submitOnly = async entries => {
     for (const id of (await pendingEntries()).filter(id => !entries.includes(id))) await grid.locator(`input[data-review-entry="${id}"]`).uncheck();
+    for (const id of entries) await grid.locator(`input[data-review-entry="${id}"]`).check();
     await page.locator('.stock-submit').click();
     await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
     await idle(page, 'operations-workbench');
@@ -381,23 +396,23 @@ test('edit, copy and cancel an accepted operation', async ({ page }) => {
   await press(amended, 'Revisions');
   await expect(grid.locator('.jss_worksheet #history-panel')).toHaveCount(0);
 
-  // 28: a copy opens in Preview as a new pending operation; outside it, it is right below its source.
+  // 28: a copy opens in Preview as a new pending operation, right below its source.
   const copy = await newEntry(() => press(amended, 'Copy'));
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'true');
   const copied = (await rowsOf(copy))[0];
   await expect(quantity(copied)).toHaveText('8');
   await type(page, copied, 'quantity', '3');
-  await page.locator('.stock-pending-filter').click();
-  await idle(page, 'operations-workbench');
   const order = await grid.evaluate(node => [...new Set(node.model.rows.map(row => row.groupId))]);
-  expect(order.indexOf(copy)).toBe(order.indexOf(purchase) + 1);
-  await expect(quantity(amended)).toHaveText('8');
-  await page.locator('.stock-pending-filter').click();
-  await idle(page, 'operations-workbench');
+  // Preview lists the source only while it is being edited, so the copy comes first.
+  expect(order.indexOf(purchase)).toBe(-1);
+  expect(order[0]).toBe(copy);
   await submitOnly([copy]);
 
   // 27: Cancel opens the operation struck through in Preview; after Submit only Revisions and Copy remain.
-  const cancellation = await newEntry(() => press(amended, 'Cancel operation'));
+  if (await page.locator('.stock-pending-filter').getAttribute('aria-pressed') === 'true') await page.locator('.stock-pending-filter').click();
+  await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
+  await idle(page, 'operations-workbench');
+  const cancellation = await newEntry(async () => press(await acceptedRow(purchase), 'Cancel operation'));
   const struck = (await rowsOf(cancellation))[0];
   await expect(cell(struck, 'kind')).toContainText('(will be cancelled)');
   await type(page, `${purchase}|`, 'reason', 'Entered twice');
@@ -438,7 +453,7 @@ async function discardAll(page, ids) {
   }
 }
 
-test('connector rows start unchecked', async ({ page }) => {
+test('preview opens with nothing ticked, and select all ticks every row', async ({ page }) => {
   page.on('dialog', dialog => dialog.accept());
   await signIn(page);
   await page.goto('/operations');
@@ -448,14 +463,26 @@ test('connector rows start unchecked', async ({ page }) => {
   const imported = `import:browser-test:fbs-posting:U${Date.now()}`;
   await importedSale(page, imported);
   await expect(grid.locator(`input[data-review-entry="${imported}"]`)).not.toBeChecked();
-  await expect(grid.locator(`input[data-review-entry="${member}"]`)).toBeChecked();
+  await expect(grid.locator(`input[data-review-entry="${member}"]`)).not.toBeChecked();
+  const all = grid.locator('input.inventory-select-all');
+  await expect(all).not.toBeChecked();
+  await grid.locator(`input[data-review-entry="${member}"]`).check();
+  await expect.poll(() => all.evaluate(node => node.indeterminate)).toBe(true);
+  await all.check();
+  for (const box of await grid.locator('input[data-review-entry]').all()) await expect(box).toBeChecked();
+  await all.uncheck();
+  for (const box of await grid.locator('input[data-review-entry]').all()) await expect(box).not.toBeChecked();
   // Leaving and entering Preview again starts over the same way.
+  await grid.locator(`input[data-review-entry="${member}"]`).check();
   await page.locator('.stock-pending-filter').click();
   await idle(page, 'operations-workbench');
+  // Outside Preview only accepted operations are listed; the eye button counts what waits in Preview.
+  await expect.poll(() => grid.evaluate((node, ids) => node.model.rows.filter(row => ids.includes(row.groupId)).length, [member, imported])).toBe(0);
+  await expect.poll(async () => Number(await page.locator('.stock-pending-filter').getAttribute('data-count'))).toBeGreaterThanOrEqual(2);
   await page.locator('.stock-pending-filter').click();
   await idle(page, 'operations-workbench');
   await expect(grid.locator(`input[data-review-entry="${imported}"]`)).not.toBeChecked();
-  await expect(grid.locator(`input[data-review-entry="${member}"]`)).toBeChecked();
+  await expect(grid.locator(`input[data-review-entry="${member}"]`)).not.toBeChecked();
   await discardAll(page, [imported, member]);
 });
 
@@ -490,6 +517,7 @@ test('ticking a row shows its problems', async ({ page }) => {
   const opened = new Date(Date.now() - 2 * 86_400_000);
   const pad = value => String(value).padStart(2, '0');
   await stockCell(`new:${productId}:L`, 'occurred-at', `${opened.getFullYear()}-${pad(opened.getMonth() + 1)}-${pad(opened.getDate())}T10:00`);
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
 
@@ -530,10 +558,10 @@ test('a check answer never disturbs the cell being typed', async ({ page }) => {
   const grid = page.locator('#operations-grid');
   await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
   const workbench = page.locator('operations-workbench');
-  // A member's purchase is ticked; each saved cell changes its revision, so the selection is checked again.
+  // The member ticks a purchase; each saved cell changes its revision, so the selection is checked again.
   const { group, line } = await addOperation(page, 'purchase');
   const entry = group.slice(0, -1);
-  await expect(grid.locator(`input[data-review-entry="${entry}"]`)).toBeChecked();
+  await grid.locator(`input[data-review-entry="${entry}"]`).check();
   const before = await workbench.evaluate(node => node.checks);
   const quantity = await editor(grid, line, 'quantity', '.inventory-cell-editor > input');
   await quantity.fill('2'); await quantity.press('Enter');

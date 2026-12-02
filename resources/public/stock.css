@@ -131,6 +131,8 @@
 :is(#inventory-evidence-workbench,.stock-workbench,.operations-workbench) .sheet-actions button.stock-submit:hover:enabled{color:var(--iw-green);background:var(--iw-green-fill)}
 :is(.stock-workbench,.operations-workbench) .stock-pending-filter{position:relative}
 :is(.stock-workbench,.operations-workbench) .stock-pending-filter.has-pending::after{content:"";position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--iw-green)}
+.operations-workbench .stock-pending-filter.has-pending[data-count]::after{content:attr(data-count);top:-6px;right:-8px;width:auto;height:auto;min-width:16px;padding:0 4px;border-radius:8px;font-size:10px;line-height:16px;text-align:center;color:#fff}
+.inventory-select-all{margin:0 4px}
 :is(.stock-workbench,.operations-workbench) .stock-save-status{font-size:12px;white-space:nowrap}
 .stock-workbench .stock-filter-chip{flex:0 0 auto;padding:3px 9px;border:1px solid color-mix(in srgb,var(--iw-blue) 30%,var(--iw-line));border-radius:999px;background:var(--iw-blue-fill);color:var(--iw-blue);font-size:12px;cursor:pointer}
 .stock-workbench .stock-filter-chip[hidden]{display:none}
@@ -275,3 +277,5 @@ inventory-grid .inventory-cell-placeholder{color:var(--iw-muted);font-weight:400
 #operations-grid .jss_worksheet>tbody>tr>td.operations-imported{color:var(--iw-muted)}
 .operations-workbench .sheet-actions .operations-aside-reason{width:140px}
 .operations-workbench .sheet-actions .operations-aside{display:contents}
+
+.inventory-thumb{width:24px;height:24px;object-fit:cover;border-radius:3px;vertical-align:middle;margin-right:6px;background:var(--iw-surface-2,transparent)}

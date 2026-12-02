@@ -114,6 +114,7 @@ test('find a product, add a stock item with an opening in the one table, review 
   // Each row takes its own time and reason. Leave S for a later round: only M is submitted.
   await cell(page, `new:${productId}:M`, 'occurred-at', yesterday());
   await cell(page, `new:${productId}:M`, 'reason', 'Stocktake');
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await grid.locator(`input[data-review-entry="new:${productId}:S"]`).uncheck();
   await shot(page, '5-preview');
   await page.locator('.stock-submit').click();
@@ -168,6 +169,7 @@ test('wrong cost: Edit on the opening in history amends it in Preview', async ({
   await cell(page, `new:${productId}:M`, 'unit-cost', '100');
   await chooseCell(page, `new:${productId}:M`, 'unit', 'pcs');
   await cell(page, `new:${productId}:M`, 'occurred-at', yesterday());
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
   const findM = () => grid.evaluate(node => node.model.rows.find(row => row.label === 'M' && !row.id.startsWith('new'))?.id);
@@ -185,6 +187,7 @@ test('wrong cost: Edit on the opening in history amends it in Preview', async ({
   await expect.poll(() => editable('unit-cost')).toBe(true);
   await expect.poll(() => editable('occurred-at')).toBe(true);
   await cell(page, itemM, 'unit-cost', '120');
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
   await expect(row.locator(`td[data-column-key="${warehouse}"]`)).toHaveText('5');
@@ -224,7 +227,7 @@ test('creating a product opens it at the top of the preview with an editable cos
   const key = await row();
   await chooseCell(page, key, 'unit', 'pcs');
   await expect(grid.locator(`tr[data-row-id="${key}"] td[data-column-key="unit-cost"]`)).toHaveText('10');
-  await expect(grid.locator(`input[data-review-entry="${key}"]`)).toBeChecked();
+  await expect(grid.locator(`input[data-review-entry="${key}"]`)).not.toBeChecked();
   await expect(grid.locator('tr[data-row-id="new-row:' + key.split(':').slice(1, 3).join(':') + '"] td[data-column-key="unit-cost"]')).toHaveText('');
   await shot(page, '8-created');
   // Back in Preview later, the new product keeps a blank row for another stock item.
@@ -233,6 +236,7 @@ test('creating a product opens it at the top of the preview with an editable cos
   const blank = `new-row:${key.split(':').slice(1, 3).join(':')}`;
   await expect.poll(() => grid.evaluate((node, id) => node.model.rows.some(row => row.id === id), blank)).toBe(true);
   await cell(page, key, 'occurred-at', yesterday());
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
   await expect.poll(() => grid.evaluate(node => node.model.rows.some(row => row.id.startsWith('new-row')))).toBe(false);
@@ -264,6 +268,7 @@ test('count a stock item and change its article from its row, then submit both',
   await chooseCell(page, `new:${productId}:blue`, 'unit', 'pcs');
   await cell(page, `new:${productId}:blue`, 'unit-cost', '10');
   await cell(page, `new:${productId}:blue`, 'occurred-at', yesterday());
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
 
@@ -293,6 +298,7 @@ test('count a stock item and change its article from its row, then submit both',
 
   await cell(page, itemId, 'occurred-at', yesterday(11));
   await cell(page, itemId, 'reason', 'Recount');
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
   const row = grid.locator(`tr[data-row-id="${itemId}"]`);
@@ -363,6 +369,7 @@ test('correct an item: bad counts refused, findings read on focus, move dialog, 
   await chooseCell(page, `new:${productId}:red`, 'unit', 'pcs');
   await cell(page, `new:${productId}:red`, 'unit-cost', '10');
   await cell(page, `new:${productId}:red`, 'occurred-at', yesterday());
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
   const findItem = () => grid.evaluate(node => node.model.rows.find(row => row.label === 'red' && !row.id.startsWith('new'))?.id);
@@ -432,6 +439,7 @@ test('correct an item: bad counts refused, findings read on focus, move dialog, 
     values: { kind: 'correction', 'stock-item-id': itemId, 'warehouse-id': warehouse, quantity: '3', 'occurred-at': new Date(at).toISOString() },
   }), { itemId, warehouse, at: yesterday(11) });
   await expect.poll(async () => { await workbench.evaluate(node => node.refreshTable()); return grid.evaluate(node => new Set(node.model.pending.map(entry => entry['entry-id'])).size); }).toBe(2);
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   const order = page.locator('.stock-order li');
   await expect(order).toHaveCount(2);
@@ -449,6 +457,7 @@ test('correct an item: bad counts refused, findings read on focus, move dialog, 
   await row.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(row.locator('td[data-column-key="item"]')).toContainText('archive pending');
   await cell(page, itemId, 'occurred-at', yesterday(12));
+  await page.locator('#stock-grid input.inventory-select-all').check();
   await page.locator('.stock-submit').click();
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
   await expect.poll(() => grid.evaluate((node, id) => node.model.rows.some(row => row.id === id), itemId)).toBe(false);

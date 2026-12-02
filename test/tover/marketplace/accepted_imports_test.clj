@@ -19,6 +19,7 @@
     [tover.marketplace.guard-test :as guard-test]
     [tover.marketplace.operations-test :as ot]
     [tover.marketplace.operations.model :as operations]
+    [tover.marketplace.products.model :as products]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
     [tover.marketplace.sync.observations :as observations]
@@ -107,7 +108,9 @@
                    (select-keys row [:record-id :source-operation-id :connection-id :connection-label :revision :accepted-by
                                      :automatic :edited :later-revisions])))
             (is (= [{:line-key "1" :external-product-id (str c ":100") :listing "Mug red" :mapping-revision 1 :stock-item-id "red"}]
-                   (:mappings row)))
+                   (map #(dissoc % :ozon) (:mappings row))))
+            (is (= "Mug red" (get-in row [:mappings 0 :ozon :name])) "round 2: the listing's Ozon facts for the expanded row")
+            (is (= #{:sku :barcode :article :name :image} (set (keys (get-in row [:mappings 0 :ozon])))))
             (is (some? (:accepted-at row)))
             (is (nil? (:pending-proposal row)))))
         (testing "and another connection's filter shows none"
@@ -180,7 +183,7 @@
               (is (= "fbs-posting:P1" (:operation details)))
               (is (= 1 (:revision details)))
               (is (= "Accepted as proposed" (:how details)))
-              (is (= ["Mug red → Mug / red · mapping revision 1"] (:lines details)))
+              (is (= ["Mug red → Mug / red · mapping revision 1 · SKU 100"] (:lines details)))
               (is (= [2] (map :revision (:later details))))
               (is (= "Amendment pending" (:pending details)))
               (is (= "Revisions and source" (some #(when (= "item-history" (:type %)) (:label %))
@@ -453,3 +456,11 @@
         (unknown-teapot! setup)
         (is (not-any? #(= :archived-reference (:code %)) (:problems (review-of ctx teapot)))
             "a deleted product cannot be restored, so its name does not ask for it")))))
+
+
+(deftest a-linked-stock-item-takes-its-listing-picture
+  (is (= {"red" "https://cdn1.ozone.ru/red.jpg"}
+         (products/item-images {"c:1" {:external-product-id "c:1" :stock-item-id "red"}
+                                "c:2" {:external-product-id "c:2" :stock-item-id "blue"}
+                                "c:3" {:external-product-id "c:3"}}
+                               {"c:1" {:image "https://cdn1.ozone.ru/red.jpg"} "c:2" {:image ""} "c:3" {:image "x"}}))))

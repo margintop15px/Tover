@@ -473,6 +473,7 @@ export class InventoryGrid extends HTMLElement {
   set selectedEntries(value) {
     this._selectedEntries = Array.isArray(value) ? value : [];
     for (const input of this._owned('input[data-review-entry]')) input.checked = this._selectedEntries.includes(input.dataset.reviewEntry);
+    this._syncSelectAll();
   }
   get saveStatus() { return this._saveStatus; }
   set saveStatus(value) {
@@ -536,7 +537,7 @@ export class InventoryGrid extends HTMLElement {
     this.setAttribute('aria-busy', String(this.busy));
     this._filterUI?.update();
     this._syncLayoutStatus();
-    for (const control of this._owned('[data-review-entry],.inventory-cell-action')) control.disabled = this.busy;
+    for (const control of this._owned('[data-review-entry],.inventory-select-all,.inventory-cell-action')) control.disabled = this.busy;
     for (const td of this._owned('td[data-x][data-y]')) {
       const cell = this._cell(Number(td.dataset.x), Number(td.dataset.y));
       const attempt = cell.target && this._attempts.get(pathKey(cell.target));
@@ -975,6 +976,35 @@ export class InventoryGrid extends HTMLElement {
         filter.append(gridIcon('filter')); td.append(filter);
       }
     }
+    this._renderSelectAll();
+  }
+  // Preview feedback round 2: a tri-state box heads the tick column and ticks or clears every row the table shows.
+  _selectableEntries() {
+    return [...new Set((this._rows || []).flatMap(row => row.cells.filter(cell => cell?.selection).map(cell => cell.selection.id)))];
+  }
+  _renderSelectAll() {
+    const x = (this._rows || []).reduce((found, row) => found >= 0 ? found : row.cells.findIndex(cell => cell?.selection), -1);
+    for (const old of this._owned('input.inventory-select-all')) old.remove();
+    const td = x >= 0 && this._owned('thead td[data-x]').find(node => Number(node.dataset.x) === x);
+    if (!td) return;
+    const input = document.createElement('input');
+    input.type = 'checkbox'; input.className = 'inventory-select-all'; input.disabled = this.busy;
+    input.setAttribute('aria-label', t('Select all'));
+    input.addEventListener('mousedown', event => event.stopPropagation());
+    input.addEventListener('click', event => event.stopPropagation());
+    input.addEventListener('change', () => {
+      const ids = this._selectableEntries();
+      this.selectedEntries = input.checked ? [...new Set([...this._selectedEntries, ...ids])] : this._selectedEntries.filter(id => !ids.includes(id));
+      this._emit('review-selection', { selected: this._selectedEntries });
+    });
+    td.prepend(input);
+    this._syncSelectAll();
+  }
+  _syncSelectAll() {
+    const input = this._owned('input.inventory-select-all')[0]; if (!input) return;
+    const ids = this._selectableEntries(), ticked = ids.filter(id => this._selectedEntries.includes(id)).length;
+    input.checked = ids.length > 0 && ticked === ids.length;
+    input.indeterminate = ticked > 0 && ticked < ids.length;
   }
   _finishColumnDrag() {
     this._dragging = null; this._columnPress = null; this._suppressSortUntil = performance.now() + 250;
@@ -1009,6 +1039,7 @@ export class InventoryGrid extends HTMLElement {
       input.addEventListener('click', event => event.stopPropagation());
       input.addEventListener('change', () => {
         this._selectedEntries = input.checked ? [...new Set([...this._selectedEntries, cell.selection.id])] : this._selectedEntries.filter(id => id !== cell.selection.id);
+        this._syncSelectAll();
         this._emit('review-selection', { selected: this._selectedEntries });
       });
       td.append(input); return;
@@ -1024,6 +1055,13 @@ export class InventoryGrid extends HTMLElement {
       for (const line of cell.lines) { const node = document.createElement('span'); node.className = `inventory-cell-line${line.date ? ' inventory-cell-date' : ''}`; node.textContent = `${line.prefix || ''}${line.date ? formatDate(line.value) : (line.value ?? '')}`; label.append(node); }
     }
     if (cell.placeholder && !label.textContent) { label.textContent = cell.placeholder; label.classList.add('inventory-cell-placeholder'); }
+    // Round 2: the Ozon picture of the product, loaded from Ozon's image servers; a broken link just disappears.
+    if (cell.image) {
+      const image = document.createElement('img');
+      image.className = 'inventory-thumb'; image.src = cell.image; image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer';
+      image.addEventListener('error', () => image.remove());
+      td.append(image);
+    }
     td.append(label);
     if (this._model.showPrevious === false && cell.before !== undefined && !sameValue(cell.before, cell.value)) td.title = t("Previously: {p0}", {p0: cell.before === '' || cell.before == null ? '—' : cell.before});
     if (cell.title) td.title = cell.title;

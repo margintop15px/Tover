@@ -5,8 +5,6 @@ import './smart-entry.js';
 import { InventoryWorkbench, element, prefs } from './inventory-submit.js';
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
-// Marketplace 7: entries a connector proposed start unchecked in Preview; a member's own start checked.
-const connector = id => /^(import|move|correction):/.test(id);
 // The column a checked problem marks when its field does not say.
 const codeColumns = { 'negative-balance': 'quantity', 'fbo-warehouse-taken': 'warehouse' };
 
@@ -142,9 +140,9 @@ class OperationsWorkbench extends InventoryWorkbench {
       mode: this.scope.pending ? 'units' : this.mode, sort: this.order.sort, direction: this.order.direction, filters: this.order.filters,
       editing: this.scope.editing ?? [], below: this.below, source: this.source || null });
   }
-  // Rows Preview includes: the member's choice where there is one, else every row but a connector's.
+  // Rows Preview includes: only the ones the member ticked; Preview opens with nothing ticked (round 2).
   chosen(model) {
-    return model.pending.map(entry => entry.rowId).filter(id => this.choices.get(id) ?? !connector(id));
+    return model.pending.map(entry => entry.rowId).filter(id => this.choices.get(id) === true);
   }
   // Marketplace 7 · the selected entries are reviewed 300 ms after the last change; marks show once the answer comes
   // back, and only the newest answer counts. An unchanged selection (ids and revisions) is not checked again.
@@ -235,6 +233,9 @@ class OperationsWorkbench extends InventoryWorkbench {
     if (focus >= 0 && (this.scope.pending || this.linkedRow)) { this.grid.selectRow(model.rows[focus].id); this.focusRow = null; this.linkedRow = false; }
     this.smart.context = this.smartContext();
     this.pendingButton.classList.toggle('has-pending', Boolean(model.pending.length) && !this.scope.pending);
+    // Round 2: outside Preview the eye button says how many operations wait there.
+    const waiting = new Set(model.pending.map(entry => entry['entry-id'])).size;
+    if (waiting && !this.scope.pending) this.pendingButton.dataset.count = String(waiting); else delete this.pendingButton.dataset.count;
     this.grid.selectedEntries = this.selected ?? [];
     this.showSubmit();
     if (this.scope.pending) this.scheduleCheck();

@@ -13,7 +13,7 @@
   every event. `External Product Mapped` writes with `:set`: a removed mapping is mapped again in place. Each
   of the four mapping events also creates a revision `<external-product-id>#<mapping-revision>`."
   (:require
-    [bel.core :refer [defevent defmodel]]
+    [bel.core :refer [defevent defmodel defreadmodel]]
     [bel.runtime :as runtime]
     [tover.catalogues.records :as records]
     [tover.marketplace.connections.model :as connections]
@@ -204,3 +204,35 @@
 (defmethod runtime/coeffect ::listings-by-id
   [_ context {:keys [ids]}]
   (sync/load-rows context ::sync/external-products (vec ids)))
+
+
+;; Pictures (preview feedback round 2)
+
+
+(defn item-images
+  "The main image URL of the listing each stock item is linked to (`mappings` by listing id, `listings` by listing id);
+  the first linked listing with a picture wins."
+  {:malli/schema [:=> [:cat [:maybe [:map-of :string :map]] [:maybe [:map-of :string :map]]] [:map-of :string :string]]}
+  [mappings listings]
+  (reduce (fn [images {:keys [external-product-id stock-item-id]}]
+            (let [url (some-> (get-in listings [external-product-id :image]) str not-empty)]
+              (cond-> images (and stock-item-id url (not (contains? images stock-item-id))) (assoc stock-item-id url))))
+          {}
+          (sort-by :external-product-id (vals mappings))))
+
+
+(defmethod runtime/coeffect ::item-images
+  [_ context _]
+  ;; ponytail: every mapping and its listing per page read; a picture column on the mapping if this grows large.
+  (let [mappings (runtime/coeffect ::mappings context {})]
+    (item-images mappings (sync/load-rows context ::sync/external-products (vec (keys mappings))))))
+
+
+(defreadmodel stock-item-images
+  ;; Round 2: the Ozon picture of each linked stock item, for the «Товар» cells of Stock and Operations.
+  {:input  [:map]
+   :output [:map [:images [:map-of :string :string]]]
+   :policy ::records/workspace-member
+   :cofx   [[:images ::item-images (fn [_ _] {})]]}
+  [{:keys [images]} _]
+  {:images images})

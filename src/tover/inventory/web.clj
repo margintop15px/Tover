@@ -476,7 +476,7 @@
   Pending openings and corrections show in their cells. Draft `findings` mark the cells they concern; `:sort`,
   `:direction` and `:filters` order and narrow the products."
   {:malli/schema [:=> [:cat :map [:map [:mode [:enum "units" "money"]]]] :map]}
-  [{:keys [warehouses products currency]} {:keys [mode scope entries findings stock-items categories stores] :as options}]
+  [{:keys [warehouses products currency]} {:keys [mode scope entries findings stock-items categories stores images] :as options}]
   (let [{:keys [productId itemId productName newRow pending addTo newRowId]} scope
         editing (set (:editing scope))
         lines (pending-lines (filter #(= "opening" (:kind % "opening")) entries))
@@ -557,7 +557,9 @@
                                           (when (and (blank? product-id) (not archived?)) [(blank-row product-id {"product-id" product-id} taken)]))]
                        :when (or (seq rows) (not itemId))]
                    {:id    product-id
-                    :cells (product-cells (if archived? (str name " " (i18n/t "(archived)")) name) p nil)
+                    ;; Round 2: the picture of the Ozon listing linked to one of its stock items.
+                    :cells (cond-> (product-cells (if archived? (str name " " (i18n/t "(archived)")) name) p nil)
+                             (some (or images {}) (map :stock-item-id items)) (assoc-in [0 :image] (some images (map :stock-item-id items))))
                     :rows  (if (seq rows) rows [{:id (str "product:" product-id) :label "" :base {} :locked? true}])})
         created (for [[group ls] new-lines
                       :when      (str/starts-with? group "name:")
@@ -802,7 +804,9 @@
      (when (and table work catalogue)
        (assoc (stock-grid table (merge order {:mode        mode :scope scope :entries entries :findings (:findings work)
                                               :stock-items (:stock-items catalogue) :categories (:categories catalogue)
-                                              :stores      (:stores catalogue)}))
+                                              :stores      (:stores catalogue)
+                                              ;; Round 2: unreadable, products show no Ozon picture.
+                                              :images      (:images (read-or-nil context :tover.marketplace.products.model/stock-item-images {}))}))
               ;; Move offers every active product, also those the table hides for having no stock items.
               :moveTargets (vec (for [{:keys [product-id name status]} (sort-by (comp records/name-key :name) (:products catalogue))
                                       :when (= "active" status)]

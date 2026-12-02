@@ -1192,3 +1192,10 @@
     (is (not-any? #{"actual time"} (:missing (supply "COMPLETED" at))))
     (is (some #{"actual time"} (:missing (supply "COMPLETED" {}))) "without Ozon's time it is missing")
     (is (nil? (:occurred-at (supply "ACCEPTANCE_AT_STORAGE_WAREHOUSE" at))) "not completed: no time yet")))
+
+
+(deftest product-keeps-the-primary-image
+  (is (= "https://cdn1.ozone.ru/a.jpg" (:image (ozon/product {"id" 1 "primary_image" ["https://cdn1.ozone.ru/a.jpg" "b.jpg"]}))))
+  (is (= "https://cdn1.ozone.ru/a.jpg" (:image (ozon/product {"id" 1 "primary_image" "https://cdn1.ozone.ru/a.jpg"}))))
+  (is (not (contains? (ozon/product {"id" 1 "primary_image" [""]}) :image)))
+  (is (not (contains? (ozon/product {"id" 1}) :image))))

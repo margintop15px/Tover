@@ -90,6 +90,11 @@ test('ozon rows are unchecked in preview', async ({ page }) => {
   // Nothing is ticked, so nothing is checked: only M2's missing source warehouse is marked, by the proposal.
   await expect(grid(page).locator('.stock-finding')).toHaveClass([/stock-finding-missing/]);
   await expect(grid(page).locator('.stock-finding')).toHaveAttribute('data-column-key', 'warehouse');
+  // The Kettle's Ozon picture sits in its «Товар» cell, on Operations and on Stock.
+  await expect(cell(page, line(sale), 'product').locator('img.inventory-thumb')).toHaveCount(1);
+  await expect(cell(page, line(sale), 'product').locator('img.inventory-thumb')).toHaveAttribute('src', /^data:image\/gif/);
+  await page.goto('/');
+  await expect(page.locator('#stock-grid img.inventory-thumb').first()).toBeAttached();
   expect(errors).toEqual([]);
 });
 

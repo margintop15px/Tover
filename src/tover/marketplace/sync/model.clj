@@ -140,6 +140,7 @@
   (into [:map [:external-product-id [:string {:min 1 :max 600}]]]
         (concat Observed
                 [[:name {:optional true} [:string {:max 2000}]] [:identifiers Text] [:category {:optional true} :string]
+                 [:image {:optional true} [:string {:max 2000}]]
                  [:attributes {:optional true} Text] [:unit-and-pack {:optional true} :string] [:archived :boolean]
                  [:provider-updated-at {:optional true} At] [:facts Text]
                  [:cost {:optional true} :string] [:cost-currency {:optional true} :string]
@@ -291,7 +292,7 @@
 (defmodel external-products
   {:id     :external-product-id :store :catalogue :schema ExternalProduct :policy ::records/workspace-member
    :events {::external-product-observed         {:set (into observed-fields [:name :identifiers :category :attributes :unit-and-pack
-                                                                             :archived :provider-updated-at :facts :cost
+                                                                             :archived :provider-updated-at :facts :cost :image
                                                                              :cost-currency])}
             ::external-product-seen             {:set [:last-observed-at]}
             ::external-product-aliases-seen     {:set [:aliases-observed-at]}

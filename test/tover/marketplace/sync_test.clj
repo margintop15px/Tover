@@ -2128,3 +2128,11 @@
       (let [fresh {:dirty (atom {}) :swept (atom nil)}]
         (is (= #{"a" "b"} (sync/take-dirty! fresh :move-detection #{"a" "b"} now)))
         (is (= #{"a" "b"} (sync/take-dirty! fresh :source-correction-intake #{"a" "b"} now)))))))
+
+
+(deftest the-listing-keeps-its-image
+  (let [seen  #(event % ::sync/external-product-observed)
+        shown (seen (record {} {:observations [(assoc (product "A-1") :image "https://cdn1.ozone.ru/a.jpg")]}))]
+    (is (= "https://cdn1.ozone.ru/a.jpg" (:image shown)))
+    (is (= "https://cdn1.ozone.ru/b.jpg" (:image (seen (record {:existing {p shown}} {:observations [(assoc (product "A-1") :image "https://cdn1.ozone.ru/b.jpg")]}))))
+        "a new image is observed")))

@@ -59,17 +59,26 @@
     (or (:display c) (:value c))))
 
 
+(defn- ids
+  "Row ids of `model` without Preview's blank add-line rows."
+  {:malli/schema [:=> [:cat :map] [:sequential :string]]}
+  [model]
+  (remove #(re-find #"-r\d+$" %) (map :id (:rows model))))
+
+
 (deftest operations-are-groups-of-lines
-  (let [model (grid false)]
-    (is (= ["p|p-0" "p|p-1" "s|0"] (map :id (:rows model))))
+  (is (= ["s|0"] (map :id (:rows (grid false)))) "normal mode lists accepted operations only")
+  (let [model (shown {:preview? true :editing ["s"]})]
+    (is (= ["p|p-0" "p|p-1" "s|s#1-0"] (ids model)))
     (is (= [["T-shirt" "M" "Main" "5" "200.00"] ["T-shirt" "M" "Back" "2" ""]]
            (for [row ["p|p-0" "p|p-1"]] (map #(column model row %) ["product" "item" "warehouse" "quantity" "price"]))))
     (is (= ["Textiles LLC" ""] (map #(column model "p|p-0" %) ["supplier" "store"])))
-    (is (= #{0} (set (map :row (:merges model)))) "the purchase's shared cells span its two lines")
-    (testing "normal mode is read-only; every operation offers Edit and Copy, an accepted one Cancel and its revisions"
-      (is (not-any? #(or (:editor %) (:target %)) (mapcat :cells (:rows model))))
-      (is (= [["stock-edit" "operation-copy"] nil ["item-history" "stock-edit" "operation-copy" "operation-cancel"]] (map #(some->> % :actions seq (map :type)) (map (comp last :cells) (:rows model)))))
-      (is (= ["Sale" "Web shop" "3"] (map #(column model "s|0" %) ["kind" "store" "quantity"]))))))
+    (is (= #{0 3} (set (map :row (:merges model)))) "the purchase's shared cells span its lines")
+    (testing "normal mode is read-only; an accepted operation offers Edit, Copy, Cancel and its revisions"
+      (let [model (grid false)]
+        (is (not-any? #(or (:editor %) (:target %)) (mapcat :cells (:rows model))))
+        (is (= [["item-history" "stock-edit" "operation-copy" "operation-cancel"]] (map #(some->> % :actions seq (map :type)) (map (comp last :cells) (:rows model)))))
+        (is (= ["Sale" "Web shop" "3"] (map #(column model "s|0" %) ["kind" "store" "quantity"])))))))
 
 
 (defn- shown
@@ -80,16 +89,17 @@
 
 (deftest money-mode-shows-amounts-in-place-of-quantities
   (let [model (shown {:mode "money"})]
-    (is (= ["1000.00" "" "450.00"] (map #(column model % "quantity") ["p|p-0" "p|p-1" "s|0"])))
+    (is (= ["450.00"] (map #(column model % "quantity") ["s|0"])))
     (is (some #(= ["quantity" "Amount"] ((juxt :key :label) %)) (:columns model)))
     (is (= "5" (column (shown {:mode "money" :preview? true}) "p|p-0" "quantity")) "Preview is in units")))
 
 
 (deftest sort-and-filter-keep-operations-whole
-  (is (= ["s|0" "p|p-0" "p|p-1"] (map :id (:rows (shown {:sort "quantity" :direction "asc"})))))
-  (is (= ["s|0" "p|p-0" "p|p-1"] (map :id (:rows (shown {:sort "kind" :direction "desc"})))))
-  (is (= ["p|p-0" "p|p-1"] (map :id (:rows (shown {:filters {:warehouse [{:type "eq" :value "back"}]}})))) "one matching line keeps its operation")
-  (is (= ["s|0"] (map :id (:rows (shown {:filters {"store" [{:type "begins" :value "web"}]}}))))))
+  (let [shown #(shown (merge {:preview? true :editing ["s"]} %))]
+    (is (= ["s|s#1-0" "p|p-0" "p|p-1"] (ids (shown {:sort "quantity" :direction "asc"}))))
+    (is (= ["s|s#1-0" "p|p-0" "p|p-1"] (ids (shown {:sort "kind" :direction "desc"}))))
+    (is (= ["p|p-0" "p|p-1"] (ids (shown {:filters {:warehouse [{:type "eq" :value "back"}]}}))) "one matching line keeps its operation")
+    (is (= ["s|s#1-0"] (ids (shown {:filters {"store" [{:type "begins" :value "web"}]}}))))))
 
 
 (def stocked {"tee-m" ["main"]})
@@ -136,13 +146,9 @@
 
 
 (deftest findings-and-blockers-mark-cells
-  (let [model (operations/operations-grid {:catalogue catalogue :currency "RUB" :preview? false :accepted []
-                                           :pending   [(assoc purchase :supplier-id nil :blockers [{:line-id nil :field :supplier-id :code :supplier-missing}])]
-                                           :findings  [{:entry-id "p" :line-id "p-1" :field :quantity :code :insufficient-stock :level :warning}]})
-        cell  (fn [row key] (get (:cells (some #(when (= row (:id %)) %) (:rows model))) (.indexOf ^java.util.List (mapv :key (:columns model)) key)))]
-    (is (re-find #"stock-finding-error" (:className (cell "p|p-0" "supplier"))))
-    (is (= "Choose a supplier." (:title (cell "p|p-0" "supplier"))))
-    (is (re-find #"stock-finding-warning" (:className (cell "p|p-1" "quantity"))))
+  (let []
+    ;; Round 2: a new pending entry is listed only in Preview, where the selection check marks problems instead; an
+    ;; amended accepted operation keeps its marks outside Preview (`a-pending-revision-shows-what-changes`).
     (testing "Marketplace 7 · in Preview the selection check marks problems, so an unchecked row shows no blocker or error"
       (let [model (operations/operations-grid {:catalogue catalogue :currency "RUB" :preview? true :accepted []
                                                :pending   [(assoc purchase :supplier-id nil :blockers [{:line-id nil :field :supplier-id :code :supplier-missing}])]
@@ -403,9 +409,9 @@
 
 (deftest a-copy-is-below-its-source
   (let [copy {:entry-id "c" :revision 1 :kind "sale" :occurred-at at :lines [{:line-id "c-0"}]}]
-    (is (= ["c|c-0" "s|0"] (map :id (:rows (amended copy sale)))))
-    (is (= ["s|0" "c|c-0"] (map :id (:rows (amended copy sale :below [{:entry "c" :group "s"}])))))
-    (is (= ["c|c-0" "s|0"] (map :id (:rows (amended copy sale :below [{:entry "c" :group "s"}] :sort "quantity" :direction "asc")))) "a chosen order wins")
+    (is (= ["c|c-0" "s|s#1-0"] (ids (amended copy sale :preview? true :editing ["s"]))))
+    (is (= ["s|s#1-0" "c|c-0"] (ids (amended copy sale :preview? true :editing ["s"] :below [{:entry "c" :group "s"}]))))
+    (is (= ["c|c-0" "s|s#1-0"] (ids (amended copy sale :preview? true :editing ["s"] :below [{:entry "c" :group "s"}] :sort "quantity" :direction "asc"))) "a chosen order wins")
     (is (= ["c" "p"] (distinct (map :groupId (:rows (shown {:pending [(assoc purchase :occurred-at (.minusSeconds at 60)) copy] :preview? true :below [{:entry "c" :group "s"}]})))))
         "first in Preview, where its source is not shown")))
 
@@ -472,12 +478,13 @@
 
 
 (deftest imported-entries-carry-their-connection
-  (let [model (connected {})]
+  (is (= ["s"] (distinct (map :groupId (:rows (connected {}))))) "outside Preview only accepted operations")
+  (let [connected #(connected (merge {:preview? true :editing ["s"]} %))
+        model     (connected {})]
     (is (= ["p" (:entry-id import-sale) "s"] (distinct (map :groupId (:rows model)))))
     (is (= "Ozon · Shop" (column model (str (:entry-id import-sale) "|c:fbs-posting:P9/1") "source")))
     (is (= "" (column model "p|p-0" "source")))
     (is (nil? (:imported model)))
-    (is (nil? (some :selection (mapcat :cells (:rows model)))) "nothing is selected outside Preview")
     (testing "the source filter keeps the operations of that source"
       (is (= [(:entry-id import-sale)] (distinct (map :groupId (:rows (connected {:source "imported"}))))))
       (is (= [(:entry-id import-sale)] (distinct (map :groupId (:rows (connected {:source "c"}))))))
@@ -491,7 +498,8 @@
 
 
 (deftest a-detected-move-carries-its-connection-and-evidence
-  (let [model (connected {:pending [purchase move-transfer]
+  (let [connected #(connected (assoc % :preview? true))
+        model     (connected {:pending [purchase move-transfer]
                           :moves   [{:entry-id         (:entry-id move-transfer) :connection-id "c"                    :last-agreeing-run "D1" :current-run "D2"
                                      :last-agreeing-at "2026-11-21T06:00:00Z"    :current-at    "2026-11-22T06:00:00Z"}]})
         row   (str (:entry-id move-transfer) "|1")]
@@ -526,7 +534,7 @@
 
 
 (deftest import-row-shows-will-be-created
-  (doseq [preview? [true false]]
+  (doseq [preview? [true]]
     (testing (str "a product and a warehouse Submit will create are labelled, preview " preview?)
       (let [model (connected {:pending [import-unknown import-supply] :preview? preview?})
             row   (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")
@@ -641,12 +649,41 @@
 
 
 (deftest member-filter-and-type-title
-  (is (= ["p" "s"] (distinct (map :groupId (:rows (connected {:source "member"}))))))
+  (is (= ["p" "s"] (distinct (map :groupId (:rows (connected {:source "member" :preview? true :editing ["s"]}))))))
   (is (= "Type" (some #(when (= "kind" (:key %)) (:label %)) (:columns (connected {}))))))
 
 
-(deftest no-copy-for-an-unaccepted-import
-  (let [model   (connected {})
-        actions (fn [gid] (some->> (:rows model) (filter #(= gid (:groupId %))) first :cells last :actions (map :type) set))]
-    (is (not (contains? (actions (:entry-id import-sale)) "operation-copy")))
-    (is (contains? (actions "p") "operation-copy") "a member's draft keeps it")))
+(deftest normal-mode-lists-accepted-only
+  (testing "a new pending operation shows only in Preview; an accepted one with a pending revision keeps accepted → pending"
+    (let [edit  {:entry-id "e" :revision 1 :kind "sale" :occurred-at at :store-id "web" :status "pending" :amends "s#1"
+                 :lines    [{:line-id "s#1-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 2 :unit-price "150.00"}]}
+          model (shown {:pending [purchase edit]})]
+      (is (= ["s|s#1-0"] (map :id (:rows model))))
+      (is (= ["3" "2"] ((juxt :before :value) (cell-at model "s|s#1-0" "quantity"))))
+      (is (= #{"p" "e"} (set (map :entry-id (:pending model)))) "the eye button still counts every pending entry"))
+    (is (some #(= "p|p-0" (:id %)) (:rows (shown {:preview? true}))))))
+
+
+(deftest ozon-columns-only-in-preview
+  (let [listings {"c:fbo-posting:P7/1" {:sku "123" :barcode "460000" :article "beret-ol" :name "Берет оливковый"}}]
+    (is (not-any? #(str/starts-with? % "ozon-") (map :key (:columns (connected {:listings listings})))))
+    (is (some #{"ozon-sku"} (map :key (:columns (connected {:listings listings :preview? true})))))))
+
+
+(deftest the-expanded-row-shows-the-ozon-listing
+  (let [details (#'operations/provenance-details
+                 {:label {:item {"tee-m" "T-shirt M"}} :actors {}}
+                 {:source-operation-id "c:fbs-posting:P1" :connection-id "c" :connection-label "Ozon · Shop" :revision 1
+                  :accepted-by         "m" :automatic false :edited false :accepted-at "2026-11-20T10:00:00Z" :later-revisions []
+                  :mappings            [{:external-product-id "c:100" :listing "Берет" :mapping-revision 1 :stock-item-id "tee-m"
+                                         :ozon {:sku "123" :barcode "460000" :article "beret-ol" :name "Берет оливковый" :image ""}}]})]
+    (is (= ["Берет → T-shirt M · mapping revision 1 · SKU 123 · Barcode 460000 · Article beret-ol"] (:lines details)))))
+
+
+(deftest the-product-cell-shows-the-ozon-thumbnail
+  (is (= "https://cdn1.ozone.ru/tee.jpg" (:image (cell-at (shown {:images {"tee-m" "https://cdn1.ozone.ru/tee.jpg"}}) "s|0" "product"))))
+  (is (nil? (:image (cell-at (shown {}) "s|0" "product"))))
+  (let [row      (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")
+        listings {"c:fbo-posting:P7/1" {:sku "1" :barcode "" :article "F-1" :name "Футболка M" :image "https://cdn1.ozone.ru/f.jpg"}}]
+    (is (= "https://cdn1.ozone.ru/f.jpg" (:image (cell-at (connected {:pending [import-unknown] :listings listings :preview? true}) row "product")))
+        "an unresolved Ozon line takes its listing's picture")))

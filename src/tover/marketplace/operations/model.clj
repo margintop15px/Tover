@@ -543,7 +543,7 @@
    [:record-id :string] [:source-operation-id :string] [:connection-id :string] [:connection-label :string]
    [:revision :int] [:accepted-by :string] [:automatic :boolean] [:edited :boolean] [:accepted-at :string]
    [:mappings [:vector [:map [:line-key {:optional true} :string] [:external-product-id :string] [:listing {:optional true} :string]
-                        [:mapping-revision :int] [:stock-item-id {:optional true} :string]]]]
+                        [:mapping-revision :int] [:stock-item-id {:optional true} :string] [:ozon {:optional true} :map]]]]
    [:later-revisions [:vector [:map [:revision :int] [:observed-at {:optional true} :string] [:status {:optional true} :string]]]]
    [:pending-proposal {:optional true}
     [:map [:entry-id :string] [:kind [:enum "amendment" "cancellation"]] [:revision :int] [:source-conflict :boolean]]]])
@@ -604,11 +604,13 @@
                          :mappings         (vec (for [{:keys [line-key external-product-id mapping-revision]} (get used source-operation-id)
                                                       :when (and external-product-id mapping-revision)
                                                       :let [m (get mappings (products/revision-id external-product-id mapping-revision))
-                                                            n (some-> (get-in listings [external-product-id :name]) str/trim not-empty)]]
+                                                            l (get listings external-product-id)
+                                                            n (some-> (:name l) str/trim not-empty)]]
                                                   (cond-> {:external-product-id external-product-id :mapping-revision mapping-revision}
                                                     line-key (assoc :line-key (str line-key))
                                                     n (assoc :listing n)
-                                                    (:stock-item-id m) (assoc :stock-item-id (:stock-item-id m)))))
+                                                    (:stock-item-id m) (assoc :stock-item-id (:stock-item-id m))
+                                                    l (assoc :ozon (proposals/listing-fields (update l :identifiers #(cond-> % (string? %) observations/read-json)))))))
                          :later-revisions  (vec (for [r    (range (inc revision) (inc (get-in operations [source-operation-id :revision] 0)))
                                                       :let [row (get revisions (str source-operation-id "#" r))
                                                             status (some-> row :facts observations/read-json :status)]]

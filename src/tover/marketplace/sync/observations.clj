@@ -83,6 +83,7 @@
    [:category {:optional true} [:maybe :string]]
    [:archived {:optional true} :boolean]
    [:provider-updated-at {:optional true} [:maybe :string]]
+   [:image {:optional true} :string]
    [:cost {:optional true} :string]
    [:cost-currency {:optional true} :string]
    [:warehouse-type {:optional true} WarehouseType]
@@ -452,6 +453,7 @@
                        (:name base) (assoc :name (:name base))
                        (:category base) (assoc :category (:category base))
                        (:provider-updated-at base) (assoc :provider-updated-at (:provider-updated-at base))
+                       (:image base) (assoc :image (:image base))
                        (seq (:attributes facts)) (assoc :attributes (write-json (:attributes facts))))]
         [(cond-> [{:type ::sync/external-product-observed :data data}] aliases (conj aliases))
          (update rows id merge data) (when-not row "product")]))))
