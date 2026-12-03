@@ -546,6 +546,10 @@ if sys.argv[1] == 'check' and os.environ.get('MISSING_BUNDLE_IMAGE'):
         self.assertEqual(auth["GOTRUE_SMTP_PASS"], "")
         self.assertNotIn("tls", (PROFILE / "rehearsal.Caddyfile").read_text())
 
+    def test_caddy_redirects_www_to_the_domain(self):
+        caddyfile = (PROFILE / "Caddyfile").read_text()
+        self.assertIn("www.{$TOVER_DOMAIN} {\n\tredir https://{$TOVER_DOMAIN}{uri} permanent\n}", caddyfile)
+
     def test_compose_bounds_app_memory_and_all_service_logs(self):
         result = subprocess.run(["docker", "compose", "--project-directory", str(PROFILE),
                                  "--env-file", str(self.environment), "-f", str(PROFILE / "compose.yaml"),

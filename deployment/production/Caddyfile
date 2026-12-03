@@ -11,6 +11,11 @@
 	}
 }
 
+# Browsers and people type www; Caddy obtains its certificate and sends them to the one origin.
+www.{$TOVER_DOMAIN} {
+	redir https://{$TOVER_DOMAIN}{uri} permanent
+}
+
 # This listener has no published port; only Auth fetches email templates.
 :8080 {
 	root * /srv/templates
