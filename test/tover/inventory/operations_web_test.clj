@@ -416,8 +416,21 @@
 (deftest revisions-tell-who-and-why
   (let [revision {:revision 1 :record-revision-id "s#1" :recorded-at at :occurred-at at :actor workspace :store-id "web" :cancelled false :lines (:lines sale)}
         model    (amended nil (assoc sale :revisions [revision (assoc revision :revision 2 :record-revision-id "s#2" :reason "miscounted")]) :actors {(str workspace) "Ann"})]
-    (is (= [[1 "Ann" "" ["Web shop" "T-shirt / M · Main · -3 × 150.00"]] [2 "Ann" "miscounted" ["Web shop" "T-shirt / M · Main · -3 × 150.00"]]]
-           (map (juxt :revision :actor :reason :facts) (get-in model [:revisions "s"]))))))
+    (is (= [[1 "Ann" "" []] [2 "Ann" "miscounted" []]]
+           (map (juxt :revision :actor :reason :facts) (get-in model [:revisions "s"])))
+        "facts the rows already show are not repeated")
+    (is (= ["" ""] (map :occurredAt (get-in model [:revisions "s"]))) "nor is an unchanged date")))
+
+
+(deftest revisions-show-what-changed
+  (let [later    (Instant/parse "2026-11-20T10:00:00Z")
+        revision {:revision 1 :record-revision-id "s#1" :recorded-at at :occurred-at at :actor workspace :store-id "web" :cancelled false :lines (:lines sale)}
+        changed  (assoc revision :revision 2 :record-revision-id "s#2" :occurred-at later
+                        :lines [{:position 0 :stock-item-id "tee-m" :warehouse-id "main" :quantity-change -2 :unit-price "150.00"}])
+        model    (amended nil (assoc sale :revisions [revision changed]) :actors {(str workspace) "Ann"})]
+    (is (= [[1 (str at) ["Web shop" "T-shirt / M · Main · -3 × 150.00"]]
+            [2 (str later) ["T-shirt / M · Main · -2 × 150.00" "Removed: T-shirt / M · Main · -3 × 150.00"]]]
+           (map (juxt :revision :occurredAt :facts) (get-in model [:revisions "s"]))))))
 
 
 (deftest a-copy-is-below-its-source

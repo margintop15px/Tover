@@ -22,10 +22,13 @@
         (runtime/with-store context :directory :read-committed
           (fn [{:keys [tx]}]
             (db/execute-one! tx {:select [[[:set_config "request.jwt.claim.sub" [:cast user-id :text] true]]]})
-            (json/read-json (str (:labels (db/execute-one! tx {:select [[[:app_private.bel_actor_labels workspace-id
-                                                                          [:cast [:array ids] [:raw "uuid[]"]]]
-                                                                         :labels]]})))
-                            :key-fn str)))
+            ;; The Postgres adapter returns jsonb as a keyword-keyed map; a raw driver value is JSON text.
+            (let [found (:labels (db/execute-one! tx {:select [[[:app_private.bel_actor_labels workspace-id
+                                                                 [:cast [:array ids] [:raw "uuid[]"]]]
+                                                                :labels]]}))]
+              (if (map? found)
+                (update-keys found name)
+                (json/read-json (str found) :key-fn str)))))
         (catch Exception error
           (mu/log ::labels-unavailable :error-type (.getName (class error)))
           {}))

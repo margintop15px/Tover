@@ -42,6 +42,13 @@
       (is (= 2 (count ids))))))
 
 
+(deftest labels-the-adapter-already-parsed-are-read-as-is
+  (let [{:keys [user-id] :as context} (context)]
+    (with-redefs [db/execute-one! (fn [_ query] (when (= :labels (get-in query [:select 0 1])) {:labels {(keyword (str user-id)) "Owner Name"}}))]
+      (is (= "Owner Name" (:actor-label (first (actors/enrich context [{:actor (str user-id)}]))))
+          "the Postgres adapter returns jsonb as a keyword-keyed map"))))
+
+
 (deftest unavailable-labels-and-non-identity-actors-have-safe-presentation
   (let [records  [{:actor (str (random-uuid)) :proposed-by "old-actor"} {:reason "No actor"}]
         expected [(assoc (first records) :actor-label "Unavailable user" :proposed-by-label "Unavailable user")

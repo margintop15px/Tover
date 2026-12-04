@@ -544,18 +544,29 @@
 
 
 (defn- revisions
-  "What each revision of an operation said, first to last."
+  "What each revision of an operation changed, first to last. The rows show the latest revision, so the first one
+  lists its facts and date only where they differ from it; each later one lists the facts it added and removed and
+  its date when it moved."
   {:malli/schema [:=> [:cat :map :map] [:vector :map]]}
   [{:keys [label actors currency]} {:keys [kind revisions]}]
-  (vec (for [{:keys [revision recorded-at occurred-at actor reason cancelled supplier-id store-id amount lines]} revisions]
-         {:revision revision :recordedAt (str recorded-at) :occurredAt (str occurred-at) :reason (or reason "") :cancelled (boolean cancelled)
-          :actor    (get actors (str actor) (i18n/t "Unavailable user"))
-          :facts    (into (vec (remove str/blank? [(or (get-in label [:supplier supplier-id]) (get-in label [:store store-id])) (money (decimal amount) currency)]))
-                          (for [{:keys [stock-item-id warehouse-id quantity-change] :as line} lines
-                                :let [price (get line (get-in entries/operation-rules [kind :price]))]]
-                            (str (get-in label [:item stock-item-id] "") " · " (get-in label [:warehouse warehouse-id] "") " · "
-                                 (if (pos? quantity-change) (str "+" quantity-change) quantity-change)
-                                 (when price (str " × " (money (decimal price) currency))))))})))
+  (let [facts  (fn [{:keys [supplier-id store-id amount lines]}]
+                 (into (vec (remove str/blank? [(or (get-in label [:supplier supplier-id]) (get-in label [:store store-id])) (money (decimal amount) currency)]))
+                       (for [{:keys [stock-item-id warehouse-id quantity-change] :as line} lines
+                             :let [price (get line (get-in entries/operation-rules [kind :price]))]]
+                         (str (get-in label [:item stock-item-id] "") " · " (get-in label [:warehouse warehouse-id] "") " · "
+                              (if (pos? quantity-change) (str "+" quantity-change) quantity-change)
+                              (when price (str " × " (money (decimal price) currency)))))))
+        latest (last revisions)]
+    (vec (for [[before {:keys [revision recorded-at occurred-at actor reason cancelled] :as r}] (map vector (cons nil revisions) revisions)
+               :let [now (facts r)
+                     was (if before (facts before) (facts latest))
+                     date (str (:occurred-at (or before latest)))]]
+           {:revision   revision :recordedAt (str recorded-at) :reason (or reason "") :cancelled (boolean cancelled)
+            :occurredAt (if (= date (str occurred-at)) "" (str occurred-at))
+            :actor      (get actors (str actor) (i18n/t "Unavailable user"))
+            :facts      (cond (nil? before) (if (= now was) [] now)
+                              :else (into (vec (remove (set was) now))
+                                          (for [f was :when (not (some #{f} now))] (i18n/t "Removed: {p0}" {:p0 f}))))}))))
 
 
 (defn- arrange
@@ -592,14 +603,13 @@
 
 (defn- provenance-details
   "Board 45 slice 9 `Imported Operation Details`: what the Revisions panel of an accepted imported record shows,
-  read-only and translated: its source, source operation and revision, how and by whom it was accepted, the
+  read-only and translated: its source operation and revision, how and by whom it was accepted, the
   mapping each line used, later source revisions and the pending proposal."
   {:malli/schema [:=> [:cat :map :map] :map]}
-  [{:keys [label actors]} {:keys [source-operation-id connection-id connection-label revision accepted-by automatic edited accepted-at
+  [{:keys [label actors]} {:keys [source-operation-id connection-id revision accepted-by automatic edited accepted-at
                                   mappings later-revisions pending-proposal]}]
   (let [prefix (str connection-id ":")]
-    (cond-> {:source     connection-label
-             :operation  (if (str/starts-with? source-operation-id prefix) (subs source-operation-id (count prefix)) source-operation-id)
+    (cond-> {:operation  (if (str/starts-with? source-operation-id prefix) (subs source-operation-id (count prefix)) source-operation-id)
              :revision   revision
              :how        (i18n/t (cond automatic "Accepted automatically" edited "Edited, then accepted" :else "Accepted as proposed"))
              :acceptedBy (get actors accepted-by (i18n/t "Unavailable user"))

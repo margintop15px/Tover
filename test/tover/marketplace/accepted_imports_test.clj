@@ -179,7 +179,7 @@
             (is (= "" (column model "m1" "source"))))
           (testing "its Revisions panel opens the provenance, read-only"
             (let [details (get-in model [:provenance (keyword record)])]
-              (is (= "Ozon · Shop" (:source details)))
+              (is (nil? (:source details)) "the source column already names it")
               (is (= "fbs-posting:P1" (:operation details)))
               (is (= 1 (:revision details)))
               (is (= "Accepted as proposed" (:how details)))

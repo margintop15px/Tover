@@ -257,7 +257,7 @@ class OperationsWorkbench extends InventoryWorkbench {
         element('td', { textContent: formatDate(revision.recordedAt) }),
         element('td', { textContent: revision.actor }),
         element('td', { textContent: formatDate(revision.occurredAt) }),
-        element('td', {}, ...revision.facts.map(fact => element('div', { textContent: fact }))),
+        element('td', {}, ...(revision.facts.length ? revision.facts : ['—']).map(fact => element('div', { textContent: fact }))),
         element('td', { textContent: revision.reason }))))));
     return true;
   }
@@ -265,15 +265,13 @@ class OperationsWorkbench extends InventoryWorkbench {
   // revisions. The server sends it translated and without buyer data.
   provenanceNodes(details) {
     if (!details) return [];
-    const later = details.later.length
-      ? details.later.map(({ revision, observedAt, status }) => [revision, observedAt && formatDate(observedAt), status].filter(Boolean).join(' · '))
-      : [t('None')];
+    // The Source column names the connection; rows with nothing to say are left out.
+    const later = details.later.map(({ revision, observedAt, status }) => [revision, observedAt && formatDate(observedAt), status].filter(Boolean).join(' · '));
     const rows = [
-      ['Source', [details.source]], ['Source operation', [details.operation]], ['Source revision', [String(details.revision)]],
+      ['Source operation', [details.operation]], ['Source revision', [String(details.revision)]],
       ['Accepted by', [`${details.acceptedBy} · ${details.how}`]], ['Accepted at', [formatDate(details.acceptedAt)]],
-      ['Mappings', details.lines.length ? details.lines : [t('None')]], ['Later source revisions', later],
-      ['Pending proposal', [details.pending ?? t('None')]],
-    ];
+      ['Mappings', details.lines], ['Later source revisions', later], ['Pending proposal', details.pending ? [details.pending] : []],
+    ].filter(([, values]) => values.length);
     return [element('dl', { className: 'operations-provenance' },
       ...rows.flatMap(([label, values]) => [element('dt', { textContent: t(label) }), element('dd', {}, ...values.map(value => element('div', { textContent: value })))]))];
   }
