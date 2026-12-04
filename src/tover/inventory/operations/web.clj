@@ -162,7 +162,7 @@
 
 
 (def ^:private line-columns
-  ["product" "item" "article" "unit" "warehouse" "quantity" "price" "actions"])
+  ["product" "item" "article" "barcodes" "unit" "warehouse" "quantity" "price" "actions"])
 
 
 (def ^:private finding-column
@@ -333,6 +333,7 @@
                           out?        (or pair? (= "input" (:side line)))
                           in?         (= "output" (:side line))
                           about       [{:value (or (:article i) (:article line) "") :readOnly true}
+                                       {:value (or (get-in ctx [:codes (:stock-item-id line)]) (some->> (:barcodes line) seq (str/join ", ")) "") :readOnly true}
                                        {:value (or (i18n/unit-label (:unit i)) (:unit i) "") :readOnly true}]
                           units       (fn [cell sign] (if money?
                                                         {:value (money (when (and q p) (* q p)) currency) :readOnly true :className "inventory-cell-number"}
@@ -394,7 +395,7 @@
                                                        :placeholder (str "+ " (i18n/t (case side "input" "Add input" "output" "Add output" "Add line")))}]
                                                      (repeat (dec (count line-columns)) ro)))
                                      :new-line? true)))))
-        rows      (cond payment? [(line-row "" nil [ro ro ro ro ro
+        rows      (cond payment? [(line-row "" nil [ro ro ro ro ro ro
                                                     {:value  (or amount "")    :display (payment-amount (decimal amount) currency)
                                                      :editor {:type "decimal"} :target  (target "amount") :className "inventory-cell-number"}
                                                     ro ro])]
@@ -423,6 +424,7 @@
                               (thumb ctx line {:value (get-in label [:product (:product-id i)] "")})
                               {:value (or (:variant-label i) "")}
                               {:value (or (:article i) "")}
+                              {:value (get-in ctx [:codes (:stock-item-id line)] "")}
                               {:value (or (i18n/unit-label (:unit i)) (:unit i) "")}
                               {:value (get-in label [:warehouse (:warehouse-id line)] "")}
                               (cond-> {:className "inventory-cell-number"
@@ -494,9 +496,12 @@
                      struck? (into [] (remove :new-line?))
                      (and entry op (not struck?)) (#(compared % (render base) shared (cond-> fixed (not= "payment" kind) inc))))
         do-action  (fn [type label icon & [more]] (merge source {:type type :kind kind :group gid :label label :icon icon} more))
+        ;; Revisions open from the left, as the stock table opens an item's history: from the first column in read
+        ;; mode, from the Type cell in Preview, whose first column holds the selection.
+        history    (when op [{:type  "item-history" :id gid :row (:id (peek rows))
+                              :label (i18n/t (if (contains? (:provenance ctx) gid) "Revisions and source" "Revisions"))}])
+        expand     (if history {:value "" :actions history} {:value "" :readOnly true})
         actions    (cond-> []
-                     op (conj {:type  "item-history" :id gid :row (:id (peek rows))
-                               :label (i18n/t (if (contains? (:provenance ctx) gid) "Revisions and source" "Revisions"))})
                      (and preview? entry) (conj (do-action "operation-discard" (i18n/t "Discard pending changes") "🗑"))
                      (not (or preview? cancelled?)) (conj {:type "stock-edit" :id gid :label (i18n/t "Edit") :icon "✎"})
                      (not (or preview? (and entry (nil? op) (re-find #"^(?:import|move):" (str entry-id))))) (conj (do-action "operation-copy" (i18n/t "Copy") "⧉" {:source (if (and entry (not struck?)) entry-id (:record-revision-id op))}))
@@ -510,7 +515,9 @@
                  struck? (add-class "operations-cancelled")
                  (and entry op) (update-in [:cells fixed] add-class "stock-cell-pending")
                  suffix (update-in [:cells fixed] #(assoc % :display (str (web/cell-text %) " " suffix)))
-                 (zero? index) (update-in [:cells end] #(-> % (assoc :actions (into (vec (:actions %)) actions)) (dissoc :readOnly))))))
+                 (zero? index) (update-in [:cells end] #(-> % (assoc :actions (into (vec (:actions %)) actions)) (dissoc :readOnly)))
+                 (and preview? history (zero? index)) (update-in [:cells fixed] #(-> % (assoc :actions history) (dissoc :readOnly)))
+                 (not preview?) (update :cells #(into [(if (zero? index) expand {:value "" :readOnly true})] %)))))
            rows))))
 
 
@@ -570,14 +577,14 @@
 
 
 (def ^:private column-labels
-  {"select"   ""         "actions"      ""        "kind"         "Type"         "occurred-at" "Occurred at" "supplier" "Supplier"   "store"  "Store"  "reason" "Reason" "product" "Product" "item" "Stock item"
-   "article"  "Article"  "unit"         "Unit"    "warehouse"    "Warehouse"    "quantity"    "Quantity"    "price"    "Unit price" "source" "Source"
-   "ozon-sku" "Ozon SKU" "ozon-barcode" "Barcode" "ozon-article" "Ozon article" "ozon-name"   "Ozon name"})
+  {"select"   ""         "expand"       ""             "barcodes"     "Barcodes"     "actions"   ""          "kind"  "Type"       "occurred-at" "Occurred at" "supplier" "Supplier" "store" "Store" "reason" "Reason" "product" "Product" "item" "Stock item"
+   "article"  "Article"  "unit"         "Unit"         "warehouse"    "Warehouse"    "quantity"  "Quantity"  "price" "Unit price" "source"      "Source"
+   "ozon-sku" "Ozon SKU" "ozon-barcode" "Ozon barcode" "ozon-article" "Ozon article" "ozon-name" "Ozon name"})
 
 
 (def ^:private column-widths
-  {"select"   40  "actions" 130 "kind"   150 "occurred-at" 180 "supplier"     150 "store"        140 "reason"    150 "product" 220 "item" 140 "article" 110 "unit" 90 "warehouse" 140
-   "quantity" 130 "price"   140 "source" 150 "ozon-sku"    120 "ozon-barcode" 140 "ozon-article" 140 "ozon-name" 220})
+  {"select"   40  "expand" 36  "barcodes" 160 "actions"  130 "kind"         150 "occurred-at"  180 "supplier"  150 "store" 140 "reason" 150 "product" 220 "item" 140 "article" 110 "unit" 90 "warehouse" 140
+   "quantity" 130 "price"  140 "source"   150 "ozon-sku" 120 "ozon-barcode" 140 "ozon-article" 140 "ozon-name" 220})
 
 
 ;; Imported operations (board chapter 45 slice 5)
@@ -699,9 +706,9 @@
 
 (defn- decorate
   "An operation's rows with the source cell after its kind."
-  {:malli/schema [:=> [:cat [:sequential :map] [:maybe :map] :boolean] [:vector :map]]}
-  [rows badge preview?]
-  (let [at (if preview? 2 1)]
+  {:malli/schema [:=> [:cat [:sequential :map] [:maybe :map]] [:vector :map]]}
+  [rows badge]
+  (let [at 2]
     (mapv (fn [row] (update row :cells #(vec (concat (subvec (vec %) 0 at) [(source-cell badge)] (subvec (vec %) at))))) rows)))
 
 
@@ -738,6 +745,7 @@
   (let [origin    (by :record-id provenance)
         ctx       {:catalogue catalogue :currency currency             :label   (names catalogue)      :actors actors :provenance origin
                    :images    images :listings    listings
+                   :codes     (update-vals (group-by :stock-item-id (:barcodes catalogue)) #(str/join ", " (sort (map :barcode %))))
                    :sources   sources :moves      (by :entry-id moves) :imports (by :entry-id imports)
                    :by-name   {:product   (acceptance/name-index (:products catalogue) :product-id)
                                :warehouse (acceptance/name-index (:warehouses catalogue) :warehouse-id)}}
@@ -747,7 +755,7 @@
         source    (when sources? source)
         mine      (filter #(or (contains? (set operation-kinds) (:kind %)) (and sources? (fix? %))) pending)
         ozon?     (and sources? preview?)
-        heads     (concat (if preview? (take 2 group-columns) [(second group-columns)]) (when sources? extra-columns) (drop 2 group-columns))
+        heads     (concat (if preview? (take 2 group-columns) ["expand" (second group-columns)]) (when sources? extra-columns) (drop 2 group-columns))
         keys      (vec (concat heads (if ozon? (concat (pop line-columns) ozon-columns [(peek line-columns)]) line-columns)))
         shared    (count heads)
         badge     (fn [{:keys [gid entry]}]
@@ -758,7 +766,7 @@
         blocks    (arrange (for [g     (groups mine accepted below editing preview?)
                                  :let  [b (when sources? (badge g))]
                                  :when (of-source b)]
-                             (cond-> (group ctx g preview? money?) sources? (decorate b preview?) ozon? (with-listing listings)))
+                             (cond-> (group ctx g preview? money?) sources? (decorate b) ozon? (with-listing listings)))
                            keys view)
         ;; In Preview the page's selection check marks problems of the selected rows instead (Marketplace 7), stock
         ;; included. A field conflict across pending entries still marks every row; a name shared by several lines or
@@ -804,7 +812,7 @@
      :provenance     (into {} (for [op accepted :let [row (origin (:record-id op))] :when row] [(:record-id op) (provenance-details ctx row)]))
      :findingColumns finding-column
      :columns        (mapv (fn [k] (cond-> {:key k :label (i18n/t (if (and money? (= "quantity" k)) "Amount" (column-labels k))) :width (column-widths k)}
-                                     (not (#{"select" "actions"} k)) (assoc :sortKey k :filterKey k)
+                                     (not (#{"select" "expand" "actions"} k)) (assoc :sortKey k :filterKey k)
                                      (#{"kind" "item"} k) (assoc :required true)
                                      (= "kind" k) (assoc :fixed true)))
                            keys)

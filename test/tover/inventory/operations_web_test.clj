@@ -83,8 +83,20 @@
     (testing "normal mode is read-only; an accepted operation offers Edit, Copy, Cancel and its revisions"
       (let [model (grid false)]
         (is (not-any? #(or (:editor %) (:target %)) (mapcat :cells (:rows model))))
-        (is (= [["item-history" "stock-edit" "operation-copy" "operation-cancel"]] (map #(some->> % :actions seq (map :type)) (map (comp last :cells) (:rows model)))))
+        (is (= [["stock-edit" "operation-copy" "operation-cancel"]] (map #(some->> % :actions seq (map :type)) (map (comp last :cells) (:rows model)))))
+        (is (= [["item-history"]] (map #(some->> % :actions seq (map :type)) (map (comp first :cells) (:rows model))))
+            "revisions open from the first column, as on the stock table")
         (is (= ["Sale" "Web shop" "3"] (map #(column model "s|0" %) ["kind" "store" "quantity"])))))))
+
+
+(deftest lines-show-their-stock-item-barcodes-read-only
+  (let [coded   (assoc catalogue :barcodes [{:stock-item-id "tee-m" :barcode "4600000000024"}
+                                            {:stock-item-id "tee-m" :barcode "4600000000017"}])
+        preview (shown {:preview? true :editing ["s"] :catalogue coded})
+        read    (shown {:catalogue coded})]
+    (is (= ["4600000000017, 4600000000024" "4600000000017, 4600000000024"] (map #(column preview % "barcodes") ["p|p-0" "s|s#1-0"])))
+    (is (not-any? :editor (keep #(cell-at preview % "barcodes") ["p|p-0" "s|s#1-0"])))
+    (is (= "4600000000017, 4600000000024" (column read "s|0" "barcodes")))))
 
 
 (deftest money-mode-shows-amounts-in-place-of-quantities
@@ -314,7 +326,8 @@
 (defn- labels
   {:malli/schema [:=> [:cat :map] [:sequential :any]]}
   [model]
-  (map :label (:actions (last (:cells (first (:rows model)))))))
+  (let [cells (:cells (first (:rows model)))]
+    (map :label (mapcat :actions (cons (some #(when (= "item-history" (:type (first (:actions %)))) %) (butlast cells)) [(last cells)])))))
 
 
 (def sale (first accepted))
@@ -343,7 +356,7 @@
     (is (= ["3" "2"] ((juxt :before :value) (cell model "s|s#1-0" "quantity"))))
     (is (nil? (:before (cell model "s|s#1-0" "price"))) "150 is 150.00")
     (is (re-find #"stock-cell-pending" (:className (cell model "s|e-1" "item"))) "an added line")
-    (is (= ["Remove line" "Revisions" "Discard pending changes"] (labels model)))
+    (is (= ["Revisions" "Remove line" "Discard pending changes"] (labels model)))
     (is (= "e" (get-in model [:rows 0 :cells 0 :selection :id]))))
   (testing "outside Preview it is in the operation's place, read-only"
     (let [model (amended edited sale :findings [{:entry-id "e" :line-id "s#1-0" :field :quantity :code :insufficient-stock :level :warning}])]
@@ -470,7 +483,7 @@
 
 (deftest no-next-step-column
   (testing "Marketplace 7 · an imported operation is an ordinary row: its connection badge, no next step and no decision groups"
-    (is (= ["kind" "source" "occurred-at" "supplier" "store" "reason" "product"] (take 7 (map :key (:columns (connected {}))))))
+    (is (= ["expand" "kind" "source" "occurred-at" "supplier" "store" "reason" "product"] (take 8 (map :key (:columns (connected {}))))))
     (is (= ["select" "kind" "source" "occurred-at"] (take 4 (map :key (:columns (connected {:preview? true}))))))
     (is (not-any? #{"next-step"} (map :key (:columns (connected {:source "imported"})))))
     (is (not-any? :header (:rows (connected {:source "imported"}))))
@@ -516,8 +529,9 @@
 
 
 (deftest the-table-is-unchanged-without-connections
-  (is (= ["kind" "occurred-at" "supplier" "store" "reason" "product" "item" "article" "unit" "warehouse" "quantity" "price" "actions"]
+  (is (= ["expand" "kind" "occurred-at" "supplier" "store" "reason" "product" "item" "article" "barcodes" "unit" "warehouse" "quantity" "price" "actions"]
          (map :key (:columns (grid false)))))
+  (is (= "select" (:key (first (:columns (shown {:preview? true}))))) "Preview has the selection column first, as on the stock table")
   (is (nil? (:imported (grid false)))))
 
 
@@ -562,7 +576,7 @@
     (is (every? :readOnly (map #(cell-at model row %) keys)))
     (is (= ["" "" "" ""] (map #(column model "p|p-0" %) keys)) "a member's row has none")
     (is (= ["ozon-sku" "ozon-barcode" "ozon-article" "ozon-name" "actions"] (take-last 5 (map :key (:columns model)))))
-    (is (= ["Ozon SKU" "Barcode" "Ozon article" "Ozon name"] (map #(some (fn [c] (when (= % (:key c)) (:label c))) (:columns model)) keys)))
+    (is (= ["Ozon SKU" "Ozon barcode" "Ozon article" "Ozon name"] (map #(some (fn [c] (when (= % (:key c)) (:label c))) (:columns model)) keys)))
     (is (= "F-1" (column model row "article")) "an unresolved line shows the Ozon article")
     (is (not-any? #{"ozon-sku"} (map :key (:columns (grid false)))) "no connection, no Ozon columns")))
 
