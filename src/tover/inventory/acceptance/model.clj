@@ -497,17 +497,22 @@
                                         (when-not ordered? (ties usable))
                                         (changes/problems facts usable changes after))))
         ;; A balance below zero never blocks acceptance; the member is told about it, on the selected line that
-        ;; takes it there (else one on that stock, else the first entry).
-        warnings (vec (when-let [{:keys [stock-item-id warehouse-id occurred-at]} (:error after)]
-                        (let [step     (some #(when (neg? (:balance-after % 0)) %) (:steps after))
-                              record   (some #(when (= (:record-revision-id step) (:record-revision-id %)) %) (:records proposed))
+        ;; takes it there (else one on that stock, else the first entry). Only stock the selection touches counts:
+        ;; accepted history already below zero elsewhere is not this submit's warning.
+        touched  (set pairs)
+        step     (some #(when (and (neg? (:balance-after % 0)) (touched [(:stock-item-id %) (:warehouse-id %)])) %) (:steps after))
+        warnings (vec (when step
+                        (let [{:keys [stock-item-id warehouse-id]} step
+                              occurred-at (some #(when (= (:record-revision-id step) (:record-revision-id %)) (:occurred-at %))
+                                                (concat (:records proposed) (:records history)))
+                              record (some #(when (= (:record-revision-id step) (:record-revision-id %)) %) (:records proposed))
                               entry-id (some #(when (= (:record-id record) (get-in % [:target :record-id] (:entry-id %))) (:entry-id %)) picked)
-                              pair?    #(= [stock-item-id warehouse-id] [(:stock-item-id %) (:warehouse-id %)])
+                              pair? #(= [stock-item-id warehouse-id] [(:stock-item-id %) (:warehouse-id %)])
                               ;; `tentative` numbers a record's lines in the order of the entry's expanded lines; a
                               ;; line that does not hold the pair is not trusted, and the warning marks the entry.
-                              line     (if entry-id
-                                         (some-> (nth (filter #(= entry-id (:entry-id %)) usable) (:position step) nil) (#(when (pair? %) %)))
-                                         (some #(when (pair? %) %) usable))]
+                              line (if entry-id
+                                     (some-> (nth (filter #(= entry-id (:entry-id %)) usable) (:position step) nil) (#(when (pair? %) %)))
+                                     (some #(when (pair? %) %) usable))]
                           [{:entry-id      (or entry-id (:entry-id line) (first order)) :line-id (:line-id line) :code :negative-balance
                             :stock-item-id stock-item-id :warehouse-id warehouse-id :occurred-at occurred-at}])))]
     {:valid?        (and (empty? problems) (seq selection) (= (set order) (set (map :entry-id selection))))

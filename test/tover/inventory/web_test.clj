@@ -428,7 +428,12 @@
   (is (= {"o" "Opening · T-shirt / M · Main · 5" "c" "Correction · T-shirt / M"}
          (web/entry-names [{:entry-id "o" :kind "opening" :lines [{:stock-item-id "tee-m" :warehouse-id "main" :quantity 5}]}
                            {:entry-id "c" :kind "correction" :lines [] :changes [{:stock-item-id "tee-m" :archive true}]}]
-                          {"tee-m" "T-shirt / M"} {"main" "Main"}))))
+                          {"tee-m" "T-shirt / M"} {"main" "Main"})))
+  (testing "a line of an item still to be created names its product and variant"
+    (is (= {"n" "Opening · bumba / dildo · Main · 10" "v" "Opening · T-shirt / L · Main · 2"}
+           (web/entry-names [{:entry-id "n" :kind "opening" :lines [{:product-name "bumba" :variant-label "dildo" :warehouse-id "main" :quantity 10}]}
+                             {:entry-id "v" :kind "opening" :lines [{:product-id "tee" :variant-label "L" :warehouse-id "main" :quantity 2}]}]
+                            {"tee" "T-shirt"} {"main" "Main"})))))
 
 
 ;; 18 / 19 · Pending purchases and sales show on the stock table

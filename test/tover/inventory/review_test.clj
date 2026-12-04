@@ -461,6 +461,19 @@
       (is (= [{:code :negative-balance :entry-id "s" :line-id "s-0"}] (map #(select-keys % [:code :entry-id :line-id]) (:warnings result)))))))
 
 
+(deftest stock-already-below-zero-elsewhere-is-not-this-submits-warning
+  (let [history (-> opened-5
+                    (update :records conj {:record-revision-id "s#1"    :record-id "s" :revision  1     :acceptance-id "a"      :kind "sale"
+                                           :occurred-at        (day 10) :sequence  0   :cancelled false :recorded-at   (day 10)})
+                    (update :lines conj {:record-line-id "s#1/0" :record-revision-id "s#1" :position 0 :stock-item-id "tee-m"
+                                         :warehouse-id   "main"  :quantity-change    -8}))
+        more    (assoc suppliers :history history :warehouses (conj (:warehouses catalogue) {:warehouse-id "back" :name "Back" :status "active" :revision 1}))]
+    (is (= #{} (warned (review (facts [(operation "purchase" "p" {:supplier-id "tex"} {:stock-item-id "tee-m" :warehouse-id "back" :unit-cost "1.00"})] more) "p")))
+        "accepted history below zero on another warehouse")
+    (is (= #{:negative-balance} (warned (review (facts [(operation "sale" "n" {} {:stock-item-id "tee-m" :quantity 1})] more) "n")))
+        "a submit on that stock is still told")))
+
+
 (deftest backdated-sale-breaks-a-later-one
   (let [history (-> opened-5
                     (update :records conj {:record-revision-id "s#1"    :record-id "s" :revision  1     :acceptance-id "a"      :kind "sale"

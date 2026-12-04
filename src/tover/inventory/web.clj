@@ -310,13 +310,16 @@
 
 (defn entry-names
   "A member-readable name per pending entry: kind, then the item, warehouse and quantity of its first line or change.
-  The quantity tells apart tied entries on one item and warehouse."
+  The quantity tells apart tied entries on one item and warehouse. A line of an item still to be created names its
+  product (by name, or by id through `item`) and variant."
   {:malli/schema [:=> [:cat [:sequential :map] :map :map] :map]}
   [entries item warehouse]
   (into {} (for [{:keys [entry-id kind lines changes]} entries
-                 :let [{:keys [stock-item-id warehouse-id quantity]} (or (first lines) (first changes))]]
+                 :let [{:keys [stock-item-id product-id product-name variant-label warehouse-id quantity]} (or (first lines) (first changes))
+                       named (or (some-> stock-item-id item)
+                                 (not-empty (str/join " / " (remove str/blank? [(or product-name (some-> product-id item)) variant-label]))))]]
              [entry-id (str/join " · " (remove str/blank? [(kind-label (or kind "opening") nil)
-                                                           (some-> stock-item-id item) (some-> warehouse-id warehouse) (some-> quantity str)]))])))
+                                                           named (some-> warehouse-id warehouse) (some-> quantity str)]))])))
 
 
 (def ^:private problem-text
@@ -618,7 +621,7 @@
                               [stock-item-id (str name (when (not-empty variant-label) (str " / " variant-label)))]))
         warehouse-names (into {} (map (juxt :id :name)) warehouses)
         names {:warehouse warehouse-names :product (into {} (map (juxt :product-id :name)) products) :item item-names
-               :entry     (entry-names entries item-names warehouse-names)}
+               :entry     (entry-names entries (merge (into {} (map (juxt :product-id :name)) products) item-names) warehouse-names)}
         rows (mark-findings (vec (map-indexed #(assoc %2 :rowIndex %1 :groupIndex %1 :groupId (:id %2)) (apply concat built)))
                             column-keys
                             ;; What blocks review marks its cell too, so a refused Submit points at what to fill in.
@@ -861,7 +864,8 @@
   {:malli/schema [:=> [:cat :map [:sequential :map]] :map]}
   [{:keys [products stock-items warehouses]} registrations]
   (let [names (into {} (map (juxt :product-id :name)) products)]
-    (merge (into {} (map (juxt :warehouse-id :name)) warehouses)
+    (merge names
+           (into {} (map (juxt :warehouse-id :name)) warehouses)
            (into {} (map (fn [{:keys [stock-item-id product-id variant-label]}]
                            [stock-item-id (str (names product-id) (when (not-empty variant-label) (str " / " variant-label)))]))
                  stock-items)
