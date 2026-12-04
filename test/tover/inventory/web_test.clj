@@ -377,12 +377,21 @@
                                                   {:entry-id "c" :line-id nil :stock-item-id "tee-m" :field :unit :code :unit-locked :level :error}
                                                   {:entry-id "c"                    :line-id nil :stock-item-id "tee-m" :field :status :code :archive-blocked :level :error
                                                    :related  {:warehouse-id "main"}}]})]
-    (is (= "stock-finding-warning" (marked (column model "tee-m" "shop"))))
-    (is (re-find #"Exceeds available stock" (:title (column model "tee-m" "shop"))))
+    (is (nil? (marked (column model "tee-m" "shop"))) "stock checks count pending work, so only Preview shows them")
     (is (= "stock-finding-error" (marked (column model "tee-m" "unit"))))
     (is (re-find #"Cannot archive: stock in Main" (:title (column model "tee-m" "item"))))
     (is (re-find #"stock-row-error" (:className (column model "tee-m" "item"))) "the row shows its highest level")
     (is (nil? (marked (column model "tee-m" "article"))) "unaffected cells stay plain")))
+
+
+(deftest stock-findings-show-only-in-preview
+  (let [sale    [{:entry-id "o" :revision 1 :kind "opening" :lines [{:line-id "l" :stock-item-id "tee-m" :warehouse-id "shop" :quantity 2}]}]
+        finding [{:entry-id "o" :line-id "l" :field :quantity :code :insufficient-stock :level :warning}]
+        grid    #(web/stock-grid counted {:mode "units" :scope % :entries sale :findings finding})]
+    (is (nil? (marked (column (grid nil) "tee-m" "shop"))))
+    (let [cell (column (grid {:pending true}) "tee-m" "shop")]
+      (is (= "stock-finding-warning" (marked cell)))
+      (is (re-find #"Exceeds available stock" (:title cell))))))
 
 
 (deftest findings-on-new-rows-name-the-related-record

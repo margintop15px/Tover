@@ -625,8 +625,10 @@
         rows (mark-findings (vec (map-indexed #(assoc %2 :rowIndex %1 :groupIndex %1 :groupId (:id %2)) (apply concat built)))
                             column-keys
                             ;; What blocks review marks its cell too, so a refused Submit points at what to fill in.
-                            (concat findings (for [{:keys [entry-id blockers]} entries b blockers :when (:line-id b)]
-                                               (assoc b :entry-id entry-id :level :error)))
+                            ;; Stock checks count work not yet accepted, so only Preview, where it is submitted, shows them.
+                            (concat (cond->> findings (not preview?) (remove (comp #{:insufficient-stock} :code)))
+                                    (for [{:keys [entry-id blockers]} entries b blockers :when (:line-id b)]
+                                      (assoc b :entry-id entry-id :level :error)))
                             row-of names)
         merges (second (reduce (fn [[start acc] group]
                                  [(+ start (count group))
