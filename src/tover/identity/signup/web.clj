@@ -23,6 +23,8 @@
   [:div
    [:p (or message (i18n/t "If confirmation is needed and the message can be sent, follow the link in your email."))]
    (when-not (str/blank? email) [:p (i18n/t "Email entered: {email}" {:email email})])
+   ;; Same for every address, so it reveals nothing about which accounts exist.
+   [:p (i18n/t "No email after a few minutes? Check that this is the address you signed up with and look in spam. Some temporary email services do not receive our messages.")]
    (form request (bel/action-url :tover.identity.resend.web/resend) (i18n/t "Resend confirmation email")
          [:input {:type "hidden" :name "email" :value (or email "")}])
    [:p [:a {:href "/auth/signup"} (i18n/t "Use another email")] " · "

@@ -241,6 +241,7 @@
             again   (answers)]
         (is (= 1 (count first?) (count again)))
         (is (str/includes? (:body (first first?)) "If confirmation is needed and the message can be sent"))
+        (is (str/includes? (:body (first first?)) "Check that this is the address you signed up with"))
         (is (= 429 (:status (first again))))
         (testing "a request over the limit is not sent and the account is unchanged"
           (is (= 2 (count (filter #(= alice (:email %)) (:emails @state)))))
