@@ -43,7 +43,7 @@
 
 
 (defn- check-recovery-email
-  {:malli/schema [:=> [:cat :map :string [:maybe :string] :int] :map]}
+  {:malli/schema [:=> [:cat :map :string [:maybe schema/Hiccup] :int] :map]}
   [request email message status]
   (assoc (shell/page request (i18n/t "Check your email")
                      [:div

@@ -159,7 +159,8 @@
                         i18n/wrap-locale
                         wrap-params
                         (session/wrap-session {:store        session-store :cookie-name "tover-session"
-                                               :cookie-attrs {:http-only true               :same-site :lax :path "/"
+                                               :cookie-attrs {:http-only true :same-site :lax :path "/"
+                                                              :max-age   session-store/ttl-seconds
                                                               :secure    (not development?)}}))
         resources (resource-handler (boolean development?))]
     (-> (fn [request] (or (resources request) (application request)))

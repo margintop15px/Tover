@@ -74,6 +74,10 @@
           (is (nil? (:workspace-id identity))))
         (is (= {:user-id fixtures/owner-id :session-id (:session-id identity)} (select-keys event [:user-id :session-id])))
         (is (= 30 (.toDays (java.time.Duration/between (:authenticated-at event) (:expires-at event)))))
+        (testing "the sign-in survives a browser restart: the cookie lives as long as the session"
+          (let [set-cookie (get-in response [:headers "Set-Cookie"])
+                cookie     (first (filter #(str/starts-with? % "tover-session=") (if (string? set-cookie) [set-cookie] set-cookie)))]
+            (is (str/includes? cookie (str "Max-Age=" session/ttl-seconds)))))
         (testing "a usable sign-in continues without another prompt or fact"
           (let [again ((:request! browser) :get "/auth/login")]
             (is (= 303 (:status again)))

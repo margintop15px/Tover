@@ -106,7 +106,11 @@
    :cofx   [[:profile ::profiles own-profile]]
    :emits  #{::account-language-changed}}
   [{:keys [actor profile]} {:keys [language language-revision]}]
-  (change ::account-language-changed (assoc profile :user-id actor) :language :language-revision language language-revision))
+  ;; Confirmation and recovery emails are rendered by the identity provider from its own copy of the language.
+  ;; The effect is named, not required: tover.identity.provider loads this namespace through the session.
+  (let [plan (change ::account-language-changed (assoc profile :user-id actor) :language :language-revision language language-revision)]
+    (cond-> plan
+      (seq (:events plan)) (assoc :fx [[:tover.identity.provider/update-locale {:user-id actor :locale language}]]))))
 
 
 (defreadmodel my-profile

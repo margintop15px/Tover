@@ -62,12 +62,13 @@
 
 
 (defn delivery-details
-  "Delivery state, kept apart from the offer: retries, reconciliation and the shared resend time."
-  {:malli/schema [:=> [:cat [:maybe status/Delivery] [:fn #(instance? Instant %)]] schema/Hiccup]}
-  [delivery now]
+  "Delivery state, kept apart from the offer: retries, reconciliation and, while the offer is pending, the
+  shared resend time."
+  {:malli/schema [:=> [:cat [:maybe status/Delivery] [:fn #(instance? Instant %)] :boolean] schema/Hiccup]}
+  [delivery now pending?]
   (if-not delivery
     [:span.management-secondary (i18n/t "No delivery requested")]
-    (let [{:keys [problem attempts-remaining next-attempt-at reconcile-by next-resend-at active?]} delivery]
+    (let [{:keys [problem attempts-remaining next-attempt-at reconcile-by next-resend-at]} delivery]
       [:span.management-delivery
        (i18n/t "Delivery: {status}" {:status (i18n/t (get delivery-labels (:status delivery)))})
        (when (= "permanent" problem)
@@ -80,7 +81,7 @@
          [:span.management-secondary (i18n/t "Waiting for the email service until") " " (moment reconcile-by)])
        (when (= "stopped-unconfirmed" (:status delivery))
          [:span.management-secondary (i18n/t "An earlier copy may still arrive. Resending can deliver another copy of the same invitation.")])
-       (when (and (not active?) (.isBefore ^Instant now next-resend-at))
+       (when (and pending? (.isBefore ^Instant now next-resend-at))
          [:span.management-secondary (i18n/t "Resend available at") " " (moment next-resend-at)])])))
 
 
@@ -328,7 +329,7 @@
                  [:span.management-mobile-meta role " · " state]]
                 [:td.management-role role]
                 [:td.management-status state]
-                [:td (delivery-details (:delivery invitation) now)]
+                [:td (delivery-details (:delivery invitation) now (= "pending" (:state invitation)))]
                 (offer-actions request invitation)]))]]
      [:p.management-empty (i18n/t "No invitations yet.")])])
 
@@ -342,7 +343,7 @@
      [:p.management-name (:email offer) " · " (role-label (:role offer)) " · "
       (i18n/t "Invitation: {status}" {:status (offer-label (status/effective-status offer now))})]
      [:p.management-secondary (i18n/t "Expires") " " (moment (:expires-at offer))]
-     (delivery-details (:delivery offer) now)]))
+     (delivery-details (:delivery offer) now (= "pending" (status/effective-status offer now)))]))
 
 
 (defn- attempt

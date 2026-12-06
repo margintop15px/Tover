@@ -85,7 +85,13 @@
                                     {:language "ru" :language-revision 0})]
     (is (= [{:type ::model/account-language-changed :data {:user-id alice :language "ru" :language-revision 1}}]
            (mapv #(select-keys % [:type :data]) events)))
-    (is (= refresh fx))))
+    (is (= [[:tover.identity.provider/update-locale {:user-id alice :locale "ru"}]] fx)
+        "identity emails follow the new language")))
+
+
+(deftest unchanged-language-sends-nothing-to-the-provider
+  (is (= {:events [] :fx []} (decide ::model/change-account-language {:language "ru" :language-revision 1}
+                                     {:language "ru" :language-revision 1}))))
 
 
 (deftest form-for-another-account-is-forbidden

@@ -224,7 +224,8 @@
         (let [again (set (map answer emails))]
           (is (= 1 (count again)))
           (is (= 429 (:status (first again))))
-          (is (str/includes? (:body (first again)) "Try again in 60 seconds.")))))))
+          (is (str/includes? (:body (first again)) "<span data-countdown=\"60\">Too many requests. Try again in 60 seconds.</span>")
+              "the wait counts down in the browser (identity.js)"))))))
 
 
 (deftest a-recovery-service-failure-is-not-shown

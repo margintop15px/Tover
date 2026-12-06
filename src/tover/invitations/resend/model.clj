@@ -49,14 +49,15 @@
     (when-not (= "pending" (status/effective-status offer now))
       (throw (ex-info "Only a pending invitation can be resent." {:type :invitation-not-pending})))
     (cond
+      ;; The cooldown comes first, so a second manager or a stale page sees the next permitted time.
+      (and current (.isBefore ^Instant now (:next-resend-at current)))
+      (throw (ex-info "Wait 60 seconds after the last request before resending." {:type :resend-cooldown :next-resend-at (:next-resend-at current)}))
+
       ;; Queued, sending or scheduled work already handles this offer: report it instead of a parallel request.
       (:active? current) {}
 
       (= "permanent" (:problem current))
       (throw (ex-info "The address was rejected. Check it, then cancel and invite again." {:type :permanent-failure}))
-
-      (and current (.isBefore ^Instant now (:next-resend-at current)))
-      (throw (ex-info "Wait 60 seconds after the last request before resending." {:type :resend-cooldown :next-resend-at (:next-resend-at current)}))
 
       :else
       {:events [{:type ::invitation-resend-requested

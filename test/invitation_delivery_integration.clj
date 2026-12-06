@@ -377,6 +377,28 @@
                                  (:workspace-id owner) (:user-id recipient)])))))
 
 
+(deftest accept-and-cancel-at-the-same-time-have-one-winner
+  ;; 06-7: both decide against the same pending offer; whichever commits first wins, and a cancelled offer
+  ;; never leaves a membership behind.
+  (let [owner     (owner-context)
+        recipient (recipient-context)
+        _         (runtime/execute! owner ::issue/invite-teammate {:command-id "i" :input {:email (:email recipient)}})
+        id        (offer-id (:workspace-id owner) (:email recipient))
+        results   (#'workspace/overlapping
+                    ['tover.invitations.accept.model/accept-workspace-invitation 'tover.invitations.cancel.model/cancel-invitation]
+                    [#(accept! recipient (:workspace-id owner) id)
+                     #(runtime/execute! owner ::cancel/cancel-invitation {:command-id "c" :input {:invitation-id id}})])
+        status    (:status (workspace/admin! ["select status from public.invitations where invitation_id=?" id]))
+        member    (workspace/admin! ["select status from public.memberships where workspace_id=? and user_id=?"
+                                     (:workspace-id owner) (:user-id recipient)])]
+    (is (not-any? #{:workspace-creation-integration/timeout} results))
+    (doseq [result results :when (instance? Exception result)]
+      (is (contains? #{:conflict :invitation-not-pending} (:type (ex-data result)))
+          "the losing action is rejected or retried, never half-applied"))
+    (is (contains? #{"accepted" "revoked"} status))
+    (is (= (= "accepted" status) (= "active" (:status member))))))
+
+
 (deftest removed-member-rejoins-only-through-a-fresh-offer
   (let [owner     (owner-context)
         recipient (recipient-context)
@@ -406,6 +428,10 @@
         team  (runtime/read-model ctx ::team/workspace-team {})]
     (is (= [email] (mapv :email (:invitations team))))
     (is (= 1 (count (:members team))))
+    (is (= :resend-cooldown
+           (:type (workspace/error-data #(runtime/execute! ctx ::resend/resend-invitation {:command-id "r0" :input {:invitation-id id}}))))
+        "within 60 seconds the answer names the next permitted time")
+    (workspace/admin! ["update public.invitation_deliveries set requested_at=now() - interval '61 seconds' where invitation_id=?" id])
     (is (= [] (:event-ids (runtime/execute! ctx ::resend/resend-invitation {:command-id "r1" :input {:invitation-id id}})))
         "queued work answers without a parallel request")
     (workspace/admin! ["update public.invitation_deliveries set delivery_status='submitted', requested_at=now() - interval '61 seconds' where invitation_id=?" id])

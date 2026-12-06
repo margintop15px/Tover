@@ -17,6 +17,19 @@ document.addEventListener('click', event => {
   toggle.parentElement.querySelector('input').type = shown ? 'text' : 'password';
 });
 
+// A rate-limit answer counts down each second, then says the request may be repeated.
+for (const element of document.querySelectorAll('[data-countdown]')) {
+  let seconds = Number(element.dataset.countdown);
+  const translate = (key, parameters) => (window.toverTranslate ?? (k => k))(key, parameters);
+  const timer = setInterval(() => {
+    seconds -= 1;
+    element.textContent = seconds > 0
+      ? translate('Too many requests. Try again in {seconds} seconds.', { seconds })
+      : translate('You can try again now.');
+    if (seconds <= 0) clearInterval(timer);
+  }, 1000);
+}
+
 if (csrf) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {

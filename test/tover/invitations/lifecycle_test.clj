@@ -121,8 +121,10 @@
 
 
 (deftest two-managers-race
-  ;; The second request sees the first one's queued work and adds nothing.
-  (is (= [] (events (resend {:delivery (assoc last-request :delivery-status "queued" :attempts 0 :requested-at now)})))))
+  ;; The second request sees the first one's queued work and its next permitted time; it adds nothing.
+  (let [data (error-data #(resend {:delivery (assoc last-request :delivery-status "queued" :attempts 0 :requested-at now)}))]
+    (is (= :resend-cooldown (:type data)))
+    (is (= (.plus now (Duration/ofSeconds 60)) (:next-resend-at data)))))
 
 
 (deftest a-new-explicit-cycle-follows-exhausted-retries

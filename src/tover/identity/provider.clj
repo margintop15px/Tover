@@ -8,7 +8,7 @@
   Bel effects (`runtime/effect!`):
   - Credential effects take or return secrets: ::sign-up ::sign-in ::verify ::set-password. Run them only with
     `call!` from an action; never list them in a command's :fx (fx input and outcomes are journaled).
-  - Plain effects are safe in :fx with :then/:catch: ::resend ::recover ::sign-out. When run from :fx a
+  - Plain effects are safe in :fx with :then/:catch: ::resend ::recover ::sign-out ::update-locale. When run from :fx a
     provider failure is rethrown with :type :temporary, :permanent or :uncertain (the runtime's problem types)."
   (:require
     [bel.runtime :as runtime]
@@ -327,6 +327,15 @@
   (user (call provider {:path "/user" :method :put :token access-token :body {:password password}})))
 
 
+(defn update-locale!
+  "Save the account language where the provider's email templates read it (`user_metadata.locale`). The
+  provider merges metadata keys, so nothing else changes."
+  {:malli/schema [:=> [:cat Provider :uuid [:enum "en" "ru"]] :map]}
+  [provider user-id locale]
+  (call provider {:path (str "/admin/users/" user-id) :method :put :admin? true :body {:user_metadata {:locale locale}}})
+  {})
+
+
 (defn sign-out!
   "End provider sessions: `local` this one, `others` every other one of the user, `global` all."
   {:malli/schema [:=> [:cat Provider :string [:enum "local" "others" "global"]] :map]}
@@ -448,3 +457,9 @@
   ;; Input {:session-id uuid :scope "local"|"others"|"global"} (or :session-key in a direct call).
   [_ context {:keys [scope] :or {scope "local"} :as input}]
   (outcome context #(sign-out! (provider! context) (:access-token (session-tokens context input)) scope)))
+
+
+(defmethod runtime/effect! ::update-locale
+  ;; Input {:user-id uuid :locale "en"|"ru"}.
+  [_ context {:keys [user-id locale]}]
+  (outcome context #(update-locale! (provider! context) user-id locale)))

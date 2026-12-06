@@ -323,67 +323,74 @@
   {:request!
    (fn [{:keys [method path query body token] :or {method :post}}]
      (locking state
-       (let [db (:db @state)]
-         (case [method path]
-           [:post "/signup"]
-           (do (when (find-user db (:email body)) (provider/fail! :email-exists 422 false))
-               (let [id    (UUID/randomUUID)
-                     email (str/lower-case (str/trim (:email body)))
-                     user  (cond-> {:id id :email email :password (:password body)}
-                             (get-in body [:data :locale]) (assoc :locale (get-in body [:data :locale])))]
+       (let [db       (:db @state)
+             admin-id (when (= :put method) (second (re-matches #"/admin/users/(.+)" path)))]
+         (if admin-id
+           (let [user-id (UUID/fromString admin-id)]
+             (when-not (get-in db [:auth.users user-id]) (provider/fail! :user-not-found 404 false))
+             (when-let [locale (get-in body [:user_metadata :locale])]
+               (swap! state assoc-in [:db :auth.users user-id :locale] locale))
+             (user-body (get-in @state [:db :auth.users user-id])))
+           (case [method path]
+             [:post "/signup"]
+             (do (when (find-user db (:email body)) (provider/fail! :email-exists 422 false))
+                 (let [id    (UUID/randomUUID)
+                       email (str/lower-case (str/trim (:email body)))
+                       user  (cond-> {:id id :email email :password (:password body)}
+                               (get-in body [:data :locale]) (assoc :locale (get-in body [:data :locale])))]
                  ;; The database triggers create the profile, starting from the signup language.
-                 (swap! state #(-> %
-                                   (assoc-in [:db :auth.users id] user)
-                                   (assoc-in [:db :profiles id]
-                                             (cond-> {:user_id id :name_revision 0 :language_revision 0}
-                                               (:locale user) (assoc :language (:locale user))))))
-                 (queue! state :signup email query)
-                 (user-body user)))
+                   (swap! state #(-> %
+                                     (assoc-in [:db :auth.users id] user)
+                                     (assoc-in [:db :profiles id]
+                                               (cond-> {:user_id id :name_revision 0 :language_revision 0}
+                                                 (:locale user) (assoc :language (:locale user))))))
+                   (queue! state :signup email query)
+                   (user-body user)))
 
-           [:post "/token"]
-           (if (= "refresh_token" (:grant_type query))
-             (let [[access {:keys [user-id]}] (some #(when (= (:refresh_token body) (:refresh-token (val %))) %) (:tokens @state))]
-               (when-not user-id (provider/fail! :invalid-refresh-token 400 false))
-               (swap! state update :tokens dissoc access)
-               (issue! state user-id))
+             [:post "/token"]
+             (if (= "refresh_token" (:grant_type query))
+               (let [[access {:keys [user-id]}] (some #(when (= (:refresh_token body) (:refresh-token (val %))) %) (:tokens @state))]
+                 (when-not user-id (provider/fail! :invalid-refresh-token 400 false))
+                 (swap! state update :tokens dissoc access)
+                 (issue! state user-id))
+               (let [user (find-user db (:email body))]
+                 (when-not (and user (= (:password body) (:password user))) (provider/fail! :invalid-credentials 400 false))
+                 (when-not (:email_confirmed_at user) (provider/fail! :email-not-confirmed 400 false))
+                 (issue! state (:id user))))
+
+             [:post "/verify"]
+             (let [email (some #(when (and (= (:token_hash body) (:token-hash %)) (= (:type body) (name (:type %)))) %) (:emails @state))
+                   user  (when email (find-user db (:email email)))]
+               (when-not user (provider/fail! :verification-expired 403 false))
+               (swap! state #(-> %
+                                 (update :emails (fn [emails] (filterv (fn [e] (not= (:token-hash e) (:token_hash body))) emails)))
+                                 (update-in [:db :auth.users (:id user) :email_confirmed_at] (fnil identity (Instant/now)))))
+               (issue! state (:id user)))
+
+             [:post "/resend"]
              (let [user (find-user db (:email body))]
-               (when-not (and user (= (:password body) (:password user))) (provider/fail! :invalid-credentials 400 false))
-               (when-not (:email_confirmed_at user) (provider/fail! :email-not-confirmed 400 false))
-               (issue! state (:id user))))
-
-           [:post "/verify"]
-           (let [email (some #(when (and (= (:token_hash body) (:token-hash %)) (= (:type body) (name (:type %)))) %) (:emails @state))
-                 user  (when email (find-user db (:email email)))]
-             (when-not user (provider/fail! :verification-expired 403 false))
-             (swap! state #(-> %
-                               (update :emails (fn [emails] (filterv (fn [e] (not= (:token-hash e) (:token_hash body))) emails)))
-                               (update-in [:db :auth.users (:id user) :email_confirmed_at] (fnil identity (Instant/now)))))
-             (issue! state (:id user)))
-
-           [:post "/resend"]
-           (let [user (find-user db (:email body))]
-             (when (and user (not (:email_confirmed_at user))) (queue! state :signup (:email user) query))
-             {})
-
-           [:post "/recover"]
-           (do (when-let [user (find-user db (:email body))] (queue! state :recovery (:email user) query))
+               (when (and user (not (:email_confirmed_at user))) (queue! state :signup (:email user) query))
                {})
 
-           [:put "/user"]
-           (let [user-id (token-user! state token)]
-             (when (:password body) (swap! state assoc-in [:db :auth.users user-id :password] (:password body)))
-             (user-body (get-in @state [:db :auth.users user-id])))
+             [:post "/recover"]
+             (do (when-let [user (find-user db (:email body))] (queue! state :recovery (:email user) query))
+                 {})
 
-           [:post "/logout"]
-           (let [user-id (token-user! state token)
-                 ended?  (case (:scope query)
-                           "local" #(= token (key %))
-                           "others" #(and (= user-id (:user-id (val %))) (not= token (key %)))
-                           #(= user-id (:user-id (val %))))]
-             (swap! state update :tokens #(into {} (remove ended?) %))
-             nil)
+             [:put "/user"]
+             (let [user-id (token-user! state token)]
+               (when (:password body) (swap! state assoc-in [:db :auth.users user-id :password] (:password body)))
+               (user-body (get-in @state [:db :auth.users user-id])))
 
-           (provider/fail! :not-found 404 false)))))})
+             [:post "/logout"]
+             (let [user-id (token-user! state token)
+                   ended?  (case (:scope query)
+                             "local" #(= token (key %))
+                             "others" #(and (= user-id (:user-id (val %))) (not= token (key %)))
+                             #(= user-id (:user-id (val %))))]
+               (swap! state update :tokens #(into {} (remove ended?) %))
+               nil)
+
+             (provider/fail! :not-found 404 false))))))})
 
 
 ;; Services and requests

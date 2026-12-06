@@ -18,7 +18,7 @@
 
 (defn check-email
   "Neutral guidance after a signup or resend request; repeats only the address the visitor entered."
-  {:malli/schema [:=> [:cat [:map [:request :map] [:email [:maybe :string]] [:message {:optional true} [:maybe :string]]]] schema/Hiccup]}
+  {:malli/schema [:=> [:cat [:map [:request :map] [:email [:maybe :string]] [:message {:optional true} [:maybe schema/Hiccup]]]] schema/Hiccup]}
   [{:keys [request email message]}]
   [:div
    [:p (or message (i18n/t "If confirmation is needed and the message can be sent, follow the link in your email."))]
@@ -32,7 +32,7 @@
 
 
 (defn check-email-response
-  {:malli/schema [:=> [:cat :map [:maybe :string] [:maybe :string] :int] :map]}
+  {:malli/schema [:=> [:cat :map [:maybe :string] [:maybe schema/Hiccup] :int] :map]}
   [request email message status]
   (assoc (shell/page request (i18n/t "Check your email") (check-email {:request request :email email :message message}))
          :status status))

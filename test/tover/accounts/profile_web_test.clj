@@ -49,12 +49,18 @@
           (is (= 200 (:status (request! :get "/workspace")))))))))
 
 
-(deftest signed-in-language-writes-the-profile-not-auth
+(defn- eventually
+  "Poll `pred` for up to two seconds: post-commit effects run on their own thread."
+  {:malli/schema [:=> [:cat [:fn fn?]] :any]}
+  [pred]
+  (loop [n 40] (or (pred) (when (pos? n) (Thread/sleep 50) (recur (dec n))))))
+
+
+(deftest signed-in-language-writes-the-profile-and-future-identity-emails
   (support/with-application
     (fn [{:keys [browser users state session-store] :as services}]
       (let [{:keys [request!]} browser
-            user               (first users)
-            metadata           (get-in @state [:db :auth.users (:user-id user) :locale])]
+            user               (first users)]
         (support/sign-in! services browser (:email user) {:workspace-id fixtures/workspace-id})
         (let [body     (:body (request! :get "/workspace"))
               ;; The header switch posts only the language; the revision is read when it is saved.
@@ -63,8 +69,9 @@
           (is (nil? (form-value body "account")))
           (is (= 303 (:status response)))
           (is (= "/workspace" (get-in response [:headers "location"])))
-          (is (= metadata (get-in @state [:db :auth.users (:user-id user) :locale])))
           (is (= "ru" (get-in @state [:db :profiles (:user-id user) :language])))
+          (is (eventually #(= "ru" (get-in @state [:db :auth.users (:user-id user) :locale])))
+              "confirmation and recovery emails, rendered by the identity provider, follow the account language")
           (is (= "ru" (get-in (access/current-identity services (support/session-key browser)) [:user :locale])))
           (is (some? (session/session session-store (support/session-key browser)))))))))
 

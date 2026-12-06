@@ -59,10 +59,11 @@
 
 
 (defn too-soon
-  "The email limit's answer, the same for every email."
-  {:malli/schema [:=> [:cat :int] :string]}
+  "The email limit's answer, the same for every email. identity.js counts it down and says when the request
+  may be repeated."
+  {:malli/schema [:=> [:cat :int] schema/Hiccup]}
   [seconds]
-  (i18n/t "Too many requests. Try again in {seconds} seconds." {:seconds seconds}))
+  [:span {:data-countdown seconds} (i18n/t "Too many requests. Try again in {seconds} seconds." {:seconds seconds})])
 
 
 (defn signed-in-choice
@@ -81,9 +82,10 @@
 
 
 (defn session-cookie
+  "The sign-in key as a persistent cookie: it outlives a browser restart for as long as the session row lives."
   {:malli/schema [:=> [:cat :map :string] :map]}
   [{:keys [origin]} key]
-  {"tover-session" {:value  key :path "/" :http-only true :same-site :lax
+  {"tover-session" {:value  key :path "/" :http-only true :same-site :lax :max-age session/ttl-seconds
                     :secure (str/starts-with? (str origin) "https:")}})
 
 

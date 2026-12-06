@@ -23,7 +23,8 @@
     [tover.identity.session :as session]
     [tover.support :as support]
     [tover.workspaces.create.model :as model]
-    [tover.workspaces.create.web :as web])
+    [tover.workspaces.create.web :as web]
+    [tover.workspaces.select.model :as select])
   (:import
     [java.nio.file Files]
     [java.time Instant]
@@ -43,7 +44,8 @@
 
 
 (defn register [f]
-  (bel/build-registry! ['tover.accounts.profile.model 'tover.workspaces.create.model 'tover.workspaces.create.web])
+  (bel/build-registry! ['tover.accounts.profile.model 'tover.workspaces.create.model 'tover.workspaces.create.web
+                        'tover.workspaces.select.model])
   (f))
 
 
@@ -210,6 +212,46 @@
     (doseq [result results :when (instance? Exception result)]
       (is (= {:type :conflict :retryable? true :command-id (:command-id req)} (ex-data result))))
     (is (= [1 1 2 1] (counts ctx req)))))
+
+
+(defn- overlapping
+  "Run `jobs` (thunks) at once with their decisions held until all of them decided against the same snapshot.
+  Returns each job's result or exception."
+  {:malli/schema [:=> [:cat [:sequential :qualified-symbol] [:sequential [:fn fn?]]] [:vector :any]]}
+  [handlers jobs]
+  (let [gate      (CountDownLatch. (count jobs))
+        originals (mapv (comp deref resolve) handlers)
+        hold      (fn [decide] (fn [facts input]
+                                 (.countDown gate)
+                                 (when-not (.await gate 10 TimeUnit/SECONDS)
+                                   (throw (ex-info "Decisions did not overlap" {:type :test-timeout})))
+                                 (decide facts input)))]
+    (with-redefs-fn (zipmap (map resolve handlers) (map hold originals))
+      #(let [running (mapv (fn [job] (future (try (job) (catch Exception e e)))) jobs)]
+         (try (mapv (fn [f] (deref f 15000 ::timeout)) running)
+              (finally (doseq [f running] (future-cancel f))))))))
+
+
+(deftest two-tabs-selecting-at-once-keep-one-selection
+  ;; 07-7: both tabs chose from the same selection; one wins, the other is told the workspace changed.
+  (let [ctx      (context)
+        [a b c]  (repeatedly 3 request)
+        _        (doseq [req [a b c]] (execute ctx req))
+        version  #(:version (admin! ["select version from app_private.sessions where session_id=?" (:session-id ctx)]))
+        select!  (fn [req expected]
+                   #(runtime/execute! ctx ::select/select-workspace
+                                      {:command-id (str (random-uuid))
+                                       :input      {:workspace-id (get-in req [:input :workspace-id]) :expected-version expected}}))
+        _        ((select! c (version)))
+        expected (version)
+        results  (overlapping ['tover.workspaces.select.model/select-workspace] [(select! a expected) (select! b expected)])
+        failures (filter #(instance? Exception %) results)
+        selected (:workspace_id (admin! ["select workspace_id from app_private.sessions where session_id=?" (:session-id ctx)]))]
+    (is (not-any? #{::timeout} results))
+    (is (= 1 (count failures)) "exactly one tab's choice is accepted")
+    (is (contains? #{:stale-selection :conflict} (:type (ex-data (first failures)))))
+    (is (contains? #{(get-in a [:input :workspace-id]) (get-in b [:input :workspace-id])} selected))
+    (is (not= expected (version)))))
 
 
 (deftest isolation-and-no-overwrite-of-existing-workspaces

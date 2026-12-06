@@ -191,14 +191,16 @@
       (let [{id :invitation_id} (offer-for state "otto@example.test")
             resend!             #((:request! browser) :post (bel/action-url :tover.invitations.resend.web/resend)
                                                       {"invitation-id" (str id) "command-id" (str (random-uuid)) "workspace-id" workspace})]
-        (testing "queued work answers with its status instead of a parallel request"
-          (is (= 303 (:status (resend!))))
-          (is (= 1 (count (deliveries state)))))
-        (testing "the shared cooldown"
-          (age-requests! state 59 "submitted")
+        (testing "right after the invitation, queued work rejects with the next permitted time"
           (let [response (resend!)]
             (is (= 429 (:status response)))
-            (is (str/includes? (page response) "Wait 60 seconds after the last request before resending."))))
+            (is (str/includes? (page response) "Wait 60 seconds after the last request before resending."))
+            (is (str/includes? (page response) "Resend available at")))
+          (is (= 1 (count (deliveries state)))))
+        (testing "after the cooldown, queued work answers with its status instead of a parallel request"
+          (age-requests! state 60 "queued")
+          (is (= 303 (:status (resend!))))
+          (is (= 1 (count (deliveries state)))))
         (testing "after 60 seconds a new request keeps the same offer and expiry"
           (age-requests! state 1 "submitted")
           (let [before (offer-for state "otto@example.test")]
@@ -221,7 +223,8 @@
         (is (= 303 (:status (cancel!))) "a repeated cancel shows the current state")
         (let [body (page (follow browser response))]
           (is (str/includes? body "management-status\">Cancelled<"))
-          (is (not (str/includes? body ">Resend<"))))
+          (is (not (str/includes? body ">Resend<")))
+          (is (not (str/includes? body "Resend available at")) "a cancelled offer has no resend time"))
         (is (= (:memberships (fixtures/seed)) (get-in @state [:db :memberships]))
             "no membership changes")))))
 
