@@ -11,6 +11,7 @@
     [charred.api :as charred]
     [clojure.string :as str]
     [com.brunobonacci.mulog :as mu]
+    [ring.util.codec :as codec]
     [tover.catalogues.categories.model :as categories]
     [tover.catalogues.products.model :as products]
     [tover.catalogues.records :as records]
@@ -233,7 +234,11 @@
 (defview failed
   {:route-data access :schema [:map [:kind Kind] [:commandId :string] [:error :map]] :signal :_catalogueSaveJson}
   [{:keys [kind commandId error]}]
-  {:commandId commandId :kind kind :status "failed" :current (:current error) :message (i18n/error-message error)})
+  (cond-> {:commandId commandId :kind kind :status "failed" :current (:current error) :message (i18n/error-message error)}
+    ;; Product Archive Review: the refusal links to the stock table filtered to the product's stock items.
+    (and (= "active-stock-items" (some-> (:type error) name)) (:product-id error))
+    (assoc :link {:href  (str "/?" (codec/form-encode {:product (:product-id error) :label (or (:product-name error) "")}))
+                  :label (i18n/t "Show these stock items")})))
 
 
 (def Save

@@ -93,3 +93,16 @@
                                         {:stock-item-id "mug-b" :product-id "mug" :variant-label "blue"}]})))
   (is (= {:value "Mug: blue" :readOnly true}
          (nth (:cells (grid/grid-row "suppliers" {:id "tex" :revision 1 :name "Tex" :status "active" :purchased "Mug: blue"})) 3))))
+
+
+(deftest product-archive-refusal-links-to-its-stock-items
+  (testing "the refusal names how many stock items are active and links to the stock table filtered to the product"
+    (is (= {:status  "failed"
+            :message "Active stock items of this product: 2. Archive them first."
+            :link    {:href "/?product=mug&label=Mug+%26+Co" :label "Show these stock items"}}
+           (select-keys (grid/failed {:kind  "products" :commandId "c1"
+                                      :error {:type       :active-stock-items :message      "Active stock items of this product: {count}. Archive them first."
+                                              :product-id "mug"               :product-name "Mug & Co" :message-params {:count 2}}})
+                        [:status :message :link]))))
+  (testing "other refusals carry no link"
+    (is (nil? (:link (grid/failed {:kind "products" :commandId "c1" :error {:type :stale-catalogue :message "This product changed. Review it again."}}))))))

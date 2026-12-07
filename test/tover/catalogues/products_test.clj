@@ -143,10 +143,10 @@
 
 
 (deftest active-stock-items-block-archiving
-  (is (= {:type :active-stock-items :count 1}
+  (is (= {:type :active-stock-items :count 1 :product-id "mug" :product-name "Mug" :message-params {:count 1}}
          (select-keys (rejection #(decide ::model/archive-product {:product mug :usage {"mug" {:active-stock-items 1 :stock-items-ever 2 :pending-entry nil}}}
                                           {:product-id "mug" :revision 1}))
-                      [:type :count]))))
+                      [:type :count :product-id :product-name :message-params]))))
 
 
 (deftest archive-a-product-whose-items-are-all-archived

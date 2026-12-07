@@ -37,6 +37,11 @@ class StockWorkbench extends InventoryWorkbench {
     this.cellEntries = new Map();
     this.showModel(JSON.parse(this.dataset.model));
     this.smart.context = this.smartContext();
+    // A product archive refusal links here with ?product=<id>&label=<name>: open the table filtered to it.
+    const linked = new URLSearchParams(location.search);
+    if (linked.get('product')) {
+      this.setScope({ productId: linked.get('product') }, linked.get('label') || '');
+    }
     if (this.mode !== 'units') this.refreshTable();
     this.showMode();
 

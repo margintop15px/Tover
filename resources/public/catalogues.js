@@ -105,12 +105,16 @@ class CatalogueWorkbench extends HTMLElement {
     document.addEventListener('keydown', this.onFocus);
   }
   emit(name, detail) { this.dispatchEvent(new CustomEvent(name, { bubbles: true, detail })); }
-  setStatus(status, message = '') {
+  setStatus(status, message = '', link = null) {
     this.status.textContent = status === 'Saved' ? '' : t(status);
     this.grid.saveStatus = status;
     this.grid.busy = status === 'Saving';
     for (const control of [this.querySelector('.catalogue-add'), this.saveNew, this.discardNew]) control.disabled = status === 'Saving';
     this.notice.replaceChildren(); this.notice.textContent = message;
+    if (link) {
+      const anchor = document.createElement('a'); anchor.href = link.href; anchor.textContent = link.label;
+      this.notice.append(' ', anchor);
+    }
     this.notice.setAttribute('role', status === 'Failed' ? 'alert' : 'status');
   }
   refresh(extra = {}) {
@@ -237,7 +241,7 @@ class CatalogueWorkbench extends HTMLElement {
       this.setStatus('Saved');
       this.refresh({ anchorId: request.id });
     } else {
-      this.setStatus('Failed', response.message);
+      this.setStatus('Failed', response.message, response.link);
       this.refresh();
     }
   }

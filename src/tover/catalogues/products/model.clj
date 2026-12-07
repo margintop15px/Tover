@@ -257,7 +257,9 @@
     (when-not (= "active" (:status product))
       (fail! :already-archived "This product is already archived." {}))
     (when (pos? (:active-stock-items usage))
-      (fail! :active-stock-items "Archive this product's stock items first." {:count (:active-stock-items usage)}))
+      (let [n (:active-stock-items usage)]
+        (fail! :active-stock-items "Active stock items of this product: {count}. Archive them first."
+               {:count n :product-id product-id :product-name (:name product) :message-params {:count n}})))
     (assoc (transition ::product-archived product "archived") :fx (publish scope))))
 
 
