@@ -910,6 +910,9 @@
       (testing "another member reads nothing of it"
         (is (nil? (:window (view ::operations/table-window {:requestId "w" :snapshot id :start 0} #uuid "00000000-0000-0000-0000-000000000099" :_operationsWindowJson))))
         (is (= [] (:values (view ::operations/filter-values {:requestId "v" :snapshot id :key "warehouse"} #uuid "00000000-0000-0000-0000-000000000099" :_operationsValuesJson)))))
+      (testing "a refresh opens where the grid shows rows"
+        (is (= {:start 150 :end 300 :totalRows 300 :windowSize 200}
+               (:viewport (:model (view ::operations/table (assoc input :start 150 :previous id) owner :_operationsTableJson))))))
       (testing "the operation to show opens the first window"
         (let [focused (:model (view ::operations/table (assoc input :anchor "p120") owner :_operationsTableJson))]
           (is (= "p120|a120" (:focusRowId focused)))
@@ -920,3 +923,13 @@
           (is (= [1] (map :revision (:revisions (view ::operations/history {:requestId "h" :snapshot (:snapshot normal) :id "s" :row row} owner :_operationsHistoryJson)))))
           (is (nil? (:revisions (view ::operations/history {:requestId "h" :snapshot (:snapshot normal) :id "s" :row "gone"} owner :_operationsHistoryJson)))
               "a row no longer shown closes the panel"))))))
+
+
+(deftest select-cells-name-the-tables-shared-lists
+  (let [model (shown {:preview? true})]
+    (is (= {:type "select" :allowEmpty true :choices "warehouses"} (:editor (cell-at model "p|p-0" "warehouse"))))
+    (is (= ["" "back" "main"] (map :value (get-in model [:selectOptions "warehouses"]))) "active ones, by name")
+    (testing "an archived value keeps its own options, so it still shows"
+      (let [model (shown {:preview? true :pending [(assoc-in purchase [:lines 0 :warehouse-id] "old")]})]
+        (is (= ["" "back" "main" "old"] (map :value (:options (:editor (cell-at model "p|p-0" "warehouse"))))))
+        (is (nil? (:choices (:editor (cell-at model "p|p-0" "warehouse")))))))))

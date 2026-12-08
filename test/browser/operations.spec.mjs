@@ -22,8 +22,9 @@ async function registerCatalogueRecord(page, path, name) {
 
 const shot = (page, name) => process.env.STOCK_SHOTS && page.screenshot({ path: `${process.env.STOCK_SHOTS}/${name}.png`, fullPage: true });
 
+// A page shows its table as loaded: idle until a later table read has answered.
 const idle = (page, tag) => expect.poll(() => page.locator(tag).evaluate(node => !node.pending && node.queued.size === 0
-  && node.tableRequest && node.handled?.has(node.tableRequest))).toBe(true);
+  && (!node.tableRequest || node.handled?.has(node.tableRequest)))).toBe(true);
 
 async function editor(grid, id, path, selector) {
   const control = grid.locator(`td[data-entry-id="${id}"][data-path="${path}"] ${selector}`);
@@ -491,8 +492,7 @@ test('preview opens with nothing ticked, and select all ticks every row', async 
   for (const box of await grid.locator('input[data-review-entry]').all()) await expect(box).not.toBeChecked();
   // Review fix: select all also ticks the rows outside the loaded window.
   const workbench = page.locator('operations-workbench');
-  // The server cuts the windows; here the grid is given one-row windows of the same table, and asks the server for them.
-  const windowAnswered = page.waitForResponse(response => response.url().includes('/view/tover.inventory.operations.web/table-window') && response.ok());
+  // The server cuts the windows; here the grid is given one-row windows of the same table.
   await workbench.evaluate(node => {
     node.serverWindow = node.shownWindow;
     node.shownWindow = (window, queryId) => {
@@ -501,7 +501,6 @@ test('preview opens with nothing ticked, and select all ticks every row', async 
     };
     node.presentModel(0);
   });
-  await windowAnswered;
   await expect.poll(() => grid.evaluate(node => node.model.viewport.end - node.model.viewport.start)).toBe(1);
   // The window now holds fewer operations than Preview lists (other tests may leave theirs pending too).
   await expect.poll(() => grid.evaluate(node => new Set(node.model.rows.map(row => row.entry).filter(Boolean)).size < node.model.selectable.length)).toBe(true);
@@ -649,4 +648,40 @@ test('editing keeps row order', async ({ page }) => {
   await idle(page, 'operations-workbench');
   expect((await order())[0]).toBe(before[1]);
   await discardAll(page, mine);
+});
+
+test('the table is read once per change: not when the live stream opens, once after a save', async ({ page }) => {
+  page.on('dialog', dialog => dialog.accept());
+  const tables = [];
+  page.on('request', request => { if (/\/view\/tover\.inventory\.operations\.web\/table$/.test(new URL(request.url()).pathname)) tables.push(request.url()); });
+  await signIn(page);
+  await page.goto('/operations');
+  const grid = page.locator('#operations-grid');
+  const workbench = page.locator('operations-workbench');
+  await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
+  // The stream says on opening what changed last; the page already shows it.
+  await expect.poll(() => workbench.evaluate(node => Boolean(node.lastChange))).toBe(true);
+  await page.waitForTimeout(500);
+  expect(tables).toEqual([]);
+  await page.locator('.stock-pending-filter').click();
+  await idle(page, 'operations-workbench');
+  tables.length = 0;
+  // A save reads the table once; its change, heard on the stream too, is already in it. (This server publishes
+  // nothing, so the stream's signal is given here.)
+  const { group } = await addOperation(page, 'purchase');
+  expect(tables).toHaveLength(1);
+  await workbench.evaluate(node => { node.changed = node.model.version; });
+  await page.waitForTimeout(300);
+  expect(tables).toHaveLength(1);
+  // A change the table does not show yet reads it again, once.
+  await workbench.evaluate(node => { const [epoch, count] = node.model.version.split(':'); node.changed = `${epoch}:${Number(count) + 1}`; });
+  await idle(page, 'operations-workbench');
+  await page.waitForTimeout(300);
+  expect(tables).toHaveLength(2);
+  // After a restart the count starts over: read once, not again and again.
+  await workbench.evaluate(node => { node.changed = 'restarted:0'; });
+  await idle(page, 'operations-workbench');
+  await page.waitForTimeout(300);
+  expect(tables).toHaveLength(3);
+  await discardAll(page, [group.slice(0, -1)]);
 });

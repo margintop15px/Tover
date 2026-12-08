@@ -86,10 +86,31 @@
   record)
 
 
+;; Each published change bumps a counter after its commit; tables say the count they were read at, so a page reads
+;; the table again only for a change it does not show. A restart starts a new epoch.
+(defonce ^:private epoch (str (System/currentTimeMillis)))
+(defonce ^:private changes (atom 0))
+
+
+(defn change-version
+  "The count of inventory changes published so far, read before a table is."
+  {:malli/schema [:=> [:cat] :string]}
+  []
+  (str epoch ":" @changes))
+
+
+(defmethod runtime/effect! ::inventory-changed
+  [_ _ _]
+  (swap! changes inc)
+  nil)
+
+
 (defn publish
-  {:malli/schema [:=> [:cat :map] [:vector :any]]}
+  "After the commit: count the change, then tell the workspace's pages."
+  {:malli/schema [:=> [:cat [:maybe :map]] [:vector :any]]}
   [scope]
-  [[:bel/publish {:topic :tover.inventory.web/changed :scope-id (:workspace-id scope) :data {}}]])
+  [[::inventory-changed {}]
+   [:bel/publish {:topic :tover.inventory.web/changed :scope-id (:workspace-id scope) :data {}}]])
 
 
 (defn all-records

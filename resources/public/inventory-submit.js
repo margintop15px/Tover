@@ -21,6 +21,12 @@ export const reviewMarks = review => {
   return marks;
 };
 
+// Change counts are `epoch:count`; one from another epoch (a restart) is always newer.
+const newer = (change, version) => {
+  const [epoch, count] = String(change).split(':'), [shown, read] = String(version).split(':');
+  return epoch !== shown || Number(count) > Number(read);
+};
+
 export const element = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
   node.append(...children.filter(child => child !== null && child !== undefined));
@@ -144,10 +150,12 @@ export class InventoryWorkbench extends HTMLElement {
       return element('label', {}, box, element('span', { textContent: column.label }));
     }));
   }
+  // What the grid shows: a new key starts it at the top.
+  viewKey() { return JSON.stringify([this.scope.pending ? 'units' : this.mode, this.hideEmpty, Boolean(this.showArchived), this.scope, this.order]); }
   // Gives the grid the current model: its first window, the column layout and the order in force.
   presentModel(start = 0) {
     this.queryId = crypto.randomUUID();
-    this.queryKey = JSON.stringify([this.scope.pending ? 'units' : this.mode, this.hideEmpty, Boolean(this.showArchived), this.scope, this.order]);
+    this.queryKey = this.viewKey();
     this.layoutFields = this.fieldsOf(this.layout());
     this.grid.model = this.windowModel(start);
     this.grid.acceptedSort = this.order.sort ? { column: this.order.sort, direction: this.order.direction } : {};
@@ -186,11 +194,23 @@ export class InventoryWorkbench extends HTMLElement {
     this.showModel(response.model);
     const [id, queued] = this.queued.entries().next().value || [];
     if (id && !this.pending) { this.queued.delete(id); this.save(id, queued); }
+    this.refreshIfStale();
   }
+  // The live stream's latest change count; it also says it on opening.
   set changed(value) {
     if (!this.grid || !value || value === this.lastChange) return;
     this.lastChange = value;
-    if (!this.pending) this.refreshTable();
+    if (this.model?.version === undefined) { if (!this.pending) this.refreshTable(); return; }
+    this.refreshIfStale();
+  }
+  // A table that says the change count it was read at is read again only for a newer change, and at most once for
+  // it (`askedFor`: the change last seen when a table read was sent); while a save or a table read is under way, its
+  // outcome decides. Tables without a count are read again on every change.
+  refreshIfStale() {
+    if (this.pending || !this.lastChange || this.askedFor === this.lastChange || this.model?.version === undefined
+      || !newer(this.lastChange, this.model.version)) return;
+    if (this.tableRequest && !this.handled?.has(this.tableRequest)) return;
+    this.refreshTable();
   }
 
   save(slot, { id, values, revision, target }) {

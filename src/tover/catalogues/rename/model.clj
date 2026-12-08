@@ -2,6 +2,7 @@
   (:require
     [bel.core :refer [defcommand defevent defmodel defreadmodel]]
     [bel.runtime :as runtime]
+    [tover.catalogues.records :as records]
     [tover.inventory.schema :as rules]))
 
 
@@ -85,9 +86,7 @@
                     ;; Preserve this isolated slice's existing RDF text contract until cutover.
                     :actor      (str actor)
                     :updated-at (str now)}}]
-   :fx     [[:bel/publish {:topic    :tover.inventory.web/changed
-                           :scope-id (:workspace-id scope)
-                           :data     {}}]]})
+   :fx     (records/publish scope)})
 
 
 (defreadmodel good-row

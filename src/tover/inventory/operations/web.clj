@@ -210,6 +210,16 @@
           {:value (k r) :label (cond-> (:name r) (not (active? r)) (str " " (i18n/t "(archived)")))})))
 
 
+(defn- choice
+  "The options of a select of `rows` (ids by `k`, values with `prefix`): the table's shared list `list`
+  (`:selectOptions`), or, while `current` is archived and must still show, its own."
+  {:malli/schema [:=> [:cat [:maybe [:sequential :map]] :keyword [:maybe :string] :string [:maybe :string]] :map]}
+  [rows k current list prefix]
+  (if (some #(and (= current (k %)) (not (active? %))) rows)
+    {:options (cond->> (options rows k current) prefix (mapv #(cond-> % (seq (:value %)) (update :value (partial str prefix)))))}
+    (cond-> {:choices list} prefix (assoc :prefix prefix))))
+
+
 (defn- supplier-cell
   "A typed or chosen supplier (purchase), an active supplier (supplier return, payment); blank for the rest."
   {:malli/schema [:=> [:cat :map :map ifn?] :map]}
@@ -221,11 +231,10 @@
                    :editor {:type "catalogue-reference" :valueType "id" :options (if supplier-id [{:value supplier-id :label (or name supplier-id)}] [])}
                    :target (target "supplier") :title   (i18n/t "Supplier")}
                   {:value  (or supplier-id "") :display (or name "")
-                   :editor {:type "select" :allowEmpty true :options (options (:suppliers catalogue) :supplier-id supplier-id)} :target (target "supplier")})
+                   :editor (merge {:type "select" :allowEmpty true} (choice (:suppliers catalogue) :supplier-id supplier-id "suppliers" nil)) :target (target "supplier")})
       ;; A payment has one counterparty: choosing a supplier clears the store.
       :either {:value  (if supplier-id (str "supplier:" supplier-id) "") :display (or name "")
-               :editor {:type    "select" :allowEmpty true
-                        :options (mapv #(cond-> % (seq (:value %)) (update :value (partial str "supplier:"))) (options (:suppliers catalogue) :supplier-id supplier-id))}
+               :editor (merge {:type "select" :allowEmpty true} (choice (:suppliers catalogue) :supplier-id supplier-id "suppliers" "supplier:"))
                :target (assoc (target "counterparty") :path "supplier")}
       {:value "" :readOnly true})))
 
@@ -238,10 +247,9 @@
         name  (get-in label [:store store-id] "")]
     (case party
       :store {:value  (or store-id "") :display name
-              :editor {:type "select" :allowEmpty true :options (options (:stores catalogue) :store-id store-id)} :target (target "store")}
+              :editor (merge {:type "select" :allowEmpty true} (choice (:stores catalogue) :store-id store-id "stores" nil)) :target (target "store")}
       :either {:value  (if store-id (str "store:" store-id) "") :display name
-               :editor {:type    "select" :allowEmpty true
-                        :options (mapv #(cond-> % (seq (:value %)) (update :value (partial str "store:"))) (options (:stores catalogue) :store-id store-id))}
+               :editor (merge {:type "select" :allowEmpty true} (choice (:stores catalogue) :store-id store-id "stores" "store:"))
                :target (assoc (target "counterparty") :path "store")}
       {:value "" :readOnly true})))
 
@@ -316,7 +324,7 @@
         wh-name   (fn [id name] (or (get-in label [:warehouse id]) (:text (wh-named id name)) ""))
         wh-cell   (fn [cell id name] (will-create (assoc cell :value (if (contains? cell :editor) (or id "") (wh-name id name))) (:create? (wh-named id name))))
         wh        (fn [id name field t] (wh-cell {:display (wh-name id name)
-                                                  :editor  {:type "select" :allowEmpty true :options (options (:warehouses catalogue) :warehouse-id id)} :target (t field)}
+                                                  :editor  (merge {:type "select" :allowEmpty true} (choice (:warehouses catalogue) :warehouse-id id "warehouses" nil)) :target (t field)}
                                                  id name))
         ;; A transfer's route, one cell for the operation: `from|to` ids, a missing side shown as —.
         route     (fn [t]
@@ -326,9 +334,13 @@
                       (will-create {:value   (str (or from-warehouse-id "") "|" (or to-warehouse-id ""))
                                     :display (str (side from) " → " (side to)) :sides [from to] :route true
                                     :missing (boolean (some str/blank? [from to]))
-                                    :editor  {:type    "route" :sides [(i18n/t "From warehouse") (i18n/t "To warehouse")]
-                                              :options (vec (distinct (concat (options (:warehouses catalogue) :warehouse-id from-warehouse-id)
-                                                                              (options (:warehouses catalogue) :warehouse-id to-warehouse-id))))}
+                                    :editor  (let [whs  (:warehouses catalogue)
+                                                   from (choice whs :warehouse-id from-warehouse-id "warehouses" nil)
+                                                   to   (choice whs :warehouse-id to-warehouse-id "warehouses" nil)]
+                                               (merge {:type "route" :sides [(i18n/t "From warehouse") (i18n/t "To warehouse")]}
+                                                      (if (or (:options from) (:options to))
+                                                        {:options (vec (distinct (concat (options whs :warehouse-id from-warehouse-id) (options whs :warehouse-id to-warehouse-id))))}
+                                                        from)))
                                     :target  (t "route")}
                                    (some :create? [(wh-named from-warehouse-id from-warehouse-name) (wh-named to-warehouse-id to-warehouse-name)]))))
         shared    (into (if preview? [(if entry {:selection {:id entry :label (i18n/t "Include in submit")}} {:value ""})] [])
@@ -885,6 +897,10 @@
      :revisions      (into {} (for [op accepted] [(:record-id op) (revisions ctx op)]))
      :provenance     (into {} (for [op accepted :let [row (origin (:record-id op))] :when row] [(:record-id op) (provenance-details ctx row)]))
      :findingColumns finding-column
+     ;; The options select cells name (`:choices`), once per table.
+     :selectOptions  {"warehouses" (options (:warehouses catalogue) :warehouse-id nil)
+                      "suppliers"  (options (:suppliers catalogue) :supplier-id nil)
+                      "stores"     (options (:stores catalogue) :store-id nil)}
      :columns        (mapv (fn [k] (cond-> {:key k :label (i18n/t (if (and money? (= "quantity" k)) "Amount" (column-labels k))) :width (column-widths k)}
                                      (not (#{"select" "expand" "actions" "thumb"} k)) (assoc :sortKey k :filterKey k)
                                      (#{"kind" "item"} k) (assoc :required true)
@@ -1012,16 +1028,16 @@
 
 (defn- paged
   "What the browser gets of the whole table `model`: its first window (around the operation `anchor` when it is
-  there, whose first row is `focusRowId`), the ids `Select all` ticks and the pending entries, each saying whether a row
+  there, whose first row is `focusRowId`, else from row `start`), the ids `Select all` ticks and the pending entries, each saying whether a row
   shows it. The rest is kept for windows, revisions and filter values."
-  {:malli/schema [:=> [:cat :map [:maybe :map] :any [:maybe :string]] [:maybe :map]]}
-  [context model key anchor]
+  {:malli/schema [:=> [:cat :map [:maybe :map] :any [:maybe :string] [:maybe :int]] [:maybe :map]]}
+  [context model key anchor start]
   (when model
     (let [id     (str (random-uuid))
           rows   (:rows model)
           focus  (when anchor (first (keep-indexed #(when (= anchor (:groupId %2)) %1) rows)))
           shown  (into #{} (keep :entry) rows)
-          window (page-window model (max 0 (- (or focus 0) 66)) nil)]
+          window (page-window model (if focus (max 0 (- focus 66)) (or start 0)) nil)]
       (.put ^java.util.Map snapshots id
             {:owner (owner context) :order-key key
              :order (into {} (map-indexed (fn [i g] [g i])) (distinct (keep :groupId rows)))
@@ -1041,23 +1057,27 @@
    [:below {:optional true} [:vector [:map [:entry :string] [:group :string]]]]
    [:source {:optional true} [:maybe [:string {:max 200}]]]
    ;; The table this one refreshes, and the operation to open the first window at.
-   [:previous {:optional true} [:maybe [:string {:max 100}]]] [:anchor {:optional true} [:maybe [:string {:max 500}]]]])
+   [:previous {:optional true} [:maybe [:string {:max 100}]]] [:anchor {:optional true} [:maybe [:string {:max 500}]]]
+   ;; Where the grid shows rows now: the first window opens there, so the grid needs no other.
+   [:start {:optional true} [:maybe [:int {:min 0}]]]])
 
 
 (defview table
   {:route-data access :schema TableInput
    :query      (fn [context input] {:context context :input input})}
-  [{:keys [context] {:keys [requestId preview previous anchor] :as input} :input}]
-  (let [key      (order-key input)
+  [{:keys [context] {:keys [requestId preview previous anchor start] :as input} :input}]
+  (let [version  (records/change-version)
+        key      (order-key input)
         previous (snapshot context previous)
         shown    (when (= key (:order-key previous)) (:order previous))]
     {:type :signals
      :data {:_operationsTableJson
             (json {:requestId requestId
-                   :model     (paged context
-                                     (table-model context (assoc (select-keys input [:mode :sort :direction :filters :editing :below :source])
-                                                                 :preview? preview :shown shown))
-                                     key anchor)})}}))
+                   :model     (some-> (paged context
+                                             (table-model context (assoc (select-keys input [:mode :sort :direction :filters :editing :below :source])
+                                                                         :preview? preview :shown shown))
+                                             key anchor start)
+                                      (assoc :version version))})}}))
 
 
 (defview table-window
@@ -1199,12 +1219,14 @@
 (defn query-page
   {:malli/schema [:=> [:cat :map :map] :map]}
   [{:keys [request] :as context} {:keys [source] :as view}]
-  (let [connections (query-connections context)
+  (let [version     (records/change-version)
+        connections (query-connections context)
         source      (source-of source connections)]
     {:workspace-id (get-in request [:tover/identity :workspace-id])
      :connections  connections
      :source       source
-     :model        (paged context (table-model context (assoc (select-keys view [:filters]) :preview? false :source source)) nil nil)}))
+     :model        (some-> (paged context (table-model context (assoc (select-keys view [:filters]) :preview? false :source source)) nil nil nil)
+                           (assoc :version version))}))
 
 
 (defn source-select

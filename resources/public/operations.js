@@ -141,11 +141,14 @@ class OperationsWorkbench extends InventoryWorkbench {
   }
   refreshTable() {
     this.tableRequest = crypto.randomUUID();
+    this.askedFor = this.lastChange;
     this.emit('operations-query', { requestId: this.tableRequest, preview: Boolean(this.scope.pending),
       mode: this.scope.pending ? 'units' : this.mode, sort: this.order.sort, direction: this.order.direction, filters: this.order.filters,
       editing: this.scope.editing ?? [], below: this.below, source: this.source || null,
       // The server keeps operations already shown in place, and opens the first window at the one to show.
-      previous: this.model?.snapshot ?? null, anchor: this.focusRow ?? this.addingLine?.group ?? null });
+      previous: this.model?.snapshot ?? null, anchor: this.focusRow ?? this.addingLine?.group ?? null,
+      // The same view opens where the grid shows rows now.
+      start: this.viewKey() === this.queryKey ? this.grid.model?.viewport?.start ?? 0 : 0 });
   }
   // Rows Preview includes: only the ones the member ticked; Preview opens with nothing ticked (round 2).
   chosen(model) {
@@ -176,7 +179,15 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.presentModel(this.grid.model?.viewport?.start ?? 0);
   }
   // The server keeps the whole table and answers each window the grid asks for (`operations-window`).
-  answerWindow({ requestId, queryId, start, anchorId }) {
+  // A window the newest one already holds is answered here.
+  answerWindow({ requestId, queryId, start, count, anchorId }) {
+    const { rows, viewport } = this.window;
+    const held = anchorId ? rows.some(row => row.id === anchorId)
+      : start >= viewport.start && start < Math.max(viewport.end, 1) && (start + (count ?? viewport.windowSize) <= viewport.end || viewport.end >= viewport.totalRows);
+    if (queryId === this.queryId && held) {
+      queueMicrotask(() => { this.grid.windowResponse = { requestId, queryId, status: 'ok', model: this.shownWindow(this.window, queryId) }; });
+      return;
+    }
     this.windowRequests.set(requestId, queryId);
     this.emit('operations-window', { requestId, snapshot: this.model.snapshot, start, anchorId: anchorId ?? null });
   }
@@ -193,7 +204,7 @@ class OperationsWorkbench extends InventoryWorkbench {
   // A window for the grid, with the problems and warnings of the last check on the cells they concern, for selected
   // rows only.
   shownWindow(window, queryId) {
-    const { rows, merges, viewport } = window;
+    const { merges, viewport } = window, rows = this.withOptions(window.rows);
     const model = { ...this.model, ...this.layoutFields, rows, merges, viewport: { ...viewport, queryId, queryKey: this.queryKey } };
     if (!this.marks?.size || !this.scope.pending) return model;
     const selected = new Set(this.selected ?? []), fields = this.model.findingColumns ?? {};
@@ -214,6 +225,14 @@ class OperationsWorkbench extends InventoryWorkbench {
       }
       return { ...row, cells };
     }) };
+  }
+  // Select cells name one of the table's shared option lists (`selectOptions`) instead of carrying it.
+  withOptions(rows) {
+    const lists = this.model.selectOptions ?? {};
+    const listed = ({ choices, prefix }) => (prefix ? (lists[choices] ?? []).map(option => (option.value ? { ...option, value: prefix + option.value } : option)) : lists[choices] ?? []);
+    return rows.map(row => (row.cells.some(cell => cell?.editor?.choices)
+      ? { ...row, cells: row.cells.map(cell => (cell?.editor?.choices ? { ...cell, editor: { ...cell.editor, options: listed(cell.editor) } } : cell)) }
+      : row));
   }
   hiddenSelected() {
     const shown = new Set(this.model.pending.filter(entry => entry.shown).map(entry => entry.rowId));
@@ -387,7 +406,11 @@ class OperationsWorkbench extends InventoryWorkbench {
   }
   requestFailed(kind) {
     if (kind === 'save') { this.pending = null; this.smart.busy = false; this.setStatus('Failed', t('Could not save. Your edit is retained; retry when connected.')); }
-    else if (kind === 'table' || kind === 'window') this.retryNotice(this.notice, () => this.refreshTable());
+    else if (kind === 'table' || kind === 'window') {
+      // A failed read no longer holds back reads for later changes.
+      if (kind === 'table') (this.handled ||= new Set()).add(this.tableRequest);
+      this.retryNotice(this.notice, () => this.refreshTable());
+    }
     else if (kind === 'check') this.checkFailed();
     else if (kind === 'review') this.setStatus('Failed', t('Could not check the pending changes. Try again.'));
     else if (kind === 'items') { this.smart.items = []; this.grid.itemOptionsResponse = { requestId: this.itemsRequest, status: 'failed', options: [] }; }

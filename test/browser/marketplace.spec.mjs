@@ -23,8 +23,9 @@ const cell = (page, row, key) => grid(page).locator(`tr[data-row-id="${row}"] td
 const box = (page, entry) => grid(page).locator(`input[data-review-entry="${entry}"]`);
 const pendingIds = page => workbench(page).evaluate(node => node.model.pending.map(entry => entry['entry-id']));
 
+// A page shows its table as loaded: idle until a later table read has answered.
 const idle = page => expect.poll(() => workbench(page).evaluate(node => !node.pending && node.queued.size === 0
-  && node.tableRequest && node.handled?.has(node.tableRequest))).toBe(true);
+  && (!node.tableRequest || node.handled?.has(node.tableRequest)))).toBe(true);
 
 async function ready(page) {
   await expect.poll(() => grid(page).evaluate(node => Boolean(node.worksheet))).toBe(true);

@@ -1036,7 +1036,7 @@
 (defstream changed
   {:resnapshot-on-open? true}
   [_context _event]
-  {:type :signals :data {:inventoryChanged (str (random-uuid))}})
+  {:type :signals :data {:inventoryChanged (records/change-version)}})
 
 
 ;; Page
