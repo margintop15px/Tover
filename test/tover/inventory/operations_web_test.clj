@@ -2,6 +2,7 @@
   "Board chapters 18 and 19 on the operations page: the grid of operations, one saved field per edit, the warehouse
   prefill and command descriptors."
   (:require
+    [bel.core :as bel]
     [bel.runtime :as runtime]
     [charred.api :as charred]
     [clojure.string :as str]
@@ -841,3 +842,81 @@
         listings {"c:fbo-posting:P7/1" {:sku "1" :barcode "" :article "F-1" :name "Футболка M" :image "https://cdn1.ozone.ru/f.jpg"}}]
     (is (= "https://cdn1.ozone.ru/f.jpg" (:image (cell-at (connected {:pending [import-unknown] :listings listings :preview? true}) row "thumb")))
         "an unresolved Ozon line takes its listing's picture")))
+
+
+;; Server pages: the whole table stays on the server; the browser gets windows of it.
+
+
+(defn- view
+  "Renders the operations view `id` for `input` as member `user`, returning its signal parsed."
+  {:malli/schema [:=> [:cat :qualified-keyword :map :uuid :keyword] :map]}
+  [id input user signal]
+  (let [{:bel/keys [query] render :bel/fn} (bel/get-view id)]
+    (charred/read-json (get-in (render (query {:user-id user :request {:tover/identity {:workspace-id workspace}}} input)) [:data signal])
+                       :key-fn keyword)))
+
+
+(def ^:private owner #uuid "00000000-0000-0000-0000-000000000011")
+
+
+(defn- many
+  "A pending purchase per n, each with two lines, for a table longer than one window."
+  {:malli/schema [:=> [:cat :int] [:vector :map]]}
+  [n]
+  (vec (for [i (range n)]
+         (assoc purchase :entry-id (format "p%03d" i) :occurred-at (.plusSeconds at i)
+                :lines [{:line-id (str "a" i) :stock-item-id "tee-m" :warehouse-id "main" :quantity 1}
+                        {:line-id (str "b" i) :stock-item-id "tee-m" :warehouse-id "back" :quantity 1}]))))
+
+
+(deftest windows-never-split-an-operation
+  (let [model (shown {:pending (many 150) :preview? true})
+        first (operations/page-window model 0 nil)
+        next  (operations/page-window model 199 nil)]
+    (is (= 300 (count (:rows model))))
+    (is (= {:start 0 :end 200 :totalRows 300 :windowSize 200} (:viewport first)))
+    (is (= {:start 198 :end 300 :totalRows 300 :windowSize 200} (:viewport next)) "row 199 is the second line of an operation")
+    (is (= (subvec (vec (:rows model)) 198 300) (:rows next)))
+    (is (every? #(< -1 (:row %) 102) (:merges next)) "merges count from the window's first row")
+    (is (= 134 (get-in (operations/page-window model 0 "p100|a100") [:viewport :start])) "a window around a row")))
+
+
+(deftest refreshes-keep-shown-operations-in-place
+  (let [order #(distinct (map :groupId (:rows %)))
+        a     (assoc purchase :entry-id "a" :occurred-at (.plusSeconds at 1))
+        b     (assoc purchase :entry-id "b" :occurred-at (.plusSeconds at 2))
+        c     (assoc purchase :entry-id "c" :occurred-at (.plusSeconds at 3))
+        moved (assoc b :occurred-at at)]
+    (is (= ["b" "a" "c"] (order (shown {:pending [a moved c] :preview? true}))) "the server's order")
+    (is (= ["a" "b" "c"] (order (shown {:pending [a moved c] :preview? true :shown {"a" 0 "b" 1 "c" 2}}))) "an edited date keeps its place")
+    (is (= ["a" "n" "b" "c"] (order (shown {:pending [a (assoc b :entry-id "n" :occurred-at (.plusSeconds at 1)) b c] :preview? true
+                                            :shown   {"a" 0 "b" 1 "c" 2}})))
+        "a new one follows its server neighbour")))
+
+
+(deftest the-browser-gets-one-window-and-only-its-member-reads-the-rest
+  (with-redefs [operations/table-model (fn [_ view] (shown (assoc view :pending (many 150)
+                                                                  :accepted [(assoc (first accepted) :revisions [(assoc (first accepted) :revision 1)])])))]
+    (let [input  {:requestId "t" :preview true}
+          table  (:model (view ::operations/table input owner :_operationsTableJson))
+          id     (:snapshot table)
+          window (view ::operations/table-window {:requestId "w" :snapshot id :start 200} owner :_operationsWindowJson)]
+      (is (= 200 (count (:rows table))) "the first window only")
+      (is (nil? (:revisions table)))
+      (is (= 150 (count (:selectable table))) "Select all ticks every pending operation")
+      (is (every? :shown (:pending table)))
+      (is (= {:start 200 :end 300 :totalRows 300 :windowSize 200} (get-in window [:window :viewport])))
+      (is (= ["Main" "Back"] (:values (view ::operations/filter-values {:requestId "v" :snapshot id :key "warehouse"} owner :_operationsValuesJson))))
+      (testing "another member reads nothing of it"
+        (is (nil? (:window (view ::operations/table-window {:requestId "w" :snapshot id :start 0} #uuid "00000000-0000-0000-0000-000000000099" :_operationsWindowJson))))
+        (is (= [] (:values (view ::operations/filter-values {:requestId "v" :snapshot id :key "warehouse"} #uuid "00000000-0000-0000-0000-000000000099" :_operationsValuesJson)))))
+      (testing "the operation to show opens the first window"
+        (let [focused (:model (view ::operations/table (assoc input :anchor "p120") owner :_operationsTableJson))]
+          (is (= "p120|a120" (:focusRowId focused)))
+          (is (some #(= "p120|a120" (:id %)) (:rows focused)))))
+      (testing "the revisions of an accepted operation are read when opened"
+        (let [normal (:model (view ::operations/table {:requestId "n" :preview false} owner :_operationsTableJson))
+              row    (some #(when (= "item-history" (:type %)) (:row %)) (mapcat :actions (mapcat :cells (:rows normal))))]
+          (is (= [1] (map :revision (:revisions (view ::operations/history {:requestId "h" :snapshot (:snapshot normal) :id "s" :row row} owner :_operationsHistoryJson)))))
+          (is (nil? (:revisions (view ::operations/history {:requestId "h" :snapshot (:snapshot normal) :id "s" :row "gone"} owner :_operationsHistoryJson)))
+              "a row no longer shown closes the panel"))))))

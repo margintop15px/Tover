@@ -22,6 +22,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.source = this.dataset.source || '';
     this.choices = new Map();
     this.marks = new Map();
+    this.windowRequests = new Map();
     this.checks = 0;
     this.scope = {};
     this.grid = this.querySelector('.stock-grid');
@@ -47,7 +48,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     menu.addEventListener('change', () => { if (menu.value) this.add(menu.value); menu.value = ''; });
     this.addEventListener('operation-cell', event => {
       // + adds a line; the new line's row is selected once the table returns.
-      if (event.detail.field === 'add-line') this.addingLine = { group: event.detail.group, rows: new Set(this.model.rows.map(row => row.id)) };
+      if (event.detail.field === 'add-line') this.addingLine = { group: event.detail.group, rows: new Set(this.window.rows.map(row => row.id)) };
       this.edit(event.detail);
     });
     this.addEventListener('operation-cancel', event => {
@@ -86,7 +87,7 @@ class OperationsWorkbench extends InventoryWorkbench {
       this.refreshTable();
     });
     this.setupSmart();
-    for (const property of ['tableResponse', 'itemsResponse', 'suppliersResponse', 'reviewResponse', 'checkResponse', 'saveResponse', 'changed']) {
+    for (const property of ['tableResponse', 'windowResponse', 'historyResponse', 'valuesResponse', 'itemsResponse', 'suppliersResponse', 'reviewResponse', 'checkResponse', 'saveResponse', 'changed']) {
       if (Object.prototype.hasOwnProperty.call(this, property)) { const value = this[property]; delete this[property]; this[property] = value; }
     }
   }
@@ -142,7 +143,9 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.tableRequest = crypto.randomUUID();
     this.emit('operations-query', { requestId: this.tableRequest, preview: Boolean(this.scope.pending),
       mode: this.scope.pending ? 'units' : this.mode, sort: this.order.sort, direction: this.order.direction, filters: this.order.filters,
-      editing: this.scope.editing ?? [], below: this.below, source: this.source || null });
+      editing: this.scope.editing ?? [], below: this.below, source: this.source || null,
+      // The server keeps operations already shown in place, and opens the first window at the one to show.
+      previous: this.model?.snapshot ?? null, anchor: this.focusRow ?? this.addingLine?.group ?? null });
   }
   // Rows Preview includes: only the ones the member ticked; Preview opens with nothing ticked (round 2).
   chosen(model) {
@@ -172,9 +175,26 @@ class OperationsWorkbench extends InventoryWorkbench {
     if (this.grid.querySelector('.inventory-cell-editing')) { this.heldCheck = setTimeout(() => this.showCheck(this.marks), 300); return; }
     this.presentModel(this.grid.model?.viewport?.start ?? 0);
   }
-  // Problems and warnings of the last check on the cells they concern, for selected rows only.
-  windowModel(start = 0, anchorId = null) {
-    const model = super.windowModel(start, anchorId);
+  // The server keeps the whole table and answers each window the grid asks for (`operations-window`).
+  answerWindow({ requestId, queryId, start, anchorId }) {
+    this.windowRequests.set(requestId, queryId);
+    this.emit('operations-window', { requestId, snapshot: this.model.snapshot, start, anchorId: anchorId ?? null });
+  }
+  set windowResponse(response) {
+    if (!this.grid || !response || !this.windowRequests?.has(response.requestId) || !this.fresh(response)) return;
+    const queryId = this.windowRequests.get(response.requestId);
+    this.windowRequests.delete(response.requestId);
+    if (!response.window) { this.grid.windowResponse = { requestId: response.requestId, queryId, status: 'expired' }; return; }
+    if (response.snapshot === this.model.snapshot) this.window = response.window;
+    this.grid.windowResponse = { requestId: response.requestId, queryId, status: 'ok', model: this.shownWindow(response.window, queryId) };
+  }
+  // The newest window of the current table; the grid asks for the one it needs.
+  windowModel() { return this.shownWindow(this.window, this.queryId); }
+  // A window for the grid, with the problems and warnings of the last check on the cells they concern, for selected
+  // rows only.
+  shownWindow(window, queryId) {
+    const { rows, merges, viewport } = window;
+    const model = { ...this.model, ...this.layoutFields, rows, merges, viewport: { ...viewport, queryId, queryKey: this.queryKey } };
     if (!this.marks?.size || !this.scope.pending) return model;
     const selected = new Set(this.selected ?? []), fields = this.model.findingColumns ?? {};
     const at = key => model.columns.findIndex(column => column.key === key);
@@ -195,43 +215,33 @@ class OperationsWorkbench extends InventoryWorkbench {
       return { ...row, cells };
     }) };
   }
-  // While the same view refreshes, operations already shown keep their place; a new one goes after its server
-  // neighbour. Submit, Preview, mode, sort, filter or source changes and reloads take the server's order.
-  steady(model) {
-    const key = JSON.stringify([this.scope, this.mode, this.order, this.source]);
-    const blocks = [];
-    model.rows.forEach((row, y) => {
-      const last = blocks[blocks.length - 1];
-      if (last && last.id === row.groupId) last.rows.push(row); else blocks.push({ id: row.groupId, start: y, rows: [row] });
-    });
-    const shown = key === this.orderKey ? this.groupOrder : null;
-    this.orderKey = key;
-    if (shown) {
-      const known = blocks.filter(block => shown.has(block.id)).sort((a, b) => shown.get(a.id) - shown.get(b.id));
-      blocks.forEach((block, i) => {
-        if (shown.has(block.id)) return;
-        known.splice(i ? known.indexOf(blocks[i - 1]) + 1 : 0, 0, block);
-      });
-      blocks.splice(0, blocks.length, ...known);
+  hiddenSelected() {
+    const shown = new Set(this.model.pending.filter(entry => entry.shown).map(entry => entry.rowId));
+    return this.selected.filter(id => !shown.has(id)).length;
+  }
+  // Filter values for the smart input, asked of the server once per field and table.
+  columnValues(key) {
+    if (this.columnCache?.snapshot !== this.model.snapshot) this.columnCache = { snapshot: this.model.snapshot, byKey: new Map() };
+    if (!this.columnCache.byKey.has(key)) {
+      this.columnCache.byKey.set(key, []);
+      this.emit('operations-values', { requestId: crypto.randomUUID(), snapshot: this.model.snapshot, key });
     }
-    this.groupOrder = new Map(blocks.map((block, i) => [block.id, i]));
-    if (!shown) return model;
-    const rows = [], merges = [];
-    blocks.forEach((block, n) => {
-      for (const merge of model.merges ?? []) if (merge.row >= block.start && merge.row < block.start + block.rows.length) merges.push({ ...merge, row: merge.row - block.start + rows.length });
-      rows.push(...block.rows.map(row => ({ ...row, groupIndex: n })));
-    });
-    return { ...model, rows, merges };
+    return this.columnCache.byKey.get(key);
+  }
+  set valuesResponse(response) {
+    if (!this.grid || !response || !this.fresh(response) || response.snapshot !== this.columnCache?.snapshot) return;
+    this.columnCache.byKey.set(response.key, response.values ?? []);
+    this.smart.render();
   }
   showModel(model) {
-    this.model = model = this.steady(model);
+    this.model = model;
+    this.window = { rows: model.rows, merges: model.merges, viewport: model.viewport };
     if (!this.scope.pending) { this.choices.clear(); this.marks = new Map(); this.checkKey = null; this.checkRequest = null; clearTimeout(this.checkTimer); clearTimeout(this.heldCheck); }
     this.selected = this.scope.pending ? this.chosen(model) : null;
     if (!this.pending && !this.queued.size) this.amending.clear();
-    if (this.grid.rowDetail && !(model.rows.some(row => row.id === this.grid.rowDetail.rowId) && this.showRevisions())) this.grid.rowDetail = null;
-    const focus = this.focusRow ? model.rows.findIndex(row => row.groupId === this.focusRow) : -1;
-    this.presentModel(Math.max(0, focus - 66));
-    if (focus >= 0 && (this.scope.pending || this.linkedRow)) { this.grid.selectRow(model.rows[focus].id); this.focusRow = null; this.linkedRow = false; }
+    if (this.grid.rowDetail) this.requestRevisions();
+    this.presentModel(model.viewport.start);
+    if (this.focusRow && model.focusRowId && (this.scope.pending || this.linkedRow)) { this.grid.selectRow(model.focusRowId); this.focusRow = null; this.linkedRow = false; }
     const added = this.addingLine && model.rows.find(row => row.groupId === this.addingLine.group && !this.addingLine.rows.has(row.id));
     const goods = added?.cells.find(cell => cell.editor?.type === 'goods');
     if (added) this.addingLine = null;
@@ -245,17 +255,27 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.showSubmit();
     if (this.scope.pending) this.scheduleCheck();
   }
-  // Revisions of an accepted operation, below its rows.
+  // Revisions of an accepted operation, below its rows, read from the server when opened and after each refresh.
   toggleRevisions({ id, row, expanded }) {
     if (expanded) { this.grid.rowDetail = null; return; }
     this.revisionsOf = id;
+    this.revisionsRow = row;
     this.revisionsNode = element('div', { className: 'stock-history', id: 'history-panel' });
-    if (this.showRevisions()) this.grid.rowDetail = { rowId: row, node: this.revisionsNode };
+    this.requestRevisions();
   }
-  showRevisions() {
-    const revisions = this.model.revisions[this.revisionsOf];
-    if (!revisions) return false;
-    this.revisionsNode.replaceChildren(...this.provenanceNodes(this.model.provenance?.[this.revisionsOf]), element('table',{ className: 'stock-history-rows operations-revisions' },
+  requestRevisions() {
+    this.historyRequest = crypto.randomUUID();
+    this.emit('operations-history', { requestId: this.historyRequest, snapshot: this.model.snapshot, id: this.revisionsOf, row: this.revisionsRow });
+  }
+  // Gone from the table, or without revisions, the panel closes.
+  set historyResponse(response) {
+    if (!this.grid || !response || response.requestId !== this.historyRequest || !this.fresh(response)) return;
+    if (!response.revisions) { this.grid.rowDetail = null; return; }
+    this.showRevisions(response);
+    if (this.grid.rowDetail?.node !== this.revisionsNode) this.grid.rowDetail = { rowId: this.revisionsRow, node: this.revisionsNode };
+  }
+  showRevisions({ revisions, provenance }) {
+    this.revisionsNode.replaceChildren(...this.provenanceNodes(provenance), element('table',{ className: 'stock-history-rows operations-revisions' },
       element('thead', {}, element('tr', {}, ...['Revision', 'Recorded at', 'Member', 'Occurred at', 'Facts', 'Reason'].map(label => element('th', { textContent: t(label) })))),
       element('tbody', {}, ...revisions.map(revision => element('tr', {},
         element('td', { textContent: `${revision.revision}${revision.cancelled ? ` ${t('(cancelled)')}` : ''}` }),
@@ -264,7 +284,6 @@ class OperationsWorkbench extends InventoryWorkbench {
         element('td', { textContent: formatDate(revision.occurredAt) }),
         element('td', {}, ...(revision.facts.length ? revision.facts : ['—']).map(fact => element('div', { textContent: fact }))),
         element('td', { textContent: revision.reason }))))));
-    return true;
   }
   // Board 45 slice 9 · Imported Operation Details: an accepted imported record's provenance, read-only, above its
   // revisions. The server sends it translated and without buyer data.
@@ -368,7 +387,7 @@ class OperationsWorkbench extends InventoryWorkbench {
   }
   requestFailed(kind) {
     if (kind === 'save') { this.pending = null; this.smart.busy = false; this.setStatus('Failed', t('Could not save. Your edit is retained; retry when connected.')); }
-    else if (kind === 'table') this.retryNotice(this.notice, () => this.refreshTable());
+    else if (kind === 'table' || kind === 'window') this.retryNotice(this.notice, () => this.refreshTable());
     else if (kind === 'check') this.checkFailed();
     else if (kind === 'review') this.setStatus('Failed', t('Could not check the pending changes. Try again.'));
     else if (kind === 'items') { this.smart.items = []; this.grid.itemOptionsResponse = { requestId: this.itemsRequest, status: 'failed', options: [] }; }

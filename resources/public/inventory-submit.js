@@ -73,15 +73,15 @@ export class InventoryWorkbench extends HTMLElement {
     document.addEventListener('pointerdown', event => { if (this.picker.open && !this.picker.contains(event.target)) this.picker.open = false; });
     this.picker.addEventListener('keydown', event => { if (event.key === 'Escape') { this.picker.open = false; this.picker.querySelector('summary').focus(); } });
     // The grid renders a window of rows; windows are cut here from the whole table.
-    this.addEventListener('inventory-window', event => {
-      const { requestId, queryId, start, anchorId } = event.detail;
-      queueMicrotask(() => {
-        this.grid.windowResponse = queryId === this.queryId
-          ? { requestId, queryId, status: 'ok', model: this.windowModel(start, anchorId) }
-          : { requestId, queryId, status: 'expired' };
-      });
-    });
+    this.addEventListener('inventory-window', event => this.answerWindow(event.detail));
     this.addEventListener('inventory-resnapshot', () => this.refreshTable());
+  }
+  answerWindow({ requestId, queryId, start, anchorId }) {
+    queueMicrotask(() => {
+      this.grid.windowResponse = queryId === this.queryId
+        ? { requestId, queryId, status: 'ok', model: this.windowModel(start, anchorId) }
+        : { requestId, queryId, status: 'expired' };
+    });
   }
   // Preview is always in units.
   showMode() {
@@ -240,11 +240,15 @@ export class InventoryWorkbench extends HTMLElement {
     const left = new Set(this.model.pending.filter(entry => entry.blocked || !this.selected.includes(entry.rowId)).map(entry => entry['entry-id']));
     const rows = [...new Map(this.model.pending.filter(entry => !left.has(entry['entry-id'])).map(entry => [entry['entry-id'], entry])).values()];
     if (!rows.length) { this.setStatus('Failed', t('Select the changes to submit')); return; }
-    const shown = new Set(this.model.rows.flatMap(row => [row.id, row.entry]));
-    const hidden = this.selected.filter(id => !shown.has(id)).length;
+    const hidden = this.hiddenSelected();
     if (hidden && !window.confirm(t('The filter hides {p0} selected rows. Submit them too?', { p0: hidden }))) return;
     this.reviewed = rows.map(row => ({ 'entry-id': row['entry-id'], revision: row.revision }));
     this.requestReview();
+  }
+  // Selected rows the filter hides.
+  hiddenSelected() {
+    const shown = new Set(this.model.rows.flatMap(row => [row.id, row.entry]));
+    return this.selected.filter(id => !shown.has(id)).length;
   }
   // A row's occurrence time or reason is saved on each of its entries in turn. True while one is being saved.
   describeRow({ entries, field, value, target }) {

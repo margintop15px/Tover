@@ -611,6 +611,24 @@
           :else (sort-by #(records/name-key (text (first %) k)) order groups))))
 
 
+(defn- steady
+  "While the same view refreshes, operations already `shown` (operation id -> place) keep their place; a new one goes
+  after its neighbour in `blocks`, or first. Without `shown`, `blocks` as they are."
+  {:malli/schema [:=> [:cat [:sequential [:sequential :map]] [:maybe [:map-of :string :int]]] [:sequential [:sequential :map]]]}
+  [blocks shown]
+  (if (empty? shown)
+    blocks
+    (let [gid    (comp :groupId first)
+          blocks (remove empty? blocks)]
+      (reduce (fn [placed [before block]]
+                (if (contains? shown (gid block))
+                  placed
+                  (let [at (if before (inc (.indexOf ^java.util.List (mapv gid placed) (gid before))) 0)]
+                    (into (conj (subvec placed 0 at) block) (subvec placed at)))))
+              (vec (sort-by (comp shown gid) (filter (comp shown gid) blocks)))
+              (map vector (cons nil blocks) blocks)))))
+
+
 (def ^:private column-labels
   {"select"   ""         "expand"       ""             "thumb"        ""             "barcodes"  "Barcodes"  "actions" ""           "kind"   "Type"   "occurred-at" "Occurred at" "supplier" "Supplier" "store" "Store" "reason" "Reason" "product" "Product" "item" "Stock item"
    "article"  "Article"  "unit"         "Unit"         "warehouse"    "Warehouse"    "quantity"  "Quantity"  "price"   "Unit price" "source" "Source"
@@ -797,11 +815,12 @@
         of-source (fn [b] (cond (nil? source) true
                                 (= "member" source) (nil? b)
                                 :else (boolean (and b (or (= "imported" source) (= source (:connection-id b)))))))
-        blocks    (arrange (for [g     (groups mine accepted below editing preview?)
-                                 :let  [b (when sources? (badge g))]
-                                 :when (of-source b)]
-                             (cond-> (group ctx g preview? money?) sources? (decorate b) ozon? (with-listing listings)))
-                           keys view)
+        blocks    (steady (arrange (for [g     (groups mine accepted below editing preview?)
+                                         :let  [b (when sources? (badge g))]
+                                         :when (of-source b)]
+                                     (cond-> (group ctx g preview? money?) sources? (decorate b) ozon? (with-listing listings)))
+                                   keys view)
+                          (:shown view))
         ;; In Preview the page's selection check marks problems of the selected rows instead (Marketplace 7), stock
         ;; included. A field conflict across pending entries still marks every row; a name shared by several lines or
         ;; an existing record is one record at Submit, and the cell already says so, so it is not marked.
@@ -938,17 +957,154 @@
                                                                         (distinct (concat (keep :actor (mapcat :revisions accepted)) (keep :accepted-by origin)))))))))))
 
 
+;; Server pages: the whole table stays here; the browser gets the rows it shows.
+
+
+(def ^:private window-size 200)
+
+
+(defonce ^:private snapshots
+  ;; ponytail: one process keeps the newest 32 tables (each a whole grid); a shared store if the app runs on several.
+  (java.util.Collections/synchronizedMap
+    (proxy [java.util.LinkedHashMap] [16 0.75 true]
+      (removeEldestEntry [_] (> (.size ^java.util.Map this) 32)))))
+
+
+(defn- owner
+  "Whose tables a request may read: the member in the workspace."
+  {:malli/schema [:=> [:cat :map] :any]}
+  [context]
+  [(get-in context [:request :tover/identity :workspace-id]) (:user-id context)])
+
+
+(defn- snapshot
+  "The kept table `id` when `context`'s member made it."
+  {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
+  [context id]
+  (let [kept (when id (.get ^java.util.Map snapshots id))]
+    (when (= (owner context) (:owner kept)) kept)))
+
+
+(defn page-window
+  "Rows [start, start + 200) of a whole table, widened so an operation's rows are never split, or the window around
+  the row `anchor-id`; merges count from the window's first row."
+  {:malli/schema [:=> [:cat :map :int [:maybe :string]] :map]}
+  [{:keys [rows merges]} start anchor-id]
+  (let [rows   (vec rows)
+        total  (count rows)
+        anchor (when anchor-id (first (keep-indexed #(when (= anchor-id (:id %2)) %1) rows)))
+        spans  (into {} (for [{:keys [row rowspan]} merges y (range row (+ row (or rowspan 1)))] [y [row (+ row (or rowspan 1))]]))
+        from   (max 0 (min (if anchor (- anchor 66) start) (dec total)))
+        from   (or (first (spans from)) from)
+        to     (min total (+ from window-size))
+        to     (or (when (< to total) (second (spans (dec to)))) to)]
+    {:rows     (subvec rows from to)
+     :merges   (vec (for [m merges :when (and (<= from (:row m)) (< (:row m) to))] (update m :row - from)))
+     :viewport {:start from :end to :totalRows total :windowSize window-size}}))
+
+
+(defn- order-key
+  "Refreshes with the same key keep the operations already shown in place."
+  {:malli/schema [:=> [:cat :map] :any]}
+  [{:keys [preview mode sort direction filters editing source]}]
+  [(boolean preview) (if preview "units" mode) sort direction filters (vec editing) source])
+
+
+(defn- paged
+  "What the browser gets of the whole table `model`: its first window (around the operation `anchor` when it is
+  there, whose first row is `focusRowId`), the ids `Select all` ticks and the pending entries, each saying whether a row
+  shows it. The rest is kept for windows, revisions and filter values."
+  {:malli/schema [:=> [:cat :map [:maybe :map] :any [:maybe :string]] [:maybe :map]]}
+  [context model key anchor]
+  (when model
+    (let [id     (str (random-uuid))
+          rows   (:rows model)
+          focus  (when anchor (first (keep-indexed #(when (= anchor (:groupId %2)) %1) rows)))
+          shown  (into #{} (keep :entry) rows)
+          window (page-window model (max 0 (- (or focus 0) 66)) nil)]
+      (.put ^java.util.Map snapshots id
+            {:owner (owner context) :order-key key
+             :order (into {} (map-indexed (fn [i g] [g i])) (distinct (keep :groupId rows)))
+             :model (select-keys model [:rows :merges :columns :revisions :provenance])})
+      (-> (apply dissoc model :revisions :provenance (keys window))
+          (merge window)
+          (assoc :snapshot id
+                 :selectable (vec (distinct (keep #(get-in % [:selection :id]) (mapcat :cells rows))))
+                 :focusRowId (some->> focus (nth rows) :id))
+          (update :pending (partial mapv #(assoc % :shown (contains? shown (:entry-id %)))))))))
+
+
+(def ^:private TableInput
+  [:map [:requestId :string] [:preview :boolean] [:mode {:optional true} [:maybe [:enum "units" "money"]]]
+   [:sort {:optional true} [:maybe :string]] [:direction {:optional true} [:maybe [:enum "asc" "desc"]]]
+   [:filters {:optional true} [:maybe :map]] [:editing {:optional true} [:vector :string]]
+   [:below {:optional true} [:vector [:map [:entry :string] [:group :string]]]]
+   [:source {:optional true} [:maybe [:string {:max 200}]]]
+   ;; The table this one refreshes, and the operation to open the first window at.
+   [:previous {:optional true} [:maybe [:string {:max 100}]]] [:anchor {:optional true} [:maybe [:string {:max 500}]]]])
+
+
 (defview table
-  {:route-data access :schema [:map [:requestId :string] [:preview :boolean] [:mode {:optional true} [:maybe [:enum "units" "money"]]]
-                               [:sort {:optional true} [:maybe :string]] [:direction {:optional true} [:maybe [:enum "asc" "desc"]]]
-                               [:filters {:optional true} [:maybe :map]] [:editing {:optional true} [:vector :string]]
-                               [:below {:optional true} [:vector [:map [:entry :string] [:group :string]]]]
-                               [:source {:optional true} [:maybe [:string {:max 200}]]]]
+  {:route-data access :schema TableInput
    :query      (fn [context input] {:context context :input input})}
-  [{:keys [context] {:keys [requestId preview] :as input} :input}]
+  [{:keys [context] {:keys [requestId preview previous anchor] :as input} :input}]
+  (let [key      (order-key input)
+        previous (snapshot context previous)
+        shown    (when (= key (:order-key previous)) (:order previous))]
+    {:type :signals
+     :data {:_operationsTableJson
+            (json {:requestId requestId
+                   :model     (paged context
+                                     (table-model context (assoc (select-keys input [:mode :sort :direction :filters :editing :below :source])
+                                                                 :preview? preview :shown shown))
+                                     key anchor)})}}))
+
+
+(defview table-window
+  {:route-data access
+   :schema     [:map [:requestId :string] [:snapshot [:string {:max 100}]] [:start [:int {:min 0}]] [:anchorId {:optional true} [:maybe [:string {:max 500}]]]]
+   :query      (fn [context input] {:context context :input input})}
+  [{:keys [context] {:keys [requestId start anchorId] id :snapshot} :input}]
+  (let [kept (snapshot context id)]
+    {:type :signals
+     :data {:_operationsWindowJson
+            (json (cond-> {:requestId requestId :snapshot id}
+                    kept (assoc :window (page-window (:model kept) start anchorId))))}}))
+
+
+(defview history
+  {:route-data access
+   :schema     [:map [:requestId :string] [:snapshot [:string {:max 100}]] [:id [:string {:max 500}]] [:row [:string {:max 500}]]]
+   :query      (fn [context input] {:context context :input input})}
+  [{:keys [context] {:keys [requestId id row] kept :snapshot} :input}]
+  (let [{:keys [rows revisions provenance]} (:model (snapshot context kept))]
+    {:type :signals
+     :data {:_operationsHistoryJson
+            (json (cond-> {:requestId requestId :id id}
+                    (and (get revisions id) (some #(= row (:id %)) rows))
+                    (assoc :revisions (get revisions id) :provenance (get provenance id))))}}))
+
+
+(defn column-values
+  "The distinct texts of a table's filter column `key`, for the smart input."
+  {:malli/schema [:=> [:cat [:maybe :map] :string] [:vector :string]]}
+  [{:keys [rows columns]} key]
+  (let [x (first (keep-indexed #(when (= key (:filterKey %2)) %1) columns))]
+    (if-not x
+      []
+      (into [] (comp (map #(let [cell (get (:cells %) x)] (str (or (:display cell) (:value cell) ""))))
+                     (remove str/blank?) (distinct))
+            rows))))
+
+
+(defview filter-values
+  {:route-data access
+   :schema     [:map [:requestId :string] [:snapshot [:string {:max 100}]] [:key [:string {:max 100}]]]
+   :query      (fn [context input] {:context context :input input})}
+  [{:keys [context] {:keys [requestId key] id :snapshot} :input}]
   {:type :signals
-   :data {:_operationsTableJson (json {:requestId requestId
-                                       :model     (table-model context (assoc (select-keys input [:mode :sort :direction :filters :editing :below :source]) :preview? preview))})}})
+   :data {:_operationsValuesJson
+          (json {:requestId requestId :snapshot id :key key :values (column-values (:model (snapshot context id)) key)})}})
 
 
 (defn item-options
@@ -1048,7 +1204,7 @@
     {:workspace-id (get-in request [:tover/identity :workspace-id])
      :connections  connections
      :source       source
-     :model        (table-model context (assoc (select-keys view [:filters]) :preview? false :source source))}))
+     :model        (paged context (table-model context (assoc (select-keys view [:filters]) :preview? false :source source)) nil nil)}))
 
 
 (defn source-select
@@ -1076,6 +1232,9 @@
       :data-source                  (or source "")
       :data-model                   (json model)
       :data-on:operations-query     (->expr (.catch (@view ::table evt.detail ~options) (fn [_] (.requestFailed el "table"))))
+      :data-on:operations-window    (->expr (.catch (@view ::table-window evt.detail ~options) (fn [_] (.requestFailed el "window"))))
+      :data-on:operations-history   (->expr (.catch (@view ::history evt.detail ~options) (fn [_] (.requestFailed el "history"))))
+      :data-on:operations-values    (->expr (.catch (@view ::filter-values evt.detail ~options) (fn [_] (.requestFailed el "values"))))
       :data-on:operations-items     (->expr (.catch (@view ::item-choices evt.detail ~options) (fn [_] (.requestFailed el "items"))))
       :data-on:operations-suppliers (->expr (.catch (@view ::supplier-choices evt.detail ~options) (fn [_] (.requestFailed el "suppliers"))))
       :data-on:operations-add       (->expr (.catch (@action ::add-operation evt.detail ~options) (fn [_] (.requestFailed el "save"))))
@@ -1085,9 +1244,10 @@
       :data-on:stock-describe       (->expr (.catch (@action :tover.inventory.web/describe-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:stock-discard        (->expr (.catch (@action :tover.inventory.web/discard-entry evt.detail ~options) (fn [_] (.requestFailed el "save"))))
       :data-on:stock-accept         (->expr (.catch (@action :tover.inventory.web/accept evt.detail ~options) (fn [_] (.requestFailed el "save"))))
-      :data-signals__ifmissing      (json {:_operationsTableJson "null" :_operationsItemsJson "null" :_operationsSuppliersJson "null"
-                                           :_stockReviewJson     "null" :_stockCheckJson      "null" :_stockSaveJson           "null" :inventoryChanged ""})
-      :data-effect                  "el.tableResponse=JSON.parse($_operationsTableJson); el.itemsResponse=JSON.parse($_operationsItemsJson); el.suppliersResponse=JSON.parse($_operationsSuppliersJson); el.reviewResponse=JSON.parse($_stockReviewJson); el.checkResponse=JSON.parse($_stockCheckJson); el.saveResponse=JSON.parse($_stockSaveJson); el.changed=$inventoryChanged"}
+      :data-signals__ifmissing      (json {:_operationsTableJson  "null" :_operationsItemsJson   "null" :_operationsSuppliersJson "null"
+                                           :_operationsWindowJson "null" :_operationsHistoryJson "null" :_operationsValuesJson    "null"
+                                           :_stockReviewJson      "null" :_stockCheckJson        "null" :_stockSaveJson           "null" :inventoryChanged ""})
+      :data-effect                  "el.tableResponse=JSON.parse($_operationsTableJson); el.windowResponse=JSON.parse($_operationsWindowJson); el.historyResponse=JSON.parse($_operationsHistoryJson); el.valuesResponse=JSON.parse($_operationsValuesJson); el.itemsResponse=JSON.parse($_operationsItemsJson); el.suppliersResponse=JSON.parse($_operationsSuppliersJson); el.reviewResponse=JSON.parse($_stockReviewJson); el.checkResponse=JSON.parse($_stockCheckJson); el.saveResponse=JSON.parse($_stockSaveJson); el.changed=$inventoryChanged"}
      [:div.smart-entry
       [:smart-entry#operations-smart {:data-ignore-morph ""}]
       [:div.smart-filters {:hidden true}]]

@@ -491,14 +491,26 @@ test('preview opens with nothing ticked, and select all ticks every row', async 
   for (const box of await grid.locator('input[data-review-entry]').all()) await expect(box).not.toBeChecked();
   // Review fix: select all also ticks the rows outside the loaded window.
   const workbench = page.locator('operations-workbench');
-  await workbench.evaluate(node => { node.windowSize = 1; node.presentModel(0); });
+  // The server cuts the windows; here the grid is given one-row windows of the same table, and asks the server for them.
+  const windowAnswered = page.waitForResponse(response => response.url().includes('/view/tover.inventory.operations.web/table-window') && response.ok());
+  await workbench.evaluate(node => {
+    node.serverWindow = node.shownWindow;
+    node.shownWindow = (window, queryId) => {
+      const model = node.serverWindow(window, queryId);
+      return { ...model, rows: model.rows.slice(0, 1), merges: [], viewport: { ...model.viewport, end: model.viewport.start + 1 } };
+    };
+    node.presentModel(0);
+  });
+  await windowAnswered;
+  await expect.poll(() => grid.evaluate(node => node.model.viewport.end - node.model.viewport.start)).toBe(1);
   // The window now holds fewer operations than Preview lists (other tests may leave theirs pending too).
   await expect.poll(() => grid.evaluate(node => new Set(node.model.rows.map(row => row.entry).filter(Boolean)).size < node.model.selectable.length)).toBe(true);
   await all.check();
   await expect.poll(() => workbench.evaluate((node, ids) => ids.every(id => (node.selected ?? []).includes(id)), [member, imported])).toBe(true);
   await all.uncheck();
   await expect.poll(() => workbench.evaluate((node, ids) => ids.some(id => (node.selected ?? []).includes(id)), [member, imported])).toBe(false);
-  await workbench.evaluate(node => { delete node.windowSize; node.presentModel(0); });
+  await workbench.evaluate(node => { node.shownWindow = node.serverWindow; node.refreshTable(); });
+  await idle(page, 'operations-workbench');
   // Leaving and entering Preview again starts over the same way.
   await grid.locator(`input[data-review-entry="${member}"]`).check();
   await page.locator('.stock-pending-filter').click();

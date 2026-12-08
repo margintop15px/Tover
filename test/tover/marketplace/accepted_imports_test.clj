@@ -81,6 +81,17 @@
                      :key-fn keyword))
 
 
+(defn- history
+  "What the Revisions panel of operation `group` reads from the server for the table `model`."
+  {:malli/schema [:=> [:cat :map :map :string] :map]}
+  [ctx model group]
+  (let [{:bel/keys [query] render :bel/fn} (bel/get-view ::operations-web/history)
+        row (some #(when (= "item-history" (:type %)) (:row %)) (mapcat :actions (mapcat :cells (filter #(= group (:groupId %)) (:rows model)))))
+        input {:requestId "h" :snapshot (:snapshot model) :id group :row (or row "")}]
+    (charred/read-json (get-in (render (query (assoc ctx :request {:tover/identity {:workspace-id workspace}}) input)) [:data :_operationsHistoryJson])
+                       :key-fn keyword)))
+
+
 (defn- column
   {:malli/schema [:=> [:cat :map :string :string] :any]}
   [model group key]
@@ -178,7 +189,8 @@
             (is (= "Ozon · Shop" (column model record "source")))
             (is (= "" (column model "m1" "source"))))
           (testing "its Revisions panel opens the provenance, read-only"
-            (let [details (get-in model [:provenance (keyword record)])]
+            (is (nil? (:provenance model)) "the table leaves it on the server")
+            (let [details (:provenance (history ctx model record))]
               (is (nil? (:source details)) "the source column already names it")
               (is (= "fbs-posting:P1" (:operation details)))
               (is (= 1 (:revision details)))
@@ -188,7 +200,7 @@
               (is (= "Amendment pending" (:pending details)))
               (is (= "Revisions and source" (some #(when (= "item-history" (:type %)) (:label %))
                                                   (mapcat :actions (mapcat :cells (filter #(= record (:groupId %)) (:rows model))))))))
-            (is (nil? (get-in model [:provenance :m1])))
+            (is (nil? (:provenance (history ctx model "m1"))))
             (is (= "Revisions" (some #(when (= "item-history" (:type %)) (:label %))
                                      (mapcat :actions (mapcat :cells (filter #(= "m1" (:groupId %)) (:rows model))))))
                 "a manual record keeps its Revisions action"))
@@ -206,10 +218,12 @@
         (is (= 1 (accept-imports!)))
         (seed! ctx ::sync/source-operation-observed (operation "P1" 2 :facts buyer :lines (@#'ot/lines "100" "2")))
         (let [{:bel/keys [fn query]} (bel/get-page ::operations-web/page)
-              html                   (chassis/html (:html (fn (query (assoc ctx :request {:tover/identity {:workspace-id workspace}}) {}))))]
-          (is (str/includes? html "Accepted as proposed") "the provenance is on the page")
+              html                   (chassis/html (:html (fn (query (assoc ctx :request {:tover/identity {:workspace-id workspace}}) {}))))
+              panel                  (charred/write-json-str (history ctx (table ctx {}) record))]
+          (is (str/includes? panel "Accepted as proposed") "the Revisions panel reads the provenance")
           (doseq [text ["Ivan" "Petrov" "79990001122" "Lenina"]]
-            (is (not (str/includes? html text)) text)))))))
+            (is (not (str/includes? html text)) text)
+            (is (not (str/includes? panel text)) text)))))))
 
 
 (deftest manual-records-read-no-provenance
