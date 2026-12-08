@@ -430,11 +430,33 @@
         (is (nil? (proposals/supply-origin {} records connection)))))))
 
 
+(deftest nothing-arrived-is-only-a-shortage
+  (let [empty-supply (assoc supply :lines (supply-lines [["100" 120 0]]))
+        shortage     (proposals/shortage-operation empty-supply)]
+    (is (nil? (proposal empty-supply)) "no transfer of nothing")
+    (is (= [120] (map :quantity (get-in (proposal shortage) [:entry :lines]))) "the whole declared quantity is written off")))
+
+
+(deftest partly-arrived-supply-drops-zero-lines
+  (let [partial-supply (assoc supply :lines (supply-lines [["100" 20 20] ["200" 10 0]]))
+        p              (proposal partial-supply)]
+    (is (= [["c1:supply:S1/1" 20]] (map (juxt :line-id :quantity) (get-in p [:entry :lines]))))
+    (is (not (some #{"line quantity"} (:missing p))) "a line Ozon counted none of is no missing quantity")
+    (is (= ["200"] (map #(-> % :identifiers first :value)
+                        (observations/read-json (:lines (proposals/shortage-operation partial-supply))))))))
+
+
+(deftest surplus-moves-the-counted-quantity
+  (let [over (assoc supply :lines (supply-lines [["100" 16 17]]))]
+    (is (= [17] (map :quantity (get-in (proposal over) [:entry :lines]))))
+    (is (nil? (proposals/shortage-operation over)))))
+
+
 (deftest a-short-supply-proposes-a-write-off
   (let [short-supply (assoc supply :occurred-at "2026-11-20T08:00:00Z" :lines (supply-lines [["100" 25 24] ["200" 10 10]]))
         shortage     (proposals/shortage-operation short-supply)
         p            (proposal shortage)]
-    (is (= [24 10] (map :quantity (get-in (proposal short-supply) [:entry :lines]))) "the transfer moves what Ozon approved")
+    (is (= [24 10] (map :quantity (get-in (proposal short-supply) [:entry :lines]))) "the transfer moves what Ozon counted")
     (is (= "c1:supply:S1/shortage" (:source-operation-id shortage)))
     (is (= "write-off" (get-in p [:entry :kind])))
     (is (= "shortage at Ozon acceptance" (get-in p [:entry :reason])))

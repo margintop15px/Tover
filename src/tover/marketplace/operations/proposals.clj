@@ -400,22 +400,30 @@
   [:stock-item-id :product-name :article :barcodes :unit :quantity :warehouse-id :warehouse-name :unit-price])
 
 
-(defn- decimal
+(defn- counted
+  "A stated count, 0 included: Ozon counting none of a line is a fact."
   {:malli/schema [:=> [:cat :any] [:maybe :int]]}
   [value]
-  (whole-quantity value))
+  (some->> value str str/trim (re-matches #"\d{1,9}") parse-long))
+
+
+(defn- uncounted?
+  "A supply line Ozon counted none of: not moved, only written off as shortage."
+  {:malli/schema [:=> [:cat :map] :boolean]}
+  [line]
+  (= 0 (counted (:quantity line))))
 
 
 (defn shortage-operation
-  "Of a completed supply, the source operation of its shortage: each line Ozon approved fewer of than declared, with
-  the difference as its quantity; nil when no line is short. A surplus moves what was approved and adds nothing."
+  "Of a completed supply, the source operation of its shortage: each line Ozon counted fewer of than declared, with
+  the difference as its quantity; nil when no line is short. A surplus moves what was counted and adds nothing."
   {:malli/schema [:=> [:cat :map] [:maybe :map]]}
   [{:keys [kind source-operation-id] :as operation}]
   (when (and (= "supply" kind) (= "completed" (status operation)))
     (let [short (vec (keep (fn [{:keys [declared-quantity quantity] :as line}]
-                             (let [declared (decimal declared-quantity) approved (decimal quantity)]
-                               (when (and declared approved (> declared approved))
-                                 (-> line (assoc :quantity (str (- declared approved))) (dissoc :warehouse)))))
+                             (let [declared (counted declared-quantity) received (counted quantity)]
+                               (when (and declared received (> declared received))
+                                 (-> line (assoc :quantity (str (- declared received))) (dissoc :warehouse)))))
                            (json (:lines operation))))]
       (when (seq short)
         (assoc operation :source-operation-id (str source-operation-id shortage-suffix) :kind "supply-shortage"
@@ -447,25 +455,29 @@
   {:malli/schema [:=> [:cat Facts Operation] [:maybe Proposal]]}
   [facts {:keys [source-operation-id occurred-at from-warehouse to-warehouse] :as operation}]
   (when-let [kind (entry-kind operation)]
-    (let [lines     (resolve-lines facts operation)
-          transfer? (= "transfer" kind)
-          supplied? (#{"supply" "supply-shortage"} (:kind operation))
-          origin    (or (warehouse facts from-warehouse) (when supplied? (some->> (:supply-origin facts) (hash-map :warehouse-id))))
-          shortage? (= "supply-shortage" (:kind operation))
-          lines     (cond->> lines shortage? (map #(merge % origin)))
-          from      (when transfer? origin)
-          to        (when transfer? (warehouse facts to-warehouse))]
-      {:entry    (cond-> {:kind  kind
-                          :lines (mapv #(-> (select-keys % line-keys)
-                                            (assoc :line-id (str source-operation-id "/" (:line-key %))))
-                                       lines)}
-                   occurred-at (assoc :occurred-at occurred-at)
-                   (:warehouse-id from) (assoc :from-warehouse-id (:warehouse-id from))
-                   (:warehouse-name from) (assoc :from-warehouse-name (:warehouse-name from))
-                   (:warehouse-id to) (assoc :to-warehouse-id (:warehouse-id to))
-                   (:warehouse-name to) (assoc :to-warehouse-name (:warehouse-name to))
-                   (= "write-off" kind) (assoc :reason (if shortage? shortage-reason disposed-reason)))
-       :missing  (cond-> (missing-facts operation lines)
-                   (and supplied? (nil? origin)) (-> (concat ["warehouse"]) distinct vec))
-       :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
-                                        (mapcat :findings lines))))})))
+    (when-let [operation (if (= "supply" (:kind operation))
+                           (let [moved (remove uncounted? (json (:lines operation)))]
+                             (when (seq moved) (assoc operation :lines (observations/write-json (vec moved)))))
+                           operation)]
+      (let [lines     (resolve-lines facts operation)
+            transfer? (= "transfer" kind)
+            supplied? (#{"supply" "supply-shortage"} (:kind operation))
+            origin    (or (warehouse facts from-warehouse) (when supplied? (some->> (:supply-origin facts) (hash-map :warehouse-id))))
+            shortage? (= "supply-shortage" (:kind operation))
+            lines     (cond->> lines shortage? (map #(merge % origin)))
+            from      (when transfer? origin)
+            to        (when transfer? (warehouse facts to-warehouse))]
+        {:entry    (cond-> {:kind  kind
+                            :lines (mapv #(-> (select-keys % line-keys)
+                                              (assoc :line-id (str source-operation-id "/" (:line-key %))))
+                                         lines)}
+                     occurred-at (assoc :occurred-at occurred-at)
+                     (:warehouse-id from) (assoc :from-warehouse-id (:warehouse-id from))
+                     (:warehouse-name from) (assoc :from-warehouse-name (:warehouse-name from))
+                     (:warehouse-id to) (assoc :to-warehouse-id (:warehouse-id to))
+                     (:warehouse-name to) (assoc :to-warehouse-name (:warehouse-name to))
+                     (= "write-off" kind) (assoc :reason (if shortage? shortage-reason disposed-reason)))
+         :missing  (cond-> (missing-facts operation lines)
+                     (and supplied? (nil? origin)) (-> (concat ["warehouse"]) distinct vec))
+         :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
+                                          (mapcat :findings lines))))}))))

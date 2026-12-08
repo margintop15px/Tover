@@ -653,11 +653,11 @@
   line quantity is the fact sum, what Ozon counted; approved is the discrepancy Ozon signed off, kept as evidence."
   {:malli/schema [:=> [:cat :map [:sequential :map]] :map]}
   [line acts]
-  (let [sums   (into {} (for [[field k] act-quantities
-                              :let      [stated (map #(decimal (get % field)) acts)]
-                              :when     (and (seq stated) (every? some? stated))]
-                          [k (text (reduce + stated))]))
-        ids    (distinct (keep #(text (get % "act_id")) acts))]
+  (let [sums (into {} (for [[field k] act-quantities
+                            :let      [stated (map #(decimal (get % field)) acts)]
+                            :when     (and (seq stated) (every? some? stated))]
+                        [k (text (reduce + stated))]))
+        ids  (distinct (keep #(text (get % "act_id")) acts))]
     (cond-> (merge (dissoc line :quantity) sums)
       (seq ids) (assoc :act-id (str/join "," ids))
       (:fact-quantity sums) (assoc :quantity (:fact-quantity sums)))))
