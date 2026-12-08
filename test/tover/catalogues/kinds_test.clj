@@ -153,3 +153,39 @@
         (testing "restore brings back the same warehouse"
           (execute! ctx ::warehouses/restore-warehouse "r1" {:warehouse-id "old" :revision 2})
           (is (= ["Main" "Old"] (map :name (:records (runtime/read-model ctx ::warehouses/warehouse-catalogue {}))))))))))
+
+
+(deftest one-default-warehouse-per-workspace
+  (support/with-store
+    (fn [repo _]
+      (let [ctx      (context repo)
+            all      #(runtime/coeffect ::warehouses/all ctx {})
+            default  #(warehouses/default-warehouse-id (all))
+            marked   #(sort (keep (fn [w] (when (:default w) (:warehouse-id w))) (all)))
+            revision (fn [id] (some #(when (= id (:warehouse-id %)) (:revision %)) (all)))
+            mark!    (fn [command-id id flag]
+                       (execute! ctx ::warehouses/mark-default-warehouse command-id {:warehouse-id id :revision (revision id) :default flag}))]
+        (execute! ctx ::warehouses/register-warehouse "w1" {:warehouse-id "a" :name "A"})
+        (execute! ctx ::warehouses/register-warehouse "w2" {:warehouse-id "b" :name "B"})
+        (testing "no default by default"
+          (is (nil? (default))))
+        (testing "marking another warehouse unmarks the previous one"
+          (mark! "m1" "a" true)
+          (is (= "a" (default)))
+          (mark! "m2" "b" true)
+          (is (= ["b"] (marked)))
+          (is (= "b" (default))))
+        (testing "the mark can be cleared"
+          (mark! "m3" "b" false)
+          (is (nil? (default))))
+        (testing "archiving the default clears the mark; restoring does not bring it back"
+          (mark! "m4" "b" true)
+          (execute! ctx ::warehouses/archive-warehouse "a1" {:warehouse-id "b" :revision (revision "b")})
+          (is (nil? (default)))
+          (execute! ctx ::warehouses/restore-warehouse "r1" {:warehouse-id "b" :revision (revision "b")})
+          (is (nil? (default))))
+        (testing "an archived warehouse cannot be marked"
+          (execute! ctx ::warehouses/archive-warehouse "a2" {:warehouse-id "a" :revision (revision "a")})
+          (is (= :warehouse-unavailable (:type (rejection #(mark! "m5" "a" true))))))
+        (testing "a stale revision is refused"
+          (is (= :stale-catalogue (:type (rejection #(execute! ctx ::warehouses/mark-default-warehouse "m6" {:warehouse-id "b" :revision 1 :default true}))))))))))

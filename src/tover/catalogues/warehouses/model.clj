@@ -15,6 +15,8 @@
 (def Warehouse
   [:map
    [:warehouse-id Id] [:name :string] [:description {:optional true} :string] [:purpose {:optional true} Purpose]
+   ;; Board 09 · Mark the default warehouse: at most one active warehouse per workspace; absent is false.
+   [:default {:optional true} :boolean]
    [:status Status] [:revision [:int {:min 1}]]])
 
 
@@ -23,13 +25,18 @@
 
 
 (def Transition
-  [:map [:warehouse-id Id] [:status Status] [:revision [:int {:min 1}]]])
+  [:map [:warehouse-id Id] [:status Status] [:revision [:int {:min 1}]] [:default {:optional true} :boolean]])
+
+
+(def DefaultMark
+  [:map [:warehouse-id Id] [:default :boolean] [:revision [:int {:min 1}]]])
 
 
 (defevent warehouse-registered {:schema Warehouse})
 (defevent warehouse-updated {:schema Warehouse})
 (defevent warehouse-archived {:schema Transition})
 (defevent warehouse-restored {:schema Transition})
+(defevent default-warehouse-marked {:schema DefaultMark})
 
 
 (defmodel warehouses
@@ -37,10 +44,11 @@
    :store  :catalogue
    :schema Warehouse
    :policy ::records/workspace-member
-   :events {::warehouse-registered {:create fields}
-            ::warehouse-updated    {:set fields}
-            ::warehouse-archived   {:set [:status :revision]}
-            ::warehouse-restored   {:set [:status :revision]}}})
+   :events {::warehouse-registered     {:create fields}
+            ::warehouse-updated        {:set fields}
+            ::warehouse-archived       {:set [:status :revision :default]}
+            ::default-warehouse-marked {:set [:default :revision]}
+            ::warehouse-restored       {:set [:status :revision]}}})
 
 
 (def spec
@@ -116,13 +124,40 @@
     (records/fail! :warehouse-has-stock "Move or write off this warehouse's stock first." {}))
   (when-let [entry (:pending-entry usage)]
     (records/fail! :pending-reference "A shared pending inventory entry names this warehouse." {:entry entry}))
-  (records/archive spec facts input))
+  ;; Archiving the default clears the mark; restoring does not bring it back.
+  (update-in (records/archive spec facts input) [:events 0 :data] assoc :default false))
 
 
 (defcommand restore-warehouse
   {:input Reviewed :policy ::records/workspace-member :cofx [[:record ::warehouses by-id]] :emits #{::warehouse-restored}}
   [facts input]
   (records/restore spec facts input))
+
+
+(defn default-warehouse-id
+  "The active warehouse marked default among `warehouses`, else nil."
+  {:malli/schema [:=> [:cat [:sequential :map]] [:maybe :string]]}
+  [warehouses]
+  (some #(when (and (:default %) (= "active" (:status %))) (:warehouse-id %)) warehouses))
+
+
+(def MarkDefaultWarehouse
+  "`default` false clears the mark of the reviewed warehouse."
+  [:map [:warehouse-id Id] [:revision [:int {:min 1}]] [:default :boolean]])
+
+
+(defcommand mark-default-warehouse
+  {:input MarkDefaultWarehouse          :policy ::records/workspace-member :cofx [[:record ::warehouses by-id] all]
+   :emits #{::default-warehouse-marked}}
+  [{:keys [record records scope]} {:keys [warehouse-id revision default]}]
+  (let [record (records/current! spec record revision)]
+    (when (and default (not= "active" (:status record)))
+      (records/fail! :warehouse-unavailable "Choose an active warehouse." {}))
+    (let [mark     (fn [w flag] {:type ::default-warehouse-marked :data {:warehouse-id (:warehouse-id w) :default flag :revision (inc (:revision w))}})
+          previous (when default (filter #(and (:default %) (not= warehouse-id (:warehouse-id %))) records))]
+      (if (= (boolean default) (boolean (:default record)))
+        {}
+        {:events (conj (mapv #(mark % false) previous) (mark record default)) :fx (records/publish scope)}))))
 
 
 (defreadmodel warehouse-catalogue

@@ -36,6 +36,10 @@
       (is (= {:warehouse-id "r1" :revision 3 :purpose "sales"} (:input (edit "warehouses" "purpose" "sales" 3))))
       (is (= {:supplier-id "r1" :revision 3 :contact "+1"} (:input (edit "suppliers" "contact" "+1" 3))))
       (is (= {:store-id "r1" :revision 3 :default-warehouse-id "main"} (:input (edit "stores" "default-warehouse-id" "main" 3)))))
+    (testing "the Default column marks or clears the workspace default warehouse"
+      (is (= [::warehouses/mark-default-warehouse {:warehouse-id "r1" :revision 3 :default true}]
+             ((juxt :id :input) (edit "warehouses" "default" "true" 3))))
+      (is (= {:warehouse-id "r1" :revision 3 :default false} (:input (edit "warehouses" "default" "" 3)))))
     (testing "status archives or restores; only products delete"
       (is (= [::products/archive-product ::products/restore-product ::products/delete-product]
              (map #(:id (edit "products" "status" % 3)) ["archived" "active" "deleted"])))
@@ -61,15 +65,17 @@
 
 
 (deftest every-kind-builds-its-columns
-  (let [row   {:id "w" :name "Main" :status "active" :revision 1 :purpose "storage" :can-delete? true}
+  (let [row   {:id "w" :name "Main" :status "active" :revision 1 :purpose "storage" :can-delete? true :default true}
         cells (:cells (grid/grid-row "warehouses" row))]
-    (is (= ["Main" "" "storage" "active"] (map :value cells)))
+    (is (= ["Main" "" "storage" "true" "active"] (map :value cells)))
     (is (= "select" (get-in (nth cells 2) [:editor :type])) "purpose is a select")
-    (is (= ["active" "archived"] (map :value (get-in (nth cells 3) [:editor :options]))) "warehouses never delete"))
+    (is (= ["" "true"] (map :value (get-in (nth cells 3) [:editor :options]))) "default is marked or not")
+    (is (= "" (:value (nth (:cells (grid/grid-row "warehouses" (dissoc row :default))) 3))))
+    (is (= ["active" "archived"] (map :value (get-in (nth cells 4) [:editor :options]))) "warehouses never delete"))
   (is (= ["name" "address" "contact" "purchased" "status"] (map :key (:columns (grid/grid "suppliers" [] {})))))
   (is (= ["name" "status"] (map :key (:columns (grid/grid "categories" [] {})))))
   (is (= ["name" "description" "purpose"] (map (comp :path :target) (:draftCells (grid/grid "warehouses" [] {}))))
-      "a new row starts from empty cells for every field but status")
+      "a new row starts from empty cells for every field but status and the default mark")
   (is (= "warehouses" (get-in (grid/grid-row "stores" {:id "s" :name "Shop" :status "active" :revision 1})
                               [:cells 1 :target :lookupKind]))))
 

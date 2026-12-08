@@ -78,7 +78,10 @@
                   :commands [::warehouses/register-warehouse ::warehouses/update-warehouse ::warehouses/archive-warehouse
                              ::warehouses/restore-warehouse]
                   :columns  [{:key :name :label "Name" :width 280} {:key :description :label "Description" :width 280}
-                             {:key :purpose :label "Purpose" :width 160 :options purposes}]}
+                             {:key :purpose :label "Purpose" :width 160 :options purposes}
+                             ;; Board 09 · Mark the default warehouse: its own command, never part of a new row.
+                             {:key     :default :label "Default" :width 160 :options [["true" "Default"]]
+                              :command ::warehouses/mark-default-warehouse}]}
     "suppliers" {:title    "Suppliers" :read-model ::suppliers/supplier-catalogue :rows :records :by-id :id :id-key :supplier-id
                  :extra    with-purchases
                  :commands [::suppliers/register-supplier ::suppliers/update-supplier ::suppliers/archive-supplier
@@ -143,7 +146,7 @@
         target (fn [path] {:type "catalogue-edit" :id id :rowId id :revision revision :path path :kind kind})]
     {:id    id :groupId id :label (:name row)
      :cells (conj (mapv (fn [{:keys [key lookup options read-only]}]
-                          (let [value (get row key)]
+                          (let [value (as-> (get row key) v (if (true? v) "true" v))]
                             (if read-only
                               {:value (or value "") :readOnly true}
                               (assoc (cond lookup (reference-cell value)
@@ -174,7 +177,8 @@
      :columns    (mapv (fn [{:keys [key label width]}] {:key (name key) :label (i18n/t label) :width width :sortKey (name key)})
                        (conj columns {:key :status :label "Status" :width 140}))
      ;; Empty cells a new row starts from; the browser keeps it as a draft until Save.
-     :draftCells (pop (:cells (grid-row kind {:id "" :revision 0 :status "active"})))
+     :draftCells (let [own (set (keep #(when (:command %) (name (:key %))) columns))]
+                   (vec (remove #(own (get-in % [:target :path])) (pop (:cells (grid-row kind {:id "" :revision 0 :status "active"}))))))
      :rows       (vec (map-indexed (fn [index row] (assoc (grid-row kind row) :rowIndex index :groupIndex index)) rows))
      :editStates []}))
 
@@ -253,7 +257,8 @@
   {:malli/schema [:=> [:cat :map] [:maybe [:tuple :qualified-keyword :map]]]}
   [{:keys [kind id revision path value values]}]
   (let [{:keys [id-key columns] [register update archive restore delete] :commands} (get kinds kind)
-        field (some #(when (= path (name (:key %))) (:key %)) columns)]
+        column (some #(when (= path (name (:key %))) %) columns)
+        field (:key column)]
     (cond
       (zero? revision) [register (into {id-key id :name (get (update-keys values name) "name" "")}
                                        (keep (fn [{:keys [key]}]
@@ -261,6 +266,7 @@
                                        columns)]
       (= "status" path) (when-let [command (get {"archived" archive "active" restore "deleted" delete} value)]
                           [command {id-key id :revision revision}])
+      (:command column) [(:command column) {id-key id :revision revision field (= "true" value)}]
       field [update {id-key id :revision revision field (when-not (str/blank? value) value)}])))
 
 
