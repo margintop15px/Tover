@@ -132,6 +132,15 @@
     (mapv (comp persistent! val) (persistent! rows))))
 
 
+(defn count-all
+  "How many entities of `model` the scope's domain graph holds: one scan of their type statements."
+  {:malli/schema [:=> [:cat :map :map] :int]}
+  [{:keys [tx] :as context} model]
+  (with-open [rows (.getStatements ^RepositoryConnection tx nil RDF/TYPE (:type (vocabulary model)) false
+                                   (into-array Resource [(graph context :domain)]))]
+    (count (iterator-seq rows))))
+
+
 (defn write-model!
   "Replace model-owned fields in the active transaction; retain unrelated RDF predicates."
   {:malli/schema [:=> [:cat :map :map :map] :nil]}

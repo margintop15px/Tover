@@ -105,6 +105,29 @@
                                   definition))))))
 
 
+(defn rows-by-id
+  "Rows of `model-id` by id in the scope's workspace; missing ids are left out. Ids beyond a quarter of the model read
+  the whole model in one scan per field, about four times cheaper per row than a lookup by id; fewer are read by id."
+  {:malli/schema [:=> [:cat :map :qualified-keyword [:sequential :string]] [:map-of :string :map]]}
+  [context model-id ids]
+  (let [ids (distinct ids)]
+    (if (empty? ids)
+      {}
+      (let [definition (bel/get-model model-id)
+            id-key     (:id definition)]
+        (runtime/with-store context :catalogue :repeatable-read
+          (fn [{:keys [tx scope] :as context}]
+            (let [adapter (store/store context :catalogue)
+                  scope   (store/store-scope scope)
+                  rdf     {:tx tx :graphs (:graphs adapter) :scope scope}]
+              ;; ponytail: measured 73 µs per lookup vs 17 µs per scanned row; one cut-over for every model.
+              (if (< (* 4 (count ids)) (source/count-all rdf definition))
+                (into {} (keep (fn [id] (some->> (store/-load adapter tx scope definition id) (vector id)))) ids)
+                (let [wanted (set ids)]
+                  (into {} (keep #(let [id (get % id-key)] (when (wanted id) [id %])))
+                        (source/load-all rdf definition)))))))))))
+
+
 (defn choices
   "Records as relationship choices: `{:id :name :status}`, sorted by name, deleted ones left out."
   {:malli/schema [:=> [:cat [:sequential :map] :keyword] [:vector :map]]}

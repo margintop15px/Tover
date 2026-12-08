@@ -23,7 +23,6 @@
     [bel-rdf.adapter :as rdf-adapter]
     [bel.core :as bel :refer [defcommand defevent defmodel defprocessor defreadmodel]]
     [bel.runtime :as runtime]
-    [bel.store :as store]
     [bel.validation :as validation]
     [clojure.edn :as edn]
     [clojure.string :as str]
@@ -363,14 +362,7 @@
   "Rows of `model-id` by id in the scope's workspace; missing ids are left out."
   {:malli/schema [:=> [:cat :map :qualified-keyword [:sequential :string]] [:map-of :string :map]]}
   [context model-id ids]
-  (if (empty? ids)
-    {}
-    (let [definition (bel/get-model model-id)]
-      (runtime/with-store context :catalogue :repeatable-read
-        (fn [{:keys [tx scope] :as context}]
-          (let [adapter (store/store context :catalogue)]
-            (into {} (keep (fn [id] (some->> (store/-load adapter tx (store/store-scope scope) definition id) (vector id))))
-                  (distinct ids))))))))
+  (records/rows-by-id context model-id ids))
 
 
 (defmethod runtime/coeffect ::connection-positions

@@ -139,6 +139,24 @@
           (is (= [] (records/all-records ctx ::entries/entry-lines :entry-line-id))))))))
 
 
+(deftest rows-by-id-reads-few-ids-one-by-one-and-many-in-one-scan
+  (support/with-store
+    (fn [repo _]
+      (let [ctx   (context repo)
+            other (runtime/prepare-context (assoc ctx :workspace-id (:workspace-id support/other-scope)
+                                                  :memberships [{:workspace-id (:workspace-id support/other-scope) :role :member}]))
+            lines (mapv #(assoc record-line :record-line-id (str "rec-1#1/" %) :position % :quantity-change (inc %)) (range 40))
+            by-id (into {} (map (juxt :record-line-id identity)) lines)]
+        (emit! ctx (mapv #(hash-map :type ::acceptance/inventory-record-line-accepted :data %) lines))
+        (emit! other [{:type ::acceptance/inventory-record-line-accepted :data (assoc record-line :record-line-id "theirs")}])
+        (is (= {} (records/rows-by-id ctx ::acceptance/record-lines [])))
+        (is (= (select-keys by-id ["rec-1#1/3"]) (records/rows-by-id ctx ::acceptance/record-lines ["rec-1#1/3" "missing" "theirs"]))
+            "few ids: by id, missing and foreign ones left out")
+        (let [many (conj (vec (take 35 (keys by-id))) "missing" "theirs" (first (keys by-id)))]
+          (is (= (select-keys by-id many) (records/rows-by-id ctx ::acceptance/record-lines many))
+              "many ids: one scan, the same rows"))))))
+
+
 (deftest line-events-diff
   (let [events (entries/line-events "e" [{:line-id "l1" :barcodes ["a"]} {:line-id "l2" :barcodes ["b" "c"]}]
                                     [{:line-id "l2" :barcodes ["c" "d"] :quantity 2} {:line-id "l3"}])]
