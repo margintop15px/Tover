@@ -1876,6 +1876,53 @@
         (is (= ["COMPLETED" "COMPLETED" "CANCELLED" "COMPLETED"] (map status ["10" "20" "30" "40"])))))))
 
 
+(deftest supplies-recorded-by-an-older-adapter-are-read-again-once
+  (support/with-store
+    (fn [repo _]
+      (let [calls       (atom [])
+            answer      (fn [path body]
+                          (case path
+                            "/v3/supply-order/list" {:order_ids (if (= "" (:last_id body)) [2 1] []) :last_id "end"}
+                            "/v3/supply-order/get" {:orders (for [id (map parse-long (:order_ids body))]
+                                                              {:order_id id :state "COMPLETED" :state_updated_date "2026-01-01T00:00:00Z"
+                                                               :supplies [{:supply_id (* 10 id) :bundle_id (str "b" id) :state "COMPLETED"}]})}
+                            "/v1/supply-order/bundle" {:items [{:sku 100 :quantity 5}] :has_next false}
+                            "/v1/supply-order/act/product/get" {:supply_id (:supply_id body) :supply_acts []}
+                            nil))
+            marketplace {:verify (constantly nil) :repo repo :key key-bytes :pacer (atom {})
+                         :post   (fn [path body _]
+                                   (swap! calls conj [path body])
+                                   (if-let [answer (answer path body)]
+                                     {:status 200 :body (json/write-json-str answer)}
+                                     (update (ozon path body) :body json/write-json-str)))}
+            system      (support/bel-system {:repo repo :marketplace marketplace})
+            ctx         (assoc (context system) :scope scope)
+            row         #(runtime/read-model ctx ::connections/connections {:connection-id c})
+            finish!     #(loop [left 60]
+                           (when (and (pos? left) (= "open" (:run-state (row))))
+                             (runtime/run-processors! system) (recur (dec left))))
+            acts        #(sort (keep (fn [[path body]] (when (= "/v1/supply-order/act/product/get" path) (:supply_id body))) @calls))
+            sync!       (fn [n]
+                          (reset! calls [])
+                          (runtime/execute! ctx ::sync/start-marketplace-sync
+                                            {:command-id (str "s" n) :input {:attempt-id (str "s" n) :run-id (str "R" n) :connection-id c :trigger "member"}})
+                          (finish!)
+                          (acts))]
+        (runtime/execute! ctx ::stores/register-store {:command-id "st1" :input {:store-id "s" :name "Ozon shop"}})
+        (runtime/execute! ctx ::connections/connect-marketplace-account
+                          {:command-id "connect-1"
+                           :input      {:connection-id        c :store-id                  "s"   :provider         "ozon"                  :client-id "123"
+                                        :secret-ref           (connector/store-secret! marketplace workspace "k")
+                                        :verification-outcome "verified" :account-currency "RUB" :readable-domains ["products" "supplies"]}})
+        (with-redefs [ozon/adapter-version "ozon-old"]
+          (runtime/run-processors! system)
+          (finish!)
+          (is (= [10 20] (acts)) "the first pass reads every supply")
+          (is (= [] (sync! 2)) "a settled completed supply is not read again"))
+        (is (= [10 20] (sync! 3)) "after the adapter changed, each is read once more")
+        (is (= [] (sync! 4)) "and only once")))))
+
+
 (deftest only-an-absent-or-undecryptable-key-rejects-the-credentials
   (support/with-store
     (fn [repo _]

@@ -1233,11 +1233,16 @@
 
 
 (defn- known-orders
-  "Order ids of a connection's stored supplies."
+  "Order ids of a connection's stored supplies, all of them observed under the current adapter version. An order
+  with a supply observed under an older one is unknown, so it is detailed again once."
   {:malli/schema [:=> [:cat :map :string] [:set :string]]}
   [context connection-id]
-  (into #{} (map #(first (str/split % #"/")))
-        (values-where context ::source-operations :refetch-key {:connection-id connection-id :kind "supply"})))
+  (let [order  #(first (str/split % #"/"))
+        stored (values-where context ::source-operations :refetch-key {:connection-id connection-id :kind "supply"})
+        fresh  (set (values-where context ::source-operations :refetch-key
+                                  {:connection-id connection-id :kind "supply" :adapter-version ozon/adapter-version}))
+        stale  (into #{} (comp (remove fresh) (map order)) stored)]
+    (into #{} (comp (map order) (remove stale)) stored)))
 
 
 (defn- stored-supplies
