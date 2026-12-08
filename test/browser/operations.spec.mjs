@@ -48,6 +48,15 @@ async function choose(page, id, path, label, selector = '.inventory-cell-editor 
   await idle(page, 'operations-workbench');
 }
 
+// A transfer's «Склад» cell holds both sides: one select each, saved together.
+async function route(page, id, from, to) {
+  const selects = (await editor(page.locator('#operations-grid'), id, 'route', '.inventory-route-editor')).locator('select');
+  await selects.nth(0).selectOption({ label: from });
+  await selects.nth(1).selectOption({ label: to });
+  await selects.nth(1).press('Enter');
+  await idle(page, 'operations-workbench');
+}
+
 async function addOperation(page, kind) {
   const grid = page.locator('#operations-grid');
   const before = await grid.evaluate(node => node.model.pending.map(entry => entry['entry-id']));
@@ -151,13 +160,14 @@ test('record a purchase and a sale, preview, submit, and see stock change', asyn
   await shot(page, 'operations-3-accepted');
   await expect.poll(() => grid.evaluate(node => node.model.pending.length)).toBe(0);
 
-  // Transfer 2 from Main to Back: a red leaving row and a green entering row; the cost moves with the units.
+  // Transfer 2 from Main to Back: one row whose «Склад» shows the route; the cost moves with the units.
   const transfer = await addOperation(page, 'transfer');
   await choose(page, transfer.line, 'item', `T-shirt ${suffix} / M`, '.inventory-goods-choice');
-  await choose(page, transfer.line, 'from-warehouse', `Main ${suffix}`);
-  await choose(page, transfer.line, 'to-warehouse', `Back ${suffix}`);
+  await route(page, transfer.line, `Main ${suffix}`, `Back ${suffix}`);
   await type(page, transfer.line, 'quantity', '2');
-  await expect(grid.locator(`tr[data-row-id="${transfer.line}|in"] td[data-column-key="quantity"]`)).toHaveText('+2');
+  await expect(grid.locator(`tr[data-row-id="${transfer.line}"] td[data-column-key="warehouse"]`)).toHaveText(`Main ${suffix} → Back ${suffix}`);
+  await expect(grid.locator(`tr[data-row-id="${transfer.line}|in"]`)).toHaveCount(0);
+  await expect(grid.locator(`tr[data-row-id="${transfer.line}"] td[data-column-key="quantity"]`)).toHaveText('2');
   await shot(page, 'operations-5-transfer');
   await submit(page);
   await expect.poll(() => grid.evaluate(node => node.model.pending.length)).toBe(0);
@@ -268,7 +278,7 @@ test('smart input: add a purchase with Done, keep it across a reload, cancel wit
   expect(errors).toEqual([]);
 });
 
-test('production: blank rows add inputs and outputs in Preview', async ({ page }) => {
+test('production: "+" adds inputs and outputs in Preview', async ({ page }) => {
   await signIn(page);
   await page.goto('/operations');
   const grid = page.locator('#operations-grid');
@@ -281,8 +291,13 @@ test('production: blank rows add inputs and outputs in Preview', async ({ page }
   const input = await editor(grid, output, 'item', '.inventory-cell-editor > input');
   await input.fill(`Pack ${Date.now()}`); await input.press('Enter');
   await idle(page, 'operations-workbench');
-  await expect(grid).toContainText('+ Add output');
+  await expect(grid.getByRole('button', { name: 'Add output', exact: true })).toHaveCount(1);
   await expect(grid).toContainText('Choose an input');
+  const rows = () => grid.evaluate((node, entry) => node.model.rows.filter(row => row.groupId === entry).length, entry);
+  const before = await rows();
+  await grid.getByRole('button', { name: 'Add output', exact: true }).click();
+  await idle(page, 'operations-workbench');
+  await expect.poll(rows).toBe(before + 1);
   await shot(page, 'operations-6-production');
 });
 
@@ -345,7 +360,7 @@ test('edit, copy and cancel an accepted operation', async ({ page }) => {
     await idle(page, 'operations-workbench');
     return (await added())[0];
   };
-  const press = (row, name) => cell(row, 'actions').getByRole('button', { name, exact: true }).click();
+  const press = (row, name) => grid.locator(`tr[data-row-id="${row}"]`).getByRole('button', { name, exact: true }).click();
   const acceptedRow = id => grid.evaluate((node, id) => node.model.rows.find(row => row.groupId === id).id, id);
 
   const quantity = row => cell(row, 'quantity');
@@ -366,7 +381,9 @@ test('edit, copy and cancel an accepted operation', async ({ page }) => {
   // 26: Edit opens the accepted operation in Preview; the first changed cell makes a pending revision, a second edit lands in it.
   const edit = async () => { await press(await acceptedRow(purchase), 'Edit'); await idle(page, 'operations-workbench'); };
   await edit();
-  expect(await grid.evaluate((node, id) => node.model.rows.filter(row => row.groupId === id).length, purchase)).toBe(2);
+  // One row per line; its "+" adds another.
+  expect(await grid.evaluate((node, id) => node.model.rows.filter(row => row.groupId === id).length, purchase)).toBe(1);
+  await expect(cell(row, 'actions').getByRole('button', { name: 'Add line', exact: true })).toHaveCount(1);
   expect(await page.locator('operations-workbench').evaluate(node => node.model.pending.filter(entry => entry['entry-id'] === node.scope.editing[0]).length)).toBe(0);
   const revision = await newEntry(() => type(page, row, 'quantity', '8'));
   await expect(quantity(row)).toHaveText('10 → 8');
@@ -418,7 +435,7 @@ test('edit, copy and cancel an accepted operation', async ({ page }) => {
   await type(page, `${purchase}|`, 'reason', 'Entered twice');
   await shot(page, 'operations-8-cancelling');
   await submitOnly([cancellation]);
-  expect(await grid.evaluate((node, id) => node.model.rows.find(row => row.groupId === id).cells.at(-1).actions.map(action => action.label), purchase))
+  expect(await grid.evaluate((node, id) => node.model.rows.find(row => row.groupId === id).cells.flatMap(cell => cell.actions || []).map(action => action.label), purchase))
     .toEqual(['Revisions', 'Copy']);
   await shot(page, 'operations-9-cancelled');
 

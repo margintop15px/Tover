@@ -230,10 +230,12 @@ test('creating a product opens it at the top of the preview with an editable cos
   await expect(grid.locator(`input[data-review-entry="${key}"]`)).not.toBeChecked();
   await expect(grid.locator('tr[data-row-id="new-row:' + key.split(':').slice(1, 3).join(':') + '"] td[data-column-key="unit-cost"]')).toHaveText('');
   await shot(page, '8-created');
-  // Back in Preview later, the new product keeps a blank row for another stock item.
+  // Back in Preview later, the new product's "+" opens a blank row for another stock item.
   await page.locator('.stock-pending-filter').click();
   await page.locator('.stock-pending-filter').click();
   const blank = `new-row:${key.split(':').slice(1, 3).join(':')}`;
+  await expect.poll(() => grid.evaluate((node, id) => node.model.rows.some(row => row.id === id), blank)).toBe(false);
+  await grid.locator(`tr[data-row-id="${key}"]`).getByRole('button', { name: 'Add stock item', exact: true }).click();
   await expect.poll(() => grid.evaluate((node, id) => node.model.rows.some(row => row.id === id), blank)).toBe(true);
   await cell(page, key, 'occurred-at', yesterday());
   await page.locator('#stock-grid input.inventory-select-all').check();

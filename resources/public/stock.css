@@ -279,4 +279,6 @@ inventory-grid .inventory-cell-placeholder{color:var(--iw-muted);font-weight:400
 .operations-workbench .sheet-actions .operations-aside-reason{width:140px}
 .operations-workbench .sheet-actions .operations-aside{display:contents}
 
-.inventory-thumb{width:24px;height:24px;object-fit:cover;border-radius:3px;vertical-align:middle;margin-right:6px;background:var(--iw-surface-2,transparent)}
+:is(#stock-grid,#operations-grid) .jss_worksheet>tbody>tr>td>img.inventory-thumb{display:block;width:24px;height:24px;margin:0 auto;object-fit:cover;border-radius:3px;background:var(--iw-surface-2,transparent);cursor:zoom-in}
+:is(#stock-grid,#operations-grid) .jss_worksheet>tbody>tr>td[data-column-key=thumb]{padding:3px}
+.inventory-thumb-preview{position:fixed;z-index:1000;width:240px;height:240px;object-fit:contain;background:var(--iw-bg,#fff);border:1px solid var(--iw-line,#ccc);border-radius:6px;box-shadow:0 8px 24px #0005;pointer-events:none}

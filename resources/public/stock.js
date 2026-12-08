@@ -56,6 +56,12 @@ class StockWorkbench extends InventoryWorkbench {
       this.setScope({ ...this.scope, pending: true, editing: [...new Set([...(this.scope.editing ?? []), id])] }, this.scopeLabel);
     });
     this.addEventListener('stock-describe-row', event => this.describeRow(event.detail));
+    // + on a product's first row opens its new stock item row in Preview, with the variant cell to type in.
+    this.addEventListener('stock-add-item', event => {
+      const { id } = event.detail;
+      const { productName, newRowId, warehouseId, variant, article, barcodes, unit, 'unit-cost': _cost, 'category-id': _category, 'store-id': _store, ...rest } = this.scope;
+      this.setScope({ ...rest, pending: true, newRow: true, addTo: id, newRowId: `new-row:${id}` }, this.scopeLabel, true);
+    });
     this.pendingButton.addEventListener('click', () => (this.scope.pending ? this.leavePreview() : this.setScope({ ...this.scope, pending: true }, this.scopeLabel)));
     this.submitButton.addEventListener('click', () => this.review());
     this.chip.addEventListener('click', () => { this.setScope({}, ''); this.smart.focusInput(); });
@@ -139,7 +145,7 @@ class StockWorkbench extends InventoryWorkbench {
   // Leaving the preview keeps a product filter; a product being created only lived in the preview.
   // Leaving it also ends editing: the rows opened with Edit go back to read-only.
   leavePreview() {
-    const { productName, editing, newRowId, newRow, warehouseId, ...rest } = this.scope;
+    const { productName, editing, newRowId, newRow, warehouseId, addTo, ...rest } = this.scope;
     this.setScope(productName ? {} : { ...rest, pending: false }, productName ? '' : this.scopeLabel);
   }
   setScope(scope, label, focus = false) {

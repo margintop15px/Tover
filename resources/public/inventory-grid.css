@@ -118,3 +118,7 @@ inventory-grid.inventory-grid-virtual .jss_worksheet > thead { position:sticky; 
 inventory-grid.inventory-grid-virtual .jss_worksheet > tbody > tr.inventory-virtual-spacer,
 inventory-grid.inventory-grid-virtual .jss_worksheet > tbody > tr.inventory-virtual-spacer > td { min-height:0; padding:0; border:0; pointer-events:none; background:var(--iw-bg); }
 inventory-grid .inventory-window-notice { position:sticky; bottom:0; z-index:6; margin-top:-1px; background:var(--iw-bg); color:var(--iw-muted); }
+inventory-grid .inventory-route-editor { position:absolute; top:0; left:0; z-index:6; align-items:center; gap:4px; min-width:max(100%, 320px); box-shadow:0 8px 20px #0003; }
+inventory-grid .inventory-route-editor > select { flex:1; }
+inventory-grid .jss_worksheet > tbody > tr > td:has(> .inventory-route-editor) { overflow:visible !important; }
+inventory-grid .inventory-route-arrow { flex:none; color:var(--iw-muted); }

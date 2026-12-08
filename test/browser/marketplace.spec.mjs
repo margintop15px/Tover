@@ -90,11 +90,12 @@ test('ozon rows are unchecked in preview', async ({ page }) => {
   // Nothing is ticked, so nothing is checked: only M2's missing source warehouse is marked, by the proposal.
   await expect(grid(page).locator('.stock-finding')).toHaveClass([/stock-finding-missing/]);
   await expect(grid(page).locator('.stock-finding')).toHaveAttribute('data-column-key', 'warehouse');
-  // The Kettle's Ozon picture sits in its «Товар» cell, on Operations and on Stock.
-  await expect(cell(page, line(sale), 'product').locator('img.inventory-thumb')).toHaveCount(1);
-  await expect(cell(page, line(sale), 'product').locator('img.inventory-thumb')).toHaveAttribute('src', /^data:image\/gif/);
+  // The Kettle's Ozon picture sits in its own column left of «Товар», on Operations and on Stock.
+  await expect(cell(page, line(sale), 'thumb').locator('img.inventory-thumb')).toHaveCount(1);
+  await expect(cell(page, line(sale), 'thumb').locator('img.inventory-thumb')).toHaveAttribute('src', /^data:image\/gif/);
+  await expect(cell(page, line(sale), 'product').locator('img.inventory-thumb')).toHaveCount(0);
   await page.goto('/');
-  await expect(page.locator('#stock-grid img.inventory-thumb').first()).toBeAttached();
+  await expect(page.locator('#stock-grid td[data-column-key="thumb"] img.inventory-thumb').first()).toBeAttached();
   expect(errors).toEqual([]);
 });
 
@@ -209,18 +210,16 @@ test('negative balance warns but submits', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test('a missing source warehouse marks the from row', async ({ page }) => {
+test('a missing source warehouse marks the route', async ({ page }) => {
   const errors = watch(page);
   await signIn(page);
   await preview(page, [sourceless]);
   const from = line(sourceless);
   await expect(cell(page, from, 'warehouse')).toHaveClass(/stock-finding-missing/);
-  await expect(cell(page, `${from}|in`, 'warehouse')).toHaveText('Tver');
-  await expect(cell(page, `${from}|in`, 'warehouse')).not.toHaveClass(/stock-finding-missing/);
-  // Ticked, the check's problem marks the from row's warehouse only.
+  await expect(cell(page, from, 'warehouse')).toHaveText('— → Tver');
+  // Ticked, the check's problem marks the route, not the quantity.
   await box(page, sourceless).check();
   await expect(cell(page, from, 'warehouse')).toHaveClass(/stock-finding-error/);
-  await expect(cell(page, `${from}|in`, 'warehouse')).not.toHaveClass(/stock-finding-error/);
   await expect(cell(page, from, 'quantity')).not.toHaveClass(/stock-finding-error/);
   await box(page, sourceless).uncheck();
   expect(errors).toEqual([]);
@@ -234,10 +233,9 @@ test('detected move is a transfer row', async ({ page }) => {
   await expect(box(page, move)).not.toBeChecked();
   await expect(cell(page, out, 'kind')).toHaveText('Transfer');
   await expect(cell(page, out, 'product')).toHaveText('Sieve');
-  await expect(cell(page, out, 'warehouse')).toHaveText('Hub A');
-  await expect(cell(page, out, 'quantity')).toHaveText('−5');
-  await expect(cell(page, `${out}|in`, 'warehouse')).toHaveText('Hub B');
-  await expect(cell(page, `${out}|in`, 'quantity')).toHaveText('+5');
+  await expect(cell(page, out, 'warehouse')).toHaveText('Hub A → Hub B');
+  await expect(cell(page, out, 'quantity')).toHaveText('5');
+  await expect(cell(page, `${out}|in`, 'warehouse')).toHaveCount(0);
   await expect(cell(page, out, 'source')).toHaveText('Ozon · Browser shop');
   await expect(cell(page, out, 'source')).toHaveAttribute('title', /2026-11-19T10:00:00Z/);
   expect(errors).toEqual([]);

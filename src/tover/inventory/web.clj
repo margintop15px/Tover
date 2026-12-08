@@ -262,7 +262,7 @@
                   [(if (or correction (some (complement blocked?) lines)) {:selection {:id id :label (i18n/t "Include in submit")}} {:value ""})]
                   ;; Read mode opens an item's history from the first column.
                   [(if item {:value "" :actions [{:type "item-history" :id (:stock-item-id item) :label (i18n/t "History")}]} {:value ""})])
-                (into (or product-cells (repeat 2 {:value ""})))
+                (into (or product-cells (repeat 3 {:value ""})))
                 (conj (field "store-id" (get details "store-id")))
                 (conj (or label-cell
                           (let [marks   (cond-> []
@@ -520,7 +520,8 @@
                                      (cond-> {:value (or value "") :display (or (names value) "")}
                                        target (assoc :editor {:type "select" :allowEmpty true :options (choices rows id-key)}
                                                      :target (assoc target :path field :field field))))]
-                          [{:value label :className "stock-product-cell"}
+                          [{:value ""}
+                           {:value label :className "stock-product-cell"}
                            (pick "category-id" category-id category-name categories :category-id)]))
         new-rows (fn [group base-of]
                    (for [[variant ls] (group-by #(or (some-> (:variant-label %) str/trim) "") (new-lines group))]
@@ -540,8 +541,8 @@
                        :label-cell        {:value   (or typed "") :editor {:type "text"} :className (if typed "stock-variant-cell" "stock-variant-cell stock-variant-empty")
                                            :display (or typed (i18n/t "+ New stock item: type its variant"))
                                            :target  {:type "stock-new-field" :id id :rowId id :path "item"}}}))
-        ;; Outside Preview a product shows the new stock item row only when picked from the search.
-        blank? (fn [product-id] (or preview? (and newRow (= (or productId addTo) product-id))))
+        ;; A product shows the new stock item row when picked from the search or after its +.
+        blank? (fn [product-id] (boolean (and newRow (= (or productId addTo) product-id))))
         existing (for [{:keys [product-id name archived? items] :as p} products
                        :when (or (nil? productId) (= productId product-id))
                        :let [items (cond->> items itemId (filter #(= itemId (:stock-item-id %))))
@@ -559,8 +560,8 @@
                                           (when-not itemId (new-rows product-id #(hash-map "product-id" product-id "variant" %)))
                                           (when (and (blank? product-id) (not archived?)) [(blank-row product-id {"product-id" product-id} taken)]))]
                        :when (or (seq rows) (not itemId))]
-                   {:id    product-id
-                    ;; Round 2: the picture of the Ozon listing linked to one of its stock items.
+                   {:id    product-id :add (when-not archived? product-id)
+                    ;; Round 2: the picture of the Ozon listing linked to one of its stock items, in its own column.
                     :cells (cond-> (product-cells (if archived? (str name " " (i18n/t "(archived)")) name) p nil)
                              (some (or images {}) (map :stock-item-id items)) (assoc-in [0 :image] (some images (map :stock-item-id items))))
                     :rows  (if (seq rows) rows [{:id (str "product:" product-id) :label "" :base {} :locked? true}])})
@@ -571,10 +572,10 @@
                                                             :values (merge {"product" label "variant" (or (:variant-label l) "") "warehouse-id" (:warehouse-id l)}
                                                                            (line-values l))}))]
                       :when      (and (nil? productId) (nil? itemId))]
-                  {:id    group :named label
+                  {:id    group :named label :add group
                    :cells (product-cells label (first ls) {:type "stock-item-field" :id (str "product-of:" group) :rowId (str "new-row:" group) :entries entries})
                    :rows  (concat (new-rows group #(hash-map "product" label "variant" %))
-                                  (when (or preview? (and productName (= (key productName) (key label)))) [(blank-row group {"product" label} #{})]))})
+                                  (when (or (blank? group) (and productName (= (key productName) (key label)))) [(blank-row group {"product" label} #{})]))})
         fresh (when (and productName (not (some #(= (str "name:" (key productName)) %) (keys new-lines))))
                 [{:id    "new" :named productName
                   :cells (product-cells productName (when (= "new-row:new" newRowId) {:category-id (:category-id scope)})
@@ -588,7 +589,8 @@
                                   (when (or named (some real? rows) (editing (str "product:" id)) (some #(= newRowId (:id %)) rows))
                                     (assoc group :rows (filter #(or (real? %) (= "stock-new-row" (:className %))) rows))))))
         columns (-> (if preview? [{:key "select" :label "" :width 40}] [{:key "expand" :label "" :width 36}])
-                    (conj {:key "product" :label (i18n/t "Product") :width 200 :fixed true :required true}
+                    (conj {:key "thumb" :label "" :width 36}
+                          {:key "product" :label (i18n/t "Product") :width 200 :fixed true :required true}
                           {:key "category" :label (i18n/t "Category") :width 140}
                           {:key "store" :label (i18n/t "Store") :width 140}
                           {:key "item" :label (i18n/t "Stock item") :width 160 :required true})
@@ -599,16 +601,20 @@
                     (into (when preview? [{:key "occurred-at" :label (i18n/t "Occurred at") :width 170 :fixed true}
                                           {:key "reason" :label (i18n/t "Reason") :width 180 :fixed true}]))
                     (conj {:key "actions" :label "" :width 110})
-                    (->> (mapv #(cond-> % (not (#{"select" "expand" "actions"} (:key %))) (assoc :sortKey (:key %) :filterKey (:key %))))))
+                    (->> (mapv #(cond-> % (not (#{"select" "expand" "actions" "thumb"} (:key %))) (assoc :sortKey (:key %) :filterKey (:key %))))))
         column-keys (mapv :key columns)
         numbers (into #{"unit-cost" "total"} (map :id) warehouses)
         offset 1
-        built (arrange (for [{:keys [cells rows]} groups]
-                         (map #(item-row ctx (assoc % :product-cells cells)) rows))
+        built (arrange (for [{:keys [cells rows add]} groups]
+                         (map #(assoc (item-row ctx (assoc % :product-cells cells)) :add add) rows))
                        column-keys numbers options)
-        ;; Product cells show once per product, spanning its rows.
+        ;; Product cells show once per product, spanning its rows; its first row's + adds a stock item.
         built (for [rows built]
-                (map-indexed (fn [i row] (cond-> row (pos? i) (update :cells #(reduce (fn [cells x] (assoc cells x {:value ""})) % (range offset (+ offset 2))))))
+                (map-indexed (fn [i {:keys [add] :as row}]
+                               (cond-> (dissoc row :add)
+                                 (pos? i) (update :cells #(reduce (fn [cells x] (assoc cells x {:value ""})) % (range offset (+ offset 3))))
+                                 (and (zero? i) add) (update :cells #(update-in % [(dec (count %)) :actions] (fnil conj [])
+                                                                                {:type "stock-add-item" :id add :label (i18n/t "Add stock item") :icon "+"}))))
                              rows))
         row-of (into {} (for [{:keys [entry-id kind] :as entry} entries
                               {:keys [line-id stock-item-id variant-label warehouse-id] :as line} (:lines entry)]
@@ -632,7 +638,7 @@
                             row-of names)
         merges (second (reduce (fn [[start acc] group]
                                  [(+ start (count group))
-                                  (cond-> acc (< 1 (count group)) (into (for [x (range offset (+ offset 2))] {:row start :col x :rowspan (count group)})))])
+                                  (cond-> acc (< 1 (count group)) (into (for [x (range offset (+ offset 3))] {:row start :col x :rowspan (count group)})))])
                                [0 []] built))
         ;; Every pending opening with its row, shown or filtered out.
         all-pending (concat

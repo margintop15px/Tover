@@ -80,7 +80,7 @@
   "The `Save Shared Inventory Entry` input after one edit of an operation: `values` name the `field`, its `value`,
   the `line-id` of a line field and, for a typed supplier, `referenceName`. The saved entry keeps the rest.
   Fields: create, occurred-at, reason, supplier, store, counterparty (`supplier:<id>` or `store:<id>`),
-  from-warehouse, to-warehouse, direction, amount, add-line (`value` is a production side), remove, item, warehouse,
+  from-warehouse, to-warehouse, route (`from|to`), direction, amount, add-line (`value` is a production side), remove, item, warehouse,
   quantity, price; cancel (of the accepted operation `saved` amends); copy (`value` is the time, `saved` the operation
   copied and `copies` its id). A `line-id` the entry does not have starts a line, on the given `side` of a production."
   {:malli/schema [:=> [:cat :map :map :uuid :string :int :map [:maybe :map]] :map]}
@@ -143,6 +143,12 @@
                            (put (if (= "store" k) :store-id :supplier-id) (not-empty id))))
       "from-warehouse" (put (dissoc (assoc entry :lines lines) :from-warehouse-name) :from-warehouse-id value)
       "to-warehouse" (put (dissoc (assoc entry :lines lines) :to-warehouse-name) :to-warehouse-id value)
+      ;; Both sides of a transfer as `from|to`; a side left as it was keeps its Ozon name.
+      "route" (let [[from to] (map #(not-empty (str/trim %)) (str/split (or value "") #"\|" -1))
+                    side      (fn [e id-key name-key id] (if (= id (get saved id-key)) e (put (dissoc e name-key) id-key id)))]
+                (-> (assoc entry :lines lines)
+                    (side :from-warehouse-id :from-warehouse-name from)
+                    (side :to-warehouse-id :to-warehouse-name to)))
       "direction" (put (assoc entry :lines lines) :direction value)
       "amount" (put (assoc entry :lines lines) :amount value)
       "add-line" (assoc entry :lines (conj lines (put {:line-id (str entry-id "-" (random-uuid))} :side (when (= "production" kind) (or value "input")))))
@@ -162,7 +168,7 @@
 
 
 (def ^:private line-columns
-  ["product" "item" "article" "barcodes" "unit" "warehouse" "quantity" "price" "actions"])
+  ["thumb" "product" "item" "article" "barcodes" "unit" "warehouse" "quantity" "price" "actions"])
 
 
 (def ^:private finding-column
@@ -277,33 +283,34 @@
 
 
 (defn- thumb
-  "Round 2: `cell` (a «Товар» cell) with the Ozon picture of its line: the listing linked to its stock item, else the
-  listing an unresolved imported line names. A payment has no line."
-  {:malli/schema [:=> [:cat :map [:maybe :map] :map] :map]}
-  [{:keys [images listings]} {:keys [stock-item-id line-id]} cell]
+  "The picture cell of a line, left of «Товар»: the Ozon listing linked to its stock item, else the listing an
+  unresolved imported line names; empty without one. A payment has no line."
+  {:malli/schema [:=> [:cat :map [:maybe :map]] :map]}
+  [{:keys [images listings]} {:keys [stock-item-id line-id]}]
   (if-let [url (or (get images stock-item-id) (not-empty (get-in listings [line-id :image])))]
-    (assoc cell :image url)
-    cell))
+    {:value "" :readOnly true :image url}
+    {:value "" :readOnly true}))
 
 
 (defn- group-rows
   "Rows of one operation's `facts`: shared cells on the first row, merged over its lines; every cell edits the draft in Preview.
   `source` says what an edit saves: the entry and its revision (0 before the first save), and the accepted revision it `:amends`.
-  A transfer or defect line adds a read-only green row for its entering half. Once every line (of a production side)
-  has an item, a blank row follows in Preview; choosing its item adds the line. Marketplace 7: a line naming a product
+  One row per line. A transfer's «Склад» is its route `from → to` (both sides edited in one cell, merged across the
+  lines by `operations-grid`); a defect's «Позиция» says the item the units enter. In Preview the actions cell of the
+  last line (of each production side) has + to add a line. Marketplace 7: a line naming a product
   or warehouse without its id shows the existing record of that name, else `<name> (will be created)`, selected or
   not; picking an item or a warehouse replaces the name."
   {:malli/schema [:=> [:cat :map :string :map :map :boolean :boolean] [:vector :map]]}
   [{:keys [catalogue currency label] :as ctx} gid {:keys [kind occurred-at reason direction amount from-warehouse-id to-warehouse-id
                                                           from-warehouse-name to-warehouse-name lines] :as facts}
-   {:keys [entry revision] :as source} preview? money?]
+   {:keys [entry] :as source} preview? money?]
   (let [item      (by :stock-item-id (:stock-items catalogue))
         target    (fn [field & [line]] (cond-> (merge source {:type "operation-cell" :id (str gid "|" (or (:line-id line) "")) :path field :kind kind :field field})
                                          line (assoc :line (:line-id line))
                                          (:side line) (assoc :side (:side line))))
         price     (get-in entries/operation-rules [kind :price])
         payment?  (= "payment" kind)
-        pair?     (contains? #{"transfer" "defect"} kind)
+        transfer? (= "transfer" kind)
         ro        {:value "" :readOnly true}
         wh-named  (fn [id name] (when-not (or id (get-in label [:warehouse id])) (named ctx :warehouse name)))
         wh-name   (fn [id name] (or (get-in label [:warehouse id]) (:text (wh-named id name)) ""))
@@ -311,6 +318,19 @@
         wh        (fn [id name field t] (wh-cell {:display (wh-name id name)
                                                   :editor  {:type "select" :allowEmpty true :options (options (:warehouses catalogue) :warehouse-id id)} :target (t field)}
                                                  id name))
+        ;; A transfer's route, one cell for the operation: `from|to` ids, a missing side shown as —.
+        route     (fn [t]
+                    (let [from (wh-name from-warehouse-id from-warehouse-name)
+                          to   (wh-name to-warehouse-id to-warehouse-name)
+                          side #(if (str/blank? %) "—" %)]
+                      (will-create {:value   (str (or from-warehouse-id "") "|" (or to-warehouse-id ""))
+                                    :display (str (side from) " → " (side to)) :sides [from to] :route true
+                                    :missing (boolean (some str/blank? [from to]))
+                                    :editor  {:type    "route" :sides [(i18n/t "From warehouse") (i18n/t "To warehouse")]
+                                              :options (vec (distinct (concat (options (:warehouses catalogue) :warehouse-id from-warehouse-id)
+                                                                              (options (:warehouses catalogue) :warehouse-id to-warehouse-id))))}
+                                    :target  (t "route")}
+                                   (some :create? [(wh-named from-warehouse-id from-warehouse-name) (wh-named to-warehouse-id to-warehouse-name)]))))
         shared    (into (if preview? [(if entry {:selection {:id entry :label (i18n/t "Include in submit")}} {:value ""})] [])
                         [(if payment?
                            {:value  (or direction "") :display (web/kind-label kind direction) :className "operations-kind"
@@ -330,7 +350,7 @@
                           q           (decimal (:quantity line))
                           p           (when price (decimal (get line price)))
                           t           #(assoc (target % line) :id (str gid "|" (:line-id line)))
-                          out?        (or pair? (= "input" (:side line)))
+                          out?        (= "input" (:side line))
                           in?         (= "output" (:side line))
                           about       [{:value (or (:article i) (:article line) "") :readOnly true}
                                        {:value (or (get-in ctx [:codes (:stock-item-id line)]) (some->> (:barcodes line) seq (str/join ", ")) "") :readOnly true}
@@ -358,49 +378,43 @@
                                                                             {:item (get-in label [:item (:stock-item-id same)] (:variant-label same)) :article have}))
                                                 :else cell))
                                         {:value (or (:variant-label i) (:variant-label line) "") :readOnly true})
-                          leaving     (into [(thumb ctx line
-                                                    (will-create {:value       name :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
-                                                                  :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}
-                                                                 (:create? made)))
+                          counterpart (when (= "defect" kind) (movements/counterpart (:stock-items catalogue) (:stock-item-id line)))
+                          ;; A defect moves the units to the item's defective twin, in the same warehouse.
+                          variant     (cond-> variant
+                                        counterpart (-> (assoc :display (str (web/cell-text variant) " → " (i18n/t "defect")))
+                                                        (assoc :title (if (:new-item? counterpart)
+                                                                        (i18n/t "The defective stock item will be created on submit")
+                                                                        (get-in label [:item (:stock-item-id counterpart)] "")))
+                                                        (will-create (:new-item? counterpart))))
+                          cells       (into [(thumb ctx line)
+                                             (will-create {:value       name :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
+                                                           :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}
+                                                          (:create? made))
                                              variant]
                                             (conj about
-                                                  (if (= "transfer" kind)
-                                                    (wh from-warehouse-id from-warehouse-name "from-warehouse" t)
+                                                  (if transfer?
+                                                    (route t)
                                                     (wh (:warehouse-id line) (:warehouse-name line) "warehouse" t))
                                                   (units {:editor {:type "quantity"} :target (t "quantity")} (cond out? "−" in? "+"))
                                                   (if price {:value (or (get line price) "") :editor {:type "decimal"} :target (t "price") :className "inventory-cell-number"} ro)
                                                   {:value   ""
-                                                   :actions (if (< 1 (count lines)) [(assoc (t "remove") :type "operation-cell" :label (i18n/t "Remove line") :icon "×" :value "")] [])}))
-                          counterpart (when (= "defect" kind) (movements/counterpart (:stock-items catalogue) (:stock-item-id line)))
-                          entering    (into [(will-create {:value product :readOnly true} (and (nil? counterpart) (:create? made)))
-                                             (cond (nil? counterpart) variant
-                                                   (:new-item? counterpart) (will-create {:value (str (:value variant) " · " (i18n/t "defect")) :readOnly true} true)
-                                                   :else {:value (or (:variant-label (item (:stock-item-id counterpart))) "") :readOnly true})]
-                                            (conj about
-                                                  (if (= "transfer" kind)
-                                                    (wh to-warehouse-id to-warehouse-name "to-warehouse" t)
-                                                    (wh-cell {:readOnly true} (:warehouse-id line) (:warehouse-name line)))
-                                                  (units {:readOnly true} "+")
-                                                  ro ro))]
-                      (cond-> [(line-row (:line-id line) (cond out? "operations-out" in? "operations-in") leaving)]
-                        pair? (conj (line-row (str (:line-id line) "|in") "operations-in" entering)))))
-        side-rows (fn [side]
-                    (let [lines (filter #(= side (:side %)) lines)
-                          blank {:line-id (str gid "-r" revision (some->> side (str "-"))) :side side}
-                          t     #(assoc (target % blank) :id (str gid "|" (:line-id blank)))]
-                      (cond-> (vec (mapcat item-row lines))
-                        (and preview? (every? #(some % [:stock-item-id :product-id :product-name]) lines))
-                        (conj (assoc (line-row (:line-id blank) (str "operations-new-line" (case side "input" " operations-out" "output" " operations-in" ""))
-                                               (into [{:value       "" :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue ""
-                                                       :placeholder (str "+ " (i18n/t (case side "input" "Add input" "output" "Add output" "Add line")))}]
-                                                     (repeat (dec (count line-columns)) ro)))
-                                     :new-line? true)))))
-        rows      (cond payment? [(line-row "" nil [ro ro ro ro ro ro
+                                                   :actions (if (< 1 (count lines)) [(assoc (t "remove") :type "operation-cell" :label (i18n/t "Remove line") :icon "×" :value "")] [])}))]
+                      (line-row (:line-id line) (cond out? "operations-out" in? "operations-in") cells)))
+        side-rows (fn [side] (mapv item-row (filter #(= side (:side %)) lines)))
+        ;; + on a row's actions cell adds a blank line to the operation (to `side` of a production).
+        add       (fn [rows at side]
+                    (if (and preview? (< -1 at (count rows)))
+                      (update-in rows [at :cells (dec (count line-columns)) :actions]
+                                 (fnil conj []) (assoc (target "add-line") :id (str gid "|") :group gid :value (or side "") :icon "+"
+                                                       :label (i18n/t (case side "input" "Add input" "output" "Add output" "Add line"))))
+                      rows))
+        rows      (cond payment? [(line-row "" nil [ro ro ro ro ro ro ro
                                                     {:value  (or amount "")    :display (payment-amount (decimal amount) currency)
                                                      :editor {:type "decimal"} :target  (target "amount") :className "inventory-cell-number"}
                                                     ro ro])]
-                        (= "production" kind) (into (side-rows "input") (side-rows "output"))
-                        :else (side-rows nil))]
+                        (= "production" kind) (let [in (side-rows "input") all (into in (side-rows "output"))]
+                                                (-> all (add (dec (if (seq in) (count in) (count all))) "input") (add (dec (count all)) "output")))
+                        :else (let [rows (side-rows nil)] (add rows (dec (count rows)) nil)))]
     (vec (map-indexed (fn [index row] (update row :cells #(into (if (and preview? (pos? index)) (assoc shared 0 {:value ""}) shared) %)))
                       (or (seq rows) [(line-row "" nil (repeat (count line-columns) ro))])))))
 
@@ -408,30 +422,42 @@
 (defn- accepted-group
   {:malli/schema [:=> [:cat :map :map :boolean] [:vector :map]]}
   [{:keys [catalogue currency label] :as ctx} {:keys [record-id kind direction occurred-at reason supplier-id store-id lines total partial?]} money?]
-  (let [item    (by :stock-item-id (:stock-items catalogue))
-        price   (get-in entries/operation-rules [kind :price])
-        paired? (#{"transfer" "defect" "production"} kind)]
+  (let [item  (by :stock-item-id (:stock-items catalogue))
+        price (get-in entries/operation-rules [kind :price])
+        twin? (#{"transfer" "defect"} kind)
+        ;; A transfer or defect line is one row: its leaving half, with the entering half that carries from it.
+        lines (if twin?
+                (let [entering (into {} (for [l lines :when (:carry-from l)] [(:carry-from l) l]))]
+                  (map #(assoc % :entering (entering (:position %))) (remove :carry-from (sort-by :position lines))))
+                lines)]
     (vec (for [[index line] (map-indexed vector (if (seq lines) lines [nil]))
-               :let         [i (item (:stock-item-id line)) change (:quantity-change line) q (some-> change abs) p (when price (decimal (get line price)))]]
+               :let         [i (item (:stock-item-id line)) change (:quantity-change line) q (some-> change abs) p (when price (decimal (get line price)))
+                             wh #(get-in label [:warehouse (:warehouse-id %)] "")
+                             entering (:entering line)]]
            {:id        (str record-id "|" (:position line)) :groupId record-id
-            :className (when (and paired? line) (if (neg? change) "operations-out" "operations-in"))
+            :className (when (and (= "production" kind) line) (if (neg? change) "operations-out" "operations-in"))
             :cells     (mapv #(assoc % :readOnly true)
                              [{:value (web/kind-label kind direction) :className "operations-kind"}
                               {:value (str occurred-at) :date true}
                               {:value (get-in label [:supplier supplier-id] "")}
                               {:value (get-in label [:store store-id] "")}
                               {:value (or reason "")}
-                              (thumb ctx line {:value (get-in label [:product (:product-id i)] "")})
-                              {:value (or (:variant-label i) "")}
+                              (thumb ctx line)
+                              {:value (get-in label [:product (:product-id i)] "")}
+                              (cond-> {:value (or (:variant-label i) "")}
+                                (and (= "defect" kind) entering) (assoc :display (str (:variant-label i "") " → " (i18n/t "defect"))
+                                                                        :title (get-in label [:item (:stock-item-id entering)] "")))
                               {:value (or (:article i) "")}
                               {:value (get-in ctx [:codes (:stock-item-id line)] "")}
                               {:value (or (i18n/unit-label (:unit i)) (:unit i) "")}
-                              {:value (get-in label [:warehouse (:warehouse-id line)] "")}
+                              (if (and (= "transfer" kind) line)
+                                {:value (str (wh line) " → " (if entering (wh entering) "—")) :route true}
+                                {:value (wh line)})
                               (cond-> {:className "inventory-cell-number"
                                        :value     (cond (= "payment" kind) (payment-amount total currency)
                                                         money? (money (some-> p (* q)) currency)
                                                         :else (str q))}
-                                (and paired? q (not money?)) (assoc :prefix (if (neg? change) "−" "+"))
+                                (and (= "production" kind) q (not money?)) (assoc :prefix (if (neg? change) "−" "+"))
                                 (and money? (zero? index) total (< 1 (count lines)))
                                 (assoc :title (str (i18n/t "Total") ": " (money total currency) (when partial? (str ". " (i18n/t "Some lines have no price."))))))
                               {:value (money p currency) :className "inventory-cell-number"}
@@ -452,22 +478,19 @@
   first `fixed` are not compared."
   {:malli/schema [:=> [:cat [:vector :map] [:vector :map] :int :int] [:vector :map]]}
   [rows base shared fixed]
-  (let [base  (vec (remove :new-line? base))
-        was   (by :id base)
+  (let [was   (by :id base)
         last? #(= (dec (+ shared (count line-columns))) %)
         same? (fn [a b] (or (= a b) (let [x (decimal a) y (decimal b)] (boolean (and x y (zero? (compare x y)))))))
         gone  (remove (comp (set (map :id rows)) :id) base)]
-    (-> (mapv (fn [{:keys [id new-line?] :as row}]
-                (cond-> row
-                  (not new-line?)
-                  (update :cells
-                          #(vec (map-indexed (fn [x cell]
-                                               (let [old (some-> (get-in (if (< x shared) (first base) (was id)) [:cells x]) web/cell-text)]
-                                                 (cond (or (< x fixed) (last? x)) cell
-                                                       (nil? old) (add-class cell "stock-cell-pending")
-                                                       (same? old (web/cell-text cell)) cell
-                                                       :else (add-class (assoc cell :before old) "stock-cell-pending"))))
-                                             %)))))
+    (-> (mapv (fn [{:keys [id] :as row}]
+                (update row :cells
+                        #(vec (map-indexed (fn [x cell]
+                                             (let [old (some-> (get-in (if (< x shared) (first base) (was id)) [:cells x]) web/cell-text)]
+                                               (cond (or (< x fixed) (last? x)) cell
+                                                     (nil? old) (add-class cell "stock-cell-pending")
+                                                     (same? old (web/cell-text cell)) cell
+                                                     :else (add-class (assoc cell :before old) "stock-cell-pending"))))
+                                           %))))
               rows)
         ;; ponytail: removed lines go to the end of the group.
         (into (map #(-> % (dissoc :entry :line) (update :id str "|removed") (add-class "operations-cancelled")
@@ -493,7 +516,6 @@
         fixed      (if preview? 1 0)
         shared     (+ fixed (dec (count group-columns)))
         rows       (cond->> (if (or entry (and preview? (not struck?))) (render facts) (accepted-group ctx op money?))
-                     struck? (into [] (remove :new-line?))
                      (and entry op (not struck?)) (#(compared % (render base) shared (cond-> fixed (not= "payment" kind) inc))))
         do-action  (fn [type label icon & [more]] (merge source {:type type :kind kind :group gid :label label :icon icon} more))
         ;; Revisions open from the left, as the stock table opens an item's history: from the first column in read
@@ -576,10 +598,12 @@
   [groups column-keys {:keys [sort direction filters]}]
   (let [at     (into {} (map-indexed (fn [i k] [k i])) column-keys)
         text   (fn [row k] (web/cell-text (nth (:cells row) (at k))))
+        ;; A route matches by either side as well as whole.
+        texts  (fn [row k] (let [cell (nth (:cells row) (at k))] (cons (web/cell-text cell) (remove str/blank? (:sides cell)))))
         number (fn [row k] (or (decimal (:value (nth (:cells row) (at k)))) 0M))
         active (for [[k conditions] filters :let [k (name k)] :when (and (at k) (seq conditions))] [k conditions])
-        keep?  (fn [row] (every? (fn [[k conditions]] (web/matches? (text row k) conditions)) active))
-        groups (cond->> groups (seq active) (filter (fn [rows] (some keep? (remove :new-line? rows)))))
+        keep?  (fn [row] (every? (fn [[k conditions]] (some #(web/matches? % conditions) (texts row k))) active))
+        groups (cond->> groups (seq active) (filter (fn [rows] (some keep? rows))))
         k      (some-> sort name)
         order  (if (= "desc" direction) #(compare %2 %1) compare)]
     (cond (not (at k)) groups
@@ -588,14 +612,14 @@
 
 
 (def ^:private column-labels
-  {"select"   ""         "expand"       ""             "barcodes"     "Barcodes"     "actions"   ""          "kind"  "Type"       "occurred-at" "Occurred at" "supplier" "Supplier" "store" "Store" "reason" "Reason" "product" "Product" "item" "Stock item"
-   "article"  "Article"  "unit"         "Unit"         "warehouse"    "Warehouse"    "quantity"  "Quantity"  "price" "Unit price" "source"      "Source"
+  {"select"   ""         "expand"       ""             "thumb"        ""             "barcodes"  "Barcodes"  "actions" ""           "kind"   "Type"   "occurred-at" "Occurred at" "supplier" "Supplier" "store" "Store" "reason" "Reason" "product" "Product" "item" "Stock item"
+   "article"  "Article"  "unit"         "Unit"         "warehouse"    "Warehouse"    "quantity"  "Quantity"  "price"   "Unit price" "source" "Source"
    "ozon-sku" "Ozon SKU" "ozon-barcode" "Ozon barcode" "ozon-article" "Ozon article" "ozon-name" "Ozon name"})
 
 
 (def ^:private column-widths
-  {"select"   40  "expand" 36  "barcodes" 160 "actions"  130 "kind"         150 "occurred-at"  180 "supplier"  150 "store" 140 "reason" 150 "product" 220 "item" 140 "article" 110 "unit" 90 "warehouse" 140
-   "quantity" 130 "price"  140 "source"   150 "ozon-sku" 120 "ozon-barcode" 140 "ozon-article" 140 "ozon-name" 220})
+  {"select"   40  "expand" 36  "thumb"  36  "barcodes" 160 "actions"      130 "kind"         150 "occurred-at" 180 "supplier" 150 "store" 140 "reason" 150 "product" 220 "item" 140 "article" 110 "unit" 90 "warehouse" 200
+   "quantity" 130 "price"  140 "source" 150 "ozon-sku" 120 "ozon-barcode" 140 "ozon-article" 140 "ozon-name"   220})
 
 
 ;; Imported operations (board chapter 45 slice 5)
@@ -792,24 +816,31 @@
         gaps      (into {} (for [e mine :let [row (get (:imports ctx) (:entry-id e))] :when row] [(:entry-id e) (missing-columns row e)]))
         ;; Board 45 · a warehouse Ozon did not state, filled in, is marked while its cell still holds it.
         prefills  (into {} (for [e mine :let [text (:prefilled (get (:imports ctx) (:entry-id e)))] :when (not (str/blank? text))]
-                             [(:entry-id e) (vals (charred/read-json text :key-fn keyword))]))
-        prefilled (fn [entry line cell]
-                    (if-let [{:keys [origin]} (when-not (str/ends-with? (str line) "|in")
-                                                (some #(when (= (:warehouse-id %) (:value cell)) %) (get prefills entry)))]
-                      (-> (add-class cell "operations-prefilled")
-                          (assoc :title (i18n/t (if (= "default" origin) "Prefilled from the default warehouse" "Prefilled from the last accepted supply"))))
-                      cell))
-        mark      (fn [{:keys [entry line new-line?] :as row}]
+                             [(:entry-id e) (charred/read-json text :key-fn keyword)]))
+        ;; A route says which of its sides was filled in.
+        prefilled (fn [entry cell]
+                    (let [found (get prefills entry)
+                          says  #(i18n/t (if (= "default" (:origin %)) "Prefilled from the default warehouse" "Prefilled from the last accepted supply"))
+                          hits  (if (:route cell)
+                                  (let [[from to] (str/split (str (:value cell)) #"\|" -1)]
+                                    (for [[k id side] [[:from-warehouse from "From warehouse"] [:to-warehouse to "To warehouse"]]
+                                          :let        [p (get found k)]
+                                          :when       (and p (seq id) (= id (:warehouse-id p)))]
+                                      (str (i18n/t side) ": " (says p))))
+                                  (for [p (vals found) :when (= (:warehouse-id p) (:value cell))] (says p)))]
+                      (if (seq hits) (-> (add-class cell "operations-prefilled") (assoc :title (str/join "\n" hits))) cell)))
+        mark      (fn [{:keys [entry line] :as row}]
                     (cond-> row
                       entry (update :cells
                                     (fn [cells]
                                       (mapv (fn [k cell]
                                               (let [cell (cond-> cell
-                                                           (and (not new-line?) (contains? (get gaps entry) k) (str/blank? (str (:value cell))) (str/blank? (str (:display cell))))
+                                                           (and (contains? (get gaps entry) k)
+                                                                (or (:missing cell) (and (str/blank? (str (:value cell))) (str/blank? (str (:display cell))))))
                                                            (add-class "stock-finding stock-finding-missing")
-                                                           (and (not new-line?) (= "warehouse" k)) (->> (prefilled entry line)))
+                                                           (= "warehouse" k) (->> (prefilled entry)))
                                                     fs   (concat (get marks [entry line k])
-                                                                 (when ((cond-> #{"kind" "occurred-at" "supplier" "store" "reason"} (not new-line?) (conj "warehouse" "quantity")) k)
+                                                                 (when (#{"kind" "occurred-at" "supplier" "store" "reason" "warehouse" "quantity"} k)
                                                                    (get marks [entry nil k])))]
                                                 (if (seq fs)
                                                   (-> cell
@@ -821,7 +852,11 @@
         rows      (vec (map mark (apply concat indexed)))
         merges    (second (reduce (fn [[start acc] block]
                                     [(+ start (count block))
-                                     (into acc (when (< 1 (count block)) (for [col (range shared)] {:row start :col col :rowspan (count block)})))])
+                                     ;; Shared cells, and a transfer's route, span the operation's lines.
+                                     (into acc (when (< 1 (count block))
+                                                 (for [[col cell] (map-indexed vector (:cells (first block)))
+                                                       :when      (or (< col shared) (:route cell))]
+                                                   {:row start :col col :rowspan (count block)})))])
                                   [0 []] indexed))
         revision  (into {} (map (juxt :entry-id :revision)) mine)
         listed    (if source (filter revision (distinct (keep :entry rows))) (map :entry-id mine))]
@@ -832,11 +867,11 @@
      :provenance     (into {} (for [op accepted :let [row (origin (:record-id op))] :when row] [(:record-id op) (provenance-details ctx row)]))
      :findingColumns finding-column
      :columns        (mapv (fn [k] (cond-> {:key k :label (i18n/t (if (and money? (= "quantity" k)) "Amount" (column-labels k))) :width (column-widths k)}
-                                     (not (#{"select" "expand" "actions"} k)) (assoc :sortKey k :filterKey k)
+                                     (not (#{"select" "expand" "actions" "thumb"} k)) (assoc :sortKey k :filterKey k)
                                      (#{"kind" "item"} k) (assoc :required true)
                                      (= "kind" k) (assoc :fixed true)))
                            keys)
-     :rows           (mapv #(dissoc % :new-line?) rows)
+     :rows           rows
      ;; Choices for the smart input.
      :choices        {:suppliers  (vec (for [r (rest (options (:suppliers catalogue) :supplier-id nil))] {:id (:value r) :name (:label r)}))
                       :stores     (vec (for [r (rest (options (:stores catalogue) :store-id nil))] {:id (:value r) :name (:label r)}))

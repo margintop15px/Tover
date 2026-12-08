@@ -45,7 +45,11 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.submitButton.addEventListener('click', () => this.review());
     const menu = this.querySelector('.operations-add');
     menu.addEventListener('change', () => { if (menu.value) this.add(menu.value); menu.value = ''; });
-    this.addEventListener('operation-cell', event => this.edit(event.detail));
+    this.addEventListener('operation-cell', event => {
+      // + adds a line; the new line's row is selected once the table returns.
+      if (event.detail.field === 'add-line') this.addingLine = { group: event.detail.group, rows: new Set(this.model.rows.map(row => row.id)) };
+      this.edit(event.detail);
+    });
     this.addEventListener('operation-cancel', event => {
       this.open(event.detail.group);
       this.edit({ ...event.detail, field: 'cancel', value: 'true', target: null });
@@ -175,10 +179,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     const selected = new Set(this.selected ?? []), fields = this.model.findingColumns ?? {};
     const at = key => model.columns.findIndex(column => column.key === key);
     return { ...model, rows: model.rows.map(row => {
-      // A transfer's from (to) warehouse problem marks only the leaving (entering, `|in`) row.
-      const side = mark => /^from-warehouse/.test(mark.field ?? '') ? !String(row.line ?? '').endsWith('|in')
-        : /^to-warehouse/.test(mark.field ?? '') ? String(row.line ?? '').endsWith('|in') : true;
-      const found = selected.has(row.entry) ? (this.marks.get(row.entry) ?? []).filter(mark => (!mark.line || mark.line === row.line) && side(mark)) : [];
+      const found = selected.has(row.entry) ? (this.marks.get(row.entry) ?? []).filter(mark => !mark.line || mark.line === row.line) : [];
       if (!found.length) return row;
       const cells = [...row.cells];
       const byColumn = new Map();
@@ -231,6 +232,10 @@ class OperationsWorkbench extends InventoryWorkbench {
     const focus = this.focusRow ? model.rows.findIndex(row => row.groupId === this.focusRow) : -1;
     this.presentModel(Math.max(0, focus - 66));
     if (focus >= 0 && (this.scope.pending || this.linkedRow)) { this.grid.selectRow(model.rows[focus].id); this.focusRow = null; this.linkedRow = false; }
+    const added = this.addingLine && model.rows.find(row => row.groupId === this.addingLine.group && !this.addingLine.rows.has(row.id));
+    const goods = added?.cells.find(cell => cell.editor?.type === 'goods');
+    if (added) this.addingLine = null;
+    if (goods) this.grid.whenReady.then(() => this.grid.focusField(goods.target.id, goods.target.path));
     this.smart.context = this.smartContext();
     this.pendingButton.classList.toggle('has-pending', Boolean(model.pending.length) && !this.scope.pending);
     // Round 2: outside Preview the eye button says how many operations wait there.

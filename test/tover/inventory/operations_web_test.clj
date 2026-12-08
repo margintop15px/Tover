@@ -79,7 +79,7 @@
     (is (= [["T-shirt" "M" "Main" "5" "200.00"] ["T-shirt" "M" "Back" "2" ""]]
            (for [row ["p|p-0" "p|p-1"]] (map #(column model row %) ["product" "item" "warehouse" "quantity" "price"]))))
     (is (= ["Textiles LLC" ""] (map #(column model "p|p-0" %) ["supplier" "store"])))
-    (is (= #{0 3} (set (map :row (:merges model)))) "the purchase's shared cells span its lines")
+    (is (= #{0} (set (map :row (:merges model)))) "the purchase's shared cells span its lines")
     (testing "normal mode is read-only; an accepted operation offers Edit, Copy, Cancel and its revisions"
       (let [model (grid false)]
         (is (not-any? #(or (:editor %) (:target %)) (mapcat :cells (:rows model))))
@@ -123,11 +123,16 @@
   (operations/operation-input catalogue stocked workspace (:entry-id saved "n") (:revision saved 0) values saved))
 
 
-(deftest a-blank-row-adds-a-line-in-preview
-  (let [row  (last (:rows (shown {:preview? true})))
-        cell (some #(when (= "item" (get-in % [:target :field])) %) (:cells row))]
-    (is (= ["p|p-r2" "+ Add line"] [(:id row) (:placeholder cell)]))
-    (is (= ["p-0" "p-1" "p-r2"] (map :line-id (:lines (input {"field" "item" "line-id" (get-in cell [:target :line]) "value" "tee-m"} purchase)))))
+(deftest plus-adds-a-line-in-preview
+  (let [model (shown {:preview? true})
+        adds  #(filter (comp #{"add-line"} :field) (:actions (cell-at model % "actions")))]
+    (is (= ["p|p-0" "p|p-1"] (ids model)) "no blank add-line row")
+    (is (empty? (adds "p|p-0")))
+    (is (= [{:type "operation-cell" :entry "p" :group "p" :field "add-line" :value "" :label "Add line" :icon "+"}]
+           (map #(select-keys % [:type :entry :group :field :value :label :icon]) (adds "p|p-1")))
+        "+ on the last line's actions cell")
+    (is (empty? (adds "s|0")) "only in Preview")
+    (is (= 3 (count (:lines (input {"field" "add-line" "value" ""} purchase)))))
     (is (= "output" (:side (last (:lines (input {"field" "item" "line-id" "m-r1-output" "side" "output" "value" "tee-m"}
                                                 {:entry-id "m" :revision 1 :kind "production" :lines []}))))))))
 
@@ -144,7 +149,7 @@
 
 (deftest preview-shows-pending-only-with-include
   (let [model (grid true)]
-    (is (= ["p|p-0" "p|p-1" "p|p-r2"] (map :id (:rows model))))
+    (is (= ["p|p-0" "p|p-1"] (map :id (:rows model))))
     (is (= {:id "p" :label "Include in submit"} (:selection (first (:cells (first (:rows model)))))))
     (is (= [{:entry-id "p" :revision 2 :rowId "p"}] (:pending model)))))
 
@@ -260,25 +265,52 @@
   (operations/operations-grid {:catalogue catalogue :pending [entry] :findings [] :accepted [] :currency "RUB" :preview? true}))
 
 
-(deftest transfer-and-defect-show-leaving-and-entering-rows
+(deftest transfer-and-defect-are-one-row-per-line
   (let [model (pending-grid {:entry-id "t" :revision 1 :kind "transfer" :occurred-at at :from-warehouse-id "main" :to-warehouse-id "back"
-                             :lines    [{:line-id "t-0" :stock-item-id "tee-m" :quantity 4}]})]
-    (is (= [["t|t-0" "operations-pending operations-out" "Main" "4"] ["t|t-0|in" "operations-pending operations-in" "Back" "4"]]
-           (map (juxt :id :className #(column model (:id %) "warehouse") #(column model (:id %) "quantity")) (take 2 (:rows model)))))
-    (is (= "to-warehouse" (get-in (second (:rows model)) [:cells (.indexOf ^java.util.List (mapv :key (:columns model)) "warehouse") :target :field]))
-        "the green warehouse edits the destination"))
+                             :lines    [{:line-id "t-0" :stock-item-id "tee-m" :quantity 4} {:line-id "t-1" :stock-item-id "tee-m" :quantity 1}]})
+        route (cell-at model "t|t-0" "warehouse")
+        x     (.indexOf ^java.util.List (mapv :key (:columns model)) "warehouse")]
+    (is (= [["t|t-0" "operations-pending" "Main → Back" "4"] ["t|t-1" "operations-pending" "Main → Back" "1"]]
+           (map (juxt :id :className #(column model (:id %) "warehouse") #(column model (:id %) "quantity")) (:rows model)))
+        "no entering row and no −/+")
+    (is (nil? (some :prefix (mapcat :cells (:rows model)))))
+    (is (= ["main|back" "route" "route" ["From warehouse" "To warehouse"]]
+           [(:value route) (get-in route [:editor :type]) (get-in route [:target :field]) (get-in route [:editor :sides])])
+        "one cell edits both sides")
+    (is (some #(= {:row 0 :col x :rowspan 2} %) (:merges model)) "the route spans the transfer's lines"))
+  (let [model (pending-grid {:entry-id "t" :revision 1 :kind "transfer" :occurred-at at :to-warehouse-id "back" :lines [{:line-id "t-0" :stock-item-id "tee-m" :quantity 4}]})]
+    (is (= ["— → Back" true] ((juxt :display :missing) (cell-at model "t|t-0" "warehouse"))) "a missing side shows —"))
   (let [model (pending-grid {:entry-id "d" :revision 1 :kind "defect" :occurred-at at :reason "torn" :lines [{:line-id "d-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 1}]})]
-    (is (= ["T-shirt" "M · defect"] [(column model "d|d-0|in" "product") (column model "d|d-0|in" "item")]))
-    (is (re-find #"operations-will-create" (:className (cell-at model "d|d-0|in" "item"))) "the defect stock item will be created")))
+    (is (= ["d|d-0"] (map :id (:rows model))))
+    (is (= ["T-shirt" "M → defect" "Main" "1"] (map #(column model "d|d-0" %) ["product" "item" "warehouse" "quantity"])))
+    (is (re-find #"operations-will-create" (:className (cell-at model "d|d-0" "item"))) "the defect stock item will be created")))
+
+
+(deftest route-saves-both-sides
+  (let [saved {:entry-id "t" :revision 1 :kind "transfer" :from-warehouse-name "Хоругвино" :to-warehouse-id "main" :lines []}
+        route #(select-keys (input {"field" "route" "value" %} saved) [:from-warehouse-id :from-warehouse-name :to-warehouse-id :to-warehouse-name])]
+    (is (= {:from-warehouse-name "Хоругвино" :to-warehouse-id "back"} (route "|back")) "an unchanged side keeps its Ozon name")
+    (is (= {:from-warehouse-id "main" :to-warehouse-id "back"} (route "main|back")))
+    (is (= {:from-warehouse-name "Хоругвино"} (route "|")) "a cleared side is cleared")))
+
+
+(deftest accepted-transfer-is-one-row-per-line
+  (let [op    {:record-id "tr" :record-revision-id "tr#1" :kind "transfer" :occurred-at at
+               :lines     [{:position 0 :stock-item-id "tee-m" :warehouse-id "main" :quantity-change -2}
+                           {:position 1 :stock-item-id "tee-m" :warehouse-id "back" :quantity-change 2 :carry-from 0}]}
+        model (operations/operations-grid {:catalogue catalogue :pending [] :findings [] :accepted [op] :currency "RUB" :preview? false})]
+    (is (= [["tr|0" "Main → Back" "2"]] (map (juxt :id #(column model (:id %) "warehouse") #(column model (:id %) "quantity")) (:rows model))))))
 
 
 (deftest production-inputs-red-outputs-green
   (let [model (pending-grid {:entry-id "m" :revision 1 :kind "production" :occurred-at at
                              :lines    [{:line-id "m-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 2 :side "input"}
                                         {:line-id "m-1" :product-name "Pack" :warehouse-id "main" :quantity 1 :side "output"}]})]
-    (is (= [["m|m-0" "−"] ["m|m-r1-input" nil] ["m|m-1" "+"] ["m|m-r1-output" nil]]
+    (is (= [["m|m-0" "−"] ["m|m-1" "+"]]
            (map (juxt :id #(some :prefix (:cells %))) (:rows model))))
-    (is (= ["+ Add input" "+ Add output"] (filter #(re-find #"Add" %) (keep :placeholder (mapcat :cells (:rows model)))))))
+    (is (= [["Add input"] ["Add output"]]
+           (for [row ["m|m-0" "m|m-1"]] (keep #(when (= "add-line" (:field %)) (:label %)) (:actions (cell-at model row "actions")))))
+        "each side's last line adds to that side"))
   (is (= ["n-0" "input"] ((juxt :line-id :side) (first (:lines (input {"kind" "production" "field" "create" "value" "2026-11-20T10:00:00Z"} nil))))))
   (is (= "output" (:side (last (:lines (input {"field" "add-line" "value" "output"} {:entry-id "m" :revision 1 :kind "production" :lines []})))))))
 
@@ -344,15 +376,17 @@
   (let [model (amended nil sale :preview? true :editing ["s"])]
     (is (= {:entry nil :revision 0 :amends "s#1" :line "s#1-0" :field "quantity" :kind "sale"}
            (select-keys (:target (cell model "s|s#1-0" "quantity")) [:entry :revision :amends :line :field :kind])))
-    (is (= ["s|s#1-0" "s|s-r0"] (map :id (:rows model))) "with a blank row for another line")
-    (is (= ["Revisions"] (labels model)))
+    (is (= ["s|s#1-0"] (map :id (:rows model))) "no blank row: + adds another line")
+    (is (= [{:type "operation-cell" :field "add-line" :amends "s#1" :value ""}]
+           (map #(select-keys % [:type :field :amends :value]) (filter #(= "add-line" (:field %)) (:actions (cell model "s|s#1-0" "actions"))))))
+    (is (= ["Revisions" "Add line"] (labels model)))
     (is (nil? (:selection (cell model "s|s#1-0" "select"))) "nothing to submit yet")))
 
 
 (deftest a-pending-revision-shows-what-changes
   (let [model (amended edited sale :preview? true
                        :findings [{:entry-id "e" :line-id "s#1-0" :field :quantity :code :insufficient-stock :level :warning}])]
-    (is (= [["s|s#1-0" "e"] ["s|e-1" "e"] ["s|s-r1" "e"]] (map (juxt :id :entry) (:rows model))))
+    (is (= [["s|s#1-0" "e"] ["s|e-1" "e"]] (map (juxt :id :entry) (:rows model))))
     (is (= ["3" "2"] ((juxt :before :value) (cell model "s|s#1-0" "quantity"))))
     (is (nil? (:before (cell model "s|s#1-0" "price"))) "150 is 150.00")
     (is (re-find #"stock-cell-pending" (:className (cell model "s|e-1" "item"))) "an added line")
@@ -365,17 +399,17 @@
       (is (not-any? #(or (:editor %) (:target %)) (mapcat :cells (:rows model))))
       (is (= ["Revisions" "Edit" "Copy" "Cancel operation"] (labels model)))
       (is (= ["450.00" "300.00"] ((juxt :before :value) (cell (amended edited sale :mode "money") "s|s#1-0" "quantity"))))))
-  (testing "a changed transfer keeps its signs"
+  (testing "a changed transfer shows the change in its one row"
     (let [op    {:record-id "t" :record-revision-id "t#1" :kind "transfer" :occurred-at at
                  :lines     [{:position 0 :stock-item-id "tee-m" :warehouse-id "main" :quantity-change -3}
-                             {:position 1 :stock-item-id "tee-m" :warehouse-id "back" :quantity-change 3}]}
+                             {:position 1 :stock-item-id "tee-m" :warehouse-id "back" :quantity-change 3 :carry-from 0}]}
           model (amended {:entry-id "e" :revision 1 :kind "transfer" :amends "t#1" :occurred-at at :from-warehouse-id "main" :to-warehouse-id "back"
                           :lines    [{:line-id "t#1-0" :stock-item-id "tee-m" :quantity 2}]} op)]
-      (is (= [["−3" "−" "2"] ["+3" "+" "2"]]
-             (map #((juxt :before :prefix :value) (cell model % "quantity")) ["t|t#1-0" "t|t#1-0|in"])))))
+      (is (= [["t|t#1-0"] ["3" nil "2"] [nil "Main → Back"]]
+             [(map :id (:rows model)) ((juxt :before :prefix :value) (cell model "t|t#1-0" "quantity")) ((juxt :before :display) (cell model "t|t#1-0" "warehouse"))]))))
   (testing "a removed line stays struck through"
     (let [model (amended (update edited :lines subvec 1) sale :preview? true)]
-      (is (= [["s|e-1" "operations-pending"] ["s|s-r1" "operations-pending operations-new-line"] ["s|s#1-0|removed" "operations-pending operations-cancelled"]]
+      (is (= [["s|e-1" "operations-pending"] ["s|s#1-0|removed" "operations-pending operations-cancelled"]]
              (map (juxt :id :className) (:rows model))))
       (is (nil? (:editor (cell model "s|s#1-0|removed" "quantity"))))))
   (testing "Preview shows only pending ones"
@@ -496,7 +530,7 @@
 
 (deftest no-next-step-column
   (testing "Marketplace 7 · an imported operation is an ordinary row: its connection badge, no next step and no decision groups"
-    (is (= ["expand" "kind" "source" "occurred-at" "supplier" "store" "reason" "product"] (take 8 (map :key (:columns (connected {}))))))
+    (is (= ["expand" "kind" "source" "occurred-at" "supplier" "store" "reason" "thumb" "product"] (take 9 (map :key (:columns (connected {}))))))
     (is (= ["select" "kind" "source" "occurred-at"] (take 4 (map :key (:columns (connected {:preview? true}))))))
     (is (not-any? #{"next-step"} (map :key (:columns (connected {:source "imported"})))))
     (is (not-any? :header (:rows (connected {:source "imported"}))))
@@ -542,7 +576,7 @@
 
 
 (deftest the-table-is-unchanged-without-connections
-  (is (= ["expand" "kind" "occurred-at" "supplier" "store" "reason" "product" "item" "article" "barcodes" "unit" "warehouse" "quantity" "price" "actions"]
+  (is (= ["expand" "kind" "occurred-at" "supplier" "store" "reason" "thumb" "product" "item" "article" "barcodes" "unit" "warehouse" "quantity" "price" "actions"]
          (map :key (:columns (grid false)))))
   (is (= "select" (:key (first (:columns (shown {:preview? true}))))) "Preview has the selection column first, as on the stock table")
   (is (nil? (:imported (grid false)))))
@@ -568,8 +602,8 @@
             leg   (str (:entry-id import-supply) "|c:supply:S1/1")]
         (is (= ["Футболка M" "Хоругвино"] (map #(column model row %) ["product" "warehouse"])))
         (is (every? #(and (re-find #"operations-will-create" (:className %)) (= "Will be created on submit" (:title %)))
-                    [(cell-at model row "product") (cell-at model row "warehouse") (cell-at model leg "warehouse") (cell-at model (str leg "|in") "warehouse")]))
-        (is (= ["Хоругвино" "Тверь"] [(column model leg "warehouse") (column model (str leg "|in") "warehouse")]))
+                    [(cell-at model row "product") (cell-at model row "warehouse") (cell-at model leg "warehouse")]))
+        (is (= "Хоругвино → Тверь" (column model leg "warehouse")) "both named warehouses in the one route cell")
         (is (= ["T-shirt" "M"] [(column model leg "product") (column model leg "item")]) "a resolved line has no marker")
         (is (not (re-find #"operations-will-create" (or (:className (cell-at model leg "product")) ""))))
         (is (not (str/includes? (pr-str (:rows model)) "will be created)")) "no text suffix"))))
@@ -640,10 +674,11 @@
         m     (connected {:pending [entry] :imports [found] :preview? true})
         row   (str (:entry-id entry) "|c:supply:S1/1")
         class #(str (:className (cell-at m % "warehouse")))]
-    (is (re-find #"stock-finding-missing" (class row)) "the empty from warehouse")
-    (is (not (re-find #"stock-finding-missing" (class (str row "|in")))) "the stated to warehouse")
-    (is (= 1 (count (filter #(re-find #"stock-finding-missing" (str (:className %))) (mapcat :cells (:rows m)))))
-        "the add-line row is not marked")))
+    (is (re-find #"stock-finding-missing" (class row)) "the route with an empty from warehouse")
+    (is (= "— → Тверь" (column m row "warehouse")))
+    (is (= 1 (count (filter #(re-find #"stock-finding-missing" (str (:className %))) (mapcat :cells (:rows m))))))
+    (is (not (re-find #"stock-finding-missing" (str (:className (cell-at (connected {:pending [import-supply] :imports [found] :preview? true}) row "warehouse")))))
+        "both sides named: not marked")))
 
 
 (deftest a-prefilled-warehouse-is-marked-with-its-origin
@@ -656,12 +691,13 @@
     (testing "a default warehouse"
       (let [c (cell entry "{\"from-warehouse\":{\"origin\":\"default\",\"warehouse-id\":\"main\"}}" row)]
         (is (marked? c))
-        (is (= "Prefilled from the default warehouse" (:title c)))))
+        (is (= "From warehouse: Prefilled from the default warehouse" (:title c)) "the tooltip names the side")))
     (testing "the last accepted supply's source"
-      (is (= "Prefilled from the last accepted supply"
+      (is (= "From warehouse: Prefilled from the last accepted supply"
              (:title (cell entry "{\"from-warehouse\":{\"origin\":\"last-supply\",\"warehouse-id\":\"main\"}}" row)))))
-    (testing "the other side and a changed value are not marked"
-      (is (not (marked? (cell entry "{\"from-warehouse\":{\"origin\":\"default\",\"warehouse-id\":\"main\"}}" (str row "|in")))))
+    (testing "a changed value is not marked"
+      (is (not (marked? (cell (assoc entry :to-warehouse-id "main" :from-warehouse-id "back") "{\"from-warehouse\":{\"origin\":\"default\",\"warehouse-id\":\"main\"}}" row)))
+          "the same warehouse on the other side is not the prefilled one")
       (is (not (marked? (cell (assoc entry :from-warehouse-id "back") "{\"from-warehouse\":{\"origin\":\"default\",\"warehouse-id\":\"main\"}}" row)))
           "a member who picked another warehouse removed the mark"))
     (testing "rows without a prefill are plain"
@@ -795,10 +831,13 @@
     (is (= ["Берет → T-shirt M · mapping revision 1 · SKU 123 · Barcode 460000 · Article beret-ol"] (:lines details)))))
 
 
-(deftest the-product-cell-shows-the-ozon-thumbnail
-  (is (= "https://cdn1.ozone.ru/tee.jpg" (:image (cell-at (shown {:images {"tee-m" "https://cdn1.ozone.ru/tee.jpg"}}) "s|0" "product"))))
-  (is (nil? (:image (cell-at (shown {}) "s|0" "product"))))
+(deftest the-thumbnail-has-its-own-column
+  (is (= "https://cdn1.ozone.ru/tee.jpg" (:image (cell-at (shown {:images {"tee-m" "https://cdn1.ozone.ru/tee.jpg"}}) "s|0" "thumb"))))
+  (is (nil? (:image (cell-at (shown {:images {"tee-m" "https://cdn1.ozone.ru/tee.jpg"}}) "s|0" "product"))) "not inside the product cell")
+  (is (nil? (:image (cell-at (shown {}) "s|0" "thumb"))))
+  (is (= {:key "thumb" :label "" :width 36} (some #(when (= "thumb" (:key %)) %) (:columns (shown {}))))
+      "no title, sorting or filter")
   (let [row      (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")
         listings {"c:fbo-posting:P7/1" {:sku "1" :barcode "" :article "F-1" :name "Футболка M" :image "https://cdn1.ozone.ru/f.jpg"}}]
-    (is (= "https://cdn1.ozone.ru/f.jpg" (:image (cell-at (connected {:pending [import-unknown] :listings listings :preview? true}) row "product")))
+    (is (= "https://cdn1.ozone.ru/f.jpg" (:image (cell-at (connected {:pending [import-unknown] :listings listings :preview? true}) row "thumb")))
         "an unresolved Ozon line takes its listing's picture")))

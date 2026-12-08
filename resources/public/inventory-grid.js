@@ -32,7 +32,8 @@ function loadRuntime() {
 const pathKey = target => `${target?.id || ''}:${target?.path || ''}`;
 const sameValue = (left, right) => String(left ?? '') === String(right ?? '');
 const versionKey = target => JSON.stringify([target?.revision, target?.ledgerRevision, target?.draftId, target?.draftRevision]);
-const utilityColumn = key => ['select', 'expand', 'actions'].includes(key);
+// The picture column has no title, sorting, filter or width of its own, and travels with the product column.
+const utilityColumn = key => ['select', 'expand', 'actions', 'thumb'].includes(key);
 // A fixed column keeps its place; the others can be reordered among themselves.
 const movableColumn = column => !utilityColumn(column.key) && !column.fixed;
 function projectColumnLayout(model, layout) {
@@ -44,7 +45,8 @@ function projectColumnLayout(model, layout) {
   const hidden = new Set(layout.hidden || []);
   const shown = column => !hidden.has(column.key) || column.required || utilityColumn(column.key);
   const byKey = new Map(model.columns.map(column => [column.key, column]));
-  const order = model.columns.map(column => (movableColumn(column) ? content[next++] : column.key)).filter(key => shown(byKey.get(key)));
+  const order = model.columns.map(column => (movableColumn(column) ? content[next++] : column.key)).filter(key => shown(byKey.get(key)) && key !== 'thumb');
+  if (keys.includes('thumb') && order.includes('product')) order.splice(order.indexOf('product'), 0, 'thumb');
   const indexes = order.map(key => keys.indexOf(key)), positions = new Map(indexes.map((index, position) => [index, position]));
   const rows = model.rows.map(row => ({ ...row, cells: indexes.map(index => row.cells[index]) }));
   const merges = (model.merges || []).map(merge => {
@@ -78,6 +80,17 @@ function coordinateName(column, row) {
   for (let index = column + 1; index > 0; index = Math.floor((index - 1) / 26)) label = String.fromCharCode(65 + (index - 1) % 26) + label;
   return `${label}${row + 1}`;
 }
+// Hovering a thumbnail shows the picture larger, beside it; one popup serves every grid.
+let picture;
+function showPicture(image) {
+  picture ||= Object.assign(document.createElement('img'), { className: 'inventory-thumb-preview', alt: '', referrerPolicy: 'no-referrer' });
+  picture.src = image.src;
+  const box = image.getBoundingClientRect();
+  picture.style.left = `${box.right + 8}px`;
+  picture.style.top = `${Math.max(8, Math.min(window.innerHeight - 248, box.top - 100))}px`;
+  document.body.append(picture);
+}
+function hidePicture() { picture?.remove(); }
 function button(label, className, text, action) {
   const node = document.createElement('button');
   node.type = 'button'; node.className = className; node.textContent = text;
@@ -331,8 +344,8 @@ export class InventoryGrid extends HTMLElement {
   _ensureWindow() {
     const viewport = this._model.viewport, content = this._container?.querySelector('.jss_content');
     if (!viewport || !content || this._active || this._resizing || this._dragging || this._columnPress || this._pendingQueryModel) return;
-    const first = Math.max(0, Math.floor(this._baseOffset(content.scrollTop) / 32));
-    const visible = Math.ceil(content.clientHeight / 32), buffer = Math.max(visible, 10);
+    const first = Math.max(0, Math.floor(this._baseOffset(content.scrollTop) / this._rowHeight));
+    const visible = Math.ceil(content.clientHeight / this._rowHeight), buffer = Math.max(visible, 10);
     if ((first >= viewport.start + buffer || viewport.start === 0) && (first + visible < viewport.end - buffer || viewport.end >= viewport.totalRows)) return;
     const start = Math.max(0, Math.min(viewport.totalRows - 1, first - Math.floor((viewport.windowSize || 200) / 3)));
     const cached = [...this._windowCache.values()].find(model => {
@@ -343,10 +356,45 @@ export class InventoryGrid extends HTMLElement {
     if (cached) this._replaceModel(this.windowModelRenderer?.(cached) || cached);
     else this._requestWindow(viewport, start);
   }
+  // Rows outside the window are spacers sized by the rendered rows' average height, so the scroll position maps to
+  // the rows that are really there.
+  get _rowHeight() { return this._measuredRowHeight || 32; }
+  _measureRows(table) {
+    const rows = [...table.tBodies[0].rows].filter((tr, index) => { const row = this._rows[index]; return row && !row.spacer && !row.detail && !row.cells.some(cell => cell.operationDetail); });
+    if (!rows.length) return;
+    const height = rows.reduce((sum, tr) => sum + tr.getBoundingClientRect().height, 0) / rows.length;
+    if (Math.abs(height - this._rowHeight) < 0.5) return;
+    this._measuredRowHeight = height;
+    for (const [index, tr] of [...table.tBodies[0].rows].entries()) {
+      const row = this._rows[index]; if (!row?.spacer) continue;
+      row.height = row.count * height + row.extra;
+      tr.style.height = `${row.height}px`; for (const td of tr.cells) td.style.height = `${row.height}px`;
+    }
+  }
+  // ponytail: CE's setMerge selects each merged cell it makes (a layout each, ~2 ms); the same state is set directly.
+  _applyMerges() {
+    const sheet = this.worksheet; sheet.options.mergeCells = {};
+    for (const merge of this._merges) {
+      const colspan = merge.colspan || 1, rowspan = merge.rowspan || 1, name = coordinateName(merge.col, merge.row);
+      const element = sheet.records[merge.row]?.[merge.col]?.element;
+      if (!element || (colspan < 2 && rowspan < 2)) continue;
+      if (colspan > 1) element.setAttribute('colspan', colspan);
+      if (rowspan > 1) element.setAttribute('rowspan', rowspan);
+      element.setAttribute('data-merged', 'true'); element.style.overflow = 'hidden';
+      sheet.options.mergeCells[name] = [colspan, rowspan, []];
+      for (let y = merge.row; y < merge.row + rowspan; y++) for (let x = merge.col; x < merge.col + colspan; x++) {
+        if (y === merge.row && x === merge.col) continue;
+        const record = sheet.records[y][x];
+        sheet.options.data[y][x] = '';
+        sheet.options.mergeCells[name][2].push(record.element);
+        record.element.style.display = 'none'; record.element = element;
+      }
+    }
+  }
   _baseOffset(offset) {
     let removed = 0;
     for (const detail of [...this._detailHeights.values()].sort((left, right) => left.position - right.position)) {
-      if (detail.position * 32 + removed < offset) removed += detail.height;
+      if (detail.position * this._rowHeight + removed < offset) removed += detail.height;
     }
     return Math.max(0, offset - removed);
   }
@@ -414,17 +462,17 @@ export class InventoryGrid extends HTMLElement {
     }
     const viewport = this._model.viewport;
     if (!viewport) return;
-    const spacer = (kind, height) => ({ id: `spacer:${kind}`, spacer: kind, height,
+    const spacer = (kind, count, extra) => ({ id: `spacer:${kind}`, spacer: kind, count, extra, height: count * this._rowHeight + extra,
       cells: this._model.columns.map(() => ({})) });
     const extra = (start, end) => [...this._detailHeights.values()].filter(detail => detail.position > start && detail.position <= end).reduce((sum, detail) => sum + detail.height, 0);
     if (viewport.start > 0) {
-      this._rows.unshift(spacer('before', viewport.start * 32 + extra(0, viewport.start)));
+      this._rows.unshift(spacer('before', viewport.start, extra(0, viewport.start)));
       this._merges = this._merges.map(merge => ({ ...merge, row: merge.row + 1 }));
       this._merges.unshift({ row: 0, col: 0, colspan: this._model.columns.length });
     }
     if (viewport.end < viewport.totalRows) {
       this._merges.push({ row: this._rows.length, col: 0, colspan: this._model.columns.length });
-      this._rows.push(spacer('after', (viewport.totalRows - viewport.end) * 32 + extra(viewport.end, viewport.totalRows)));
+      this._rows.push(spacer('after', viewport.totalRows - viewport.end, extra(viewport.end, viewport.totalRows)));
     }
   }
   _captureAnchor(preferredId) {
@@ -651,6 +699,7 @@ export class InventoryGrid extends HTMLElement {
     queueMicrotask(() => { this._queued = false; if (!this._active) this._render(); });
   }
   _destroy() {
+    hidePicture();
     if (!this.worksheet) return;
     this._parkDetail();
     if (window.jspreadsheet.current === this.worksheet) window.jspreadsheet.current = null;
@@ -726,7 +775,6 @@ export class InventoryGrid extends HTMLElement {
       openEditor(cell, value, x, y, instance, options, event) { owner._open(cell, value, x, y, instance, event); },
       closeEditor(cell, save, x, y) { return owner._close(cell, save, x, y); },
     };
-    const merges = Object.fromEntries(this._merges.map(merge => [coordinateName(merge.col, merge.row), [merge.colspan || 1, merge.rowspan || 1]]));
     const properties = {};
     this._rows.forEach((row, y) => row.cells.forEach((cell, x) => {
       if (!this._writable(cell)) properties[coordinateName(x, y)] = { readOnly: true };
@@ -739,7 +787,7 @@ export class InventoryGrid extends HTMLElement {
     this._columnWidths = widths;
     const options = {
       data, columns: renderedColumns.map(column => ({ title: column.label || '\u00a0', width: widths.get(column.key) || column.width || 140, type: editor, align: 'left' })),
-      cells: properties, mergeCells: merges, minDimensions: [this._model.columns.length, data.length],
+      cells: properties, minDimensions: [this._model.columns.length, data.length],
       editable: this._model.editable !== false, defaultRowHeight: 32,
       allowInsertColumn: false, allowManualInsertColumn: false, allowDeleteColumn: false,
       allowInsertRow: false, allowManualInsertRow: false, allowDeleteRow: false,
@@ -784,6 +832,7 @@ export class InventoryGrid extends HTMLElement {
       onbeforepaste: () => false,
     });
     this.worksheet = sheets[0];
+    this._applyMerges();
     // jSuites hardcodes this accessible region name outside its dictionary API.
     for (const region of this._container.querySelectorAll('[aria-label="Tab Panels"]')) region.setAttribute('aria-label', t('Spreadsheet panels'));
     if (wasCurrent) window.jspreadsheet.current = this.worksheet;
@@ -824,6 +873,7 @@ export class InventoryGrid extends HTMLElement {
         }
       }
     }
+    if (table && this._model.viewport) this._measureRows(table);
     this._mountDetail();
     this._rendering = false;
     this._renderHeaders();
@@ -1060,6 +1110,8 @@ export class InventoryGrid extends HTMLElement {
       const image = document.createElement('img');
       image.className = 'inventory-thumb'; image.src = cell.image; image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer';
       image.addEventListener('error', () => image.remove());
+      image.addEventListener('mouseenter', () => showPicture(image));
+      image.addEventListener('mouseleave', hidePicture);
       td.append(image);
     }
     td.append(label);
@@ -1118,6 +1170,7 @@ export class InventoryGrid extends HTMLElement {
     td.replaceChildren(); td.classList.add('inventory-cell-editing');
     const wrapper = document.createElement('span'); wrapper.className = 'inventory-cell-editor';
     const type = cell.editor?.type || 'text';
+    if (type === 'route') { this._openRoute(td, cell, wrapper, worksheet, x, y); return; }
     const input = document.createElement(type === 'select' ? 'select' : 'input');
     const raw = attempt?.value ?? cell.value ?? '';
     if (type === 'select') {
@@ -1226,12 +1279,41 @@ export class InventoryGrid extends HTMLElement {
     td.append(wrapper);
     queueMicrotask(() => { input.focus(); if (input.type === 'text' || input.type === 'number') input.select(); });
   }
+  // A transfer's route: one select per side, «from|to» as one value. Tab moves between them; leaving both saves.
+  _openRoute(td, cell, wrapper, worksheet, x, y) {
+    const values = String(this._attempts.get(pathKey(cell.target))?.value ?? cell.value ?? '').split('|');
+    const selects = cell.editor.sides.map((label, index) => {
+      const select = document.createElement('select');
+      for (const option of cell.editor.options || []) select.append(new Option(option.label, option.value));
+      select.value = values[index] ?? ''; select.title = label;
+      select.setAttribute('aria-label', label);
+      select.addEventListener('mousedown', event => event.stopPropagation());
+      select.addEventListener('keydown', event => {
+        event.stopPropagation();
+        if (event.key === 'Escape') { event.preventDefault(); worksheet.closeEditor(td, false); }
+        const last = event.shiftKey ? index === 0 : index === cell.editor.sides.length - 1;
+        if (event.key === 'Enter' || (event.key === 'Tab' && last)) {
+          event.preventDefault();
+          this._nextSelection = { x: Number(x), y: Number(y), backwards: event.shiftKey, vertical: false };
+          worksheet.closeEditor(td, true);
+        }
+      });
+      select.addEventListener('blur', event => { if (this._active?.td === td && !wrapper.contains(event.relatedTarget)) worksheet.closeEditor(td, true); });
+      return select;
+    });
+    const arrow = document.createElement('span'); arrow.className = 'inventory-route-arrow'; arrow.textContent = '→';
+    wrapper.classList.add('inventory-route-editor');
+    wrapper.append(selects[0], arrow, ...selects.slice(1));
+    td.append(wrapper);
+    queueMicrotask(() => selects[0].focus());
+  }
   _close(td, save, x, y) {
     const active = this._active;
     if (!active || active.td !== td) return undefined;
     clearTimeout(active.itemOptions?.timer);
     clearTimeout(active.referenceOptions?.timer);
-    const input = td.querySelector('.inventory-cell-editor > input,.inventory-cell-editor > select');
+    const route = active.editorType === 'route' ? [...td.querySelectorAll('.inventory-route-editor > select')].map(select => select.value).join('|') : null;
+    const input = route === null ? td.querySelector('.inventory-cell-editor > input,.inventory-cell-editor > select') : null;
     const editor = { ...this._cell(Number(x), Number(y)).editor,
       ...(active.referenceOptions ? { options: [{ value: '', label: t('None') }, ...active.referenceOptions.options] } : {}) };
     const reference = active.referenceOptions;
@@ -1242,7 +1324,7 @@ export class InventoryGrid extends HTMLElement {
     const item = save && active.itemOptions?.select.value ? active.itemOptions : null;
     const itemValue = item?.select.value, itemLabel = item?.select.selectedOptions[0]?.textContent;
     const typed = reference?.catalogue && reference.chosenValue == null && input && input.value !== reference.initialText;
-    const raw = item ? active.original : typed ? input.value : reference ? (reference.chosenValue ?? active.original) : input ? (input.type === 'datetime-local' ? inputDateValue(input) : input.value) : active.original;
+    const raw = route !== null ? route : item ? active.original : typed ? input.value : reference ? (reference.chosenValue ?? active.original) : input ? (input.type === 'datetime-local' ? inputDateValue(input) : input.value) : active.original;
     const error = input?.validity.badInput ? t('Enter an occurrence date or an ISO timestamp.') : fieldError(editor, raw);
     const value = error ? raw : normalizeFieldValue(editor, raw);
     this._closedTarget = save && !sameValue(value, active.original) ? active.target : null;

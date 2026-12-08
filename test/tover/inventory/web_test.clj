@@ -48,20 +48,25 @@
 
 (deftest stock-grid-is-one-table-with-pending-openings
   (let [model (web/stock-grid table {:mode "units" :entries opening})]
-    (is (= ["expand" "product" "category" "store" "item" "article" "barcodes" "unit" "unit-cost" "main" "shop" "total" "actions"] (map :key (:columns model))))
+    (is (= ["expand" "thumb" "product" "category" "store" "item" "article" "barcodes" "unit" "unit-cost" "main" "shop" "total" "actions"] (map :key (:columns model))))
     (is (= ["tee-m" "new:tee:L"] (map :id (:rows model))) "a row per stock item; a new item has its own row")
-    (is (= [{:row 0 :col 1 :rowspan 2} {:row 0 :col 2 :rowspan 2}] (:merges model))
-        "the product and its category span its items; the store is per item")
-    (is (= ["" "T-shirt" "" "" "M" "T-100" "" "" "100.00" "5" "3" "8" ""] (cells model "tee-m")))
-    (is (= ["" "" "" "" "L" "" "" "" "10" "" "2" "2" ""] (cells model "new:tee:L")) "the pending opening and its total")
+    (is (= [{:row 0 :col 1 :rowspan 2} {:row 0 :col 2 :rowspan 2} {:row 0 :col 3 :rowspan 2}] (:merges model))
+        "the picture, the product and its category span its items; the store is per item")
+    (is (= ["" "" "T-shirt" "" "" "M" "T-100" "" "" "100.00" "5" "3" "8" ""] (cells model "tee-m")))
+    (is (= ["" "" "" "" "" "L" "" "" "" "10" "" "2" "2" ""] (cells model "new:tee:L")) "the pending opening and its total")
     (is (= [{:entry-id "e" :revision 1 :rowId "new:tee:L"}] (:pending model)))
     (testing "outside Preview the table is read-only; Edit opens a row in Preview"
       (is (not-any? :editor (cells-of model "tee-m")))
-      (is (= ["stock-edit"] (map :type (:actions (peek (cells-of model "tee-m"))))))
+      (is (= ["stock-edit" "stock-add-item"] (map :type (:actions (peek (cells-of model "tee-m"))))) "the product's first row adds a stock item")
+      (is (= ["stock-edit"] (map :type (:actions (peek (cells-of model "new:tee:L"))))))
+      (is (= {:type "stock-add-item" :id "tee" :label "Add stock item" :icon "+"} (last (:actions (peek (cells-of model "tee-m"))))))
       (is (= ["item-history"] (map :type (:actions (first (cells-of model "tee-m"))))) "history opens from the first column")
       (is (empty? (:actions (first (cells-of model "new:tee:L")))) "a pending new item has no history yet"))
     (let [preview (web/stock-grid table {:mode "units" :entries opening :scope {:pending true :editing ["tee-m"]}})]
-      (is (= ["tee-m" "new:tee:L" "new-row:tee"] (map :id (:rows preview))) "an edited row joins Preview with a new stock item row")
+      (is (= ["tee-m" "new:tee:L"] (map :id (:rows preview))) "an edited row joins Preview; no new stock item row until +")
+      (is (= ["tee-m" "new:tee:L" "new-row:tee"]
+             (map :id (:rows (web/stock-grid table {:mode "units" :entries opening :scope {:pending true :editing ["tee-m"] :newRow true :addTo "tee" :newRowId "new-row:tee"}}))))
+          "+ opens the product's new stock item row")
       (is (= "quantity" (get-in (column preview "tee-m" "main") [:editor :type])) "warehouse cells take whole quantities"))))
 
 
@@ -105,8 +110,8 @@
 
 (deftest money-mode-shows-amounts
   (let [model (web/stock-grid table {:mode "money" :entries opening})]
-    (is (= ["500.00" "300.00" "800.00"] (subvec (cells model "tee-m") 9 12)))
-    (is (= ["" "20.00" "20.00"] (subvec (cells model "new:tee:L") 9 12))))
+    (is (= ["500.00" "300.00" "800.00"] (subvec (cells model "tee-m") 10 13)))
+    (is (= ["" "20.00" "20.00"] (subvec (cells model "new:tee:L") 10 13))))
   (is (= "3" (:value (column (web/stock-grid table {:mode "money" :entries opening :scope {:pending true :editing ["tee-m"]}}) "tee-m" "shop")))
       "Preview is always in units"))
 
@@ -565,5 +570,7 @@
 
 (deftest a-product-linked-to-ozon-shows-its-thumbnail
   (let [model (web/stock-grid table {:mode "units" :entries opening :images {"tee-m" "https://cdn1.ozone.ru/tee.jpg"}})]
-    (is (= "https://cdn1.ozone.ru/tee.jpg" (:image (column model "tee-m" "product")))))
-  (is (nil? (:image (column (web/stock-grid table {:mode "units" :entries opening}) "tee-m" "product"))) "no listing, no picture"))
+    (is (= "https://cdn1.ozone.ru/tee.jpg" (:image (column model "tee-m" "thumb"))) "in its own column")
+    (is (nil? (:image (column model "tee-m" "product"))))
+    (is (= {:key "thumb" :label "" :width 36} (first (filter #(= "thumb" (:key %)) (:columns model)))) "no title, sorting or filter"))
+  (is (nil? (:image (column (web/stock-grid table {:mode "units" :entries opening}) "tee-m" "thumb"))) "no listing, no picture"))
