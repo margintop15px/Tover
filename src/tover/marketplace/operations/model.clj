@@ -18,6 +18,7 @@
     [clojure.string :as str]
     [com.brunobonacci.mulog :as mu]
     [tover.catalogues.records :as records]
+    [tover.catalogues.warehouses.model :as catalogue-warehouses]
     [tover.inventory.acceptance.model :as acceptance]
     [tover.inventory.entries.model :as entries]
     [tover.marketplace.operations.proposals :as proposals]
@@ -87,6 +88,13 @@
                            (:records history) connection-id))
 
 
+(defn- default-warehouse
+  "Board 09 · the workspace default warehouse, the last prefill of an empty imported warehouse."
+  {:malli/schema [:=> [:cat :map] [:maybe :string]]}
+  [context]
+  (catalogue-warehouses/default-warehouse-id (runtime/coeffect ::catalogue-warehouses/all context {})))
+
+
 (defn load-facts
   "Everything intake, moves and transit read for one connection, with the guard catalogue indexed once for the round."
   {:malli/schema [:=> [:cat :map :string] steps/Facts]}
@@ -109,7 +117,9 @@
                  :history             (runtime/coeffect ::acceptance/history context {})
                  :entries             (runtime/coeffect ::entries/pending context {})
                  :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})]
-    (assoc facts :supply-origin (proposals/supply-origin (:acceptances facts) (:records (:history facts)) connection-id))))
+    (assoc facts
+           :supply-origin (proposals/supply-origin (:acceptances facts) (:records (:history facts)) connection-id)
+           :default-warehouse-id (default-warehouse context))))
 
 
 (defmethod runtime/coeffect ::operation
@@ -139,24 +149,25 @@
           changes  (when (= "pending" (:status stored)) (runtime/coeffect ::entries/changes context {:entry-id entry-id}))
           own      (fn [rows] (into {} (filter #(= connection-id (:connection-id (val %)))) rows))
           history  (runtime/coeffect ::acceptance/history context {})]
-      {:connection          (runtime/coeffect ::sync/connection context input)
-       :products            (runtime/coeffect ::products/listings context input)
-       :mappings            (runtime/coeffect ::products/mappings context input)
-       :guard-facts         (runtime/coeffect ::products/catalogue context input)
-       :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
-       :external-warehouses (external-warehouses context input)
-       :imports             (sync/load-rows context ::provenance/imports ids)
-       :acceptances         (sync/load-rows context ::provenance/source-acceptances ids)
-       :aside               (sync/load-rows context ::provenance/asides ids)
-       :operations          (own (sync/load-rows context ::sync/source-operations ids))
-       :catalogue           (runtime/coeffect ::entries/catalogue context {})
-       :history             history
-       :supply-origin       (origin context history connection-id)
-       :entries             (if (= "pending" (:status stored))
-                              [(cond-> (assoc stored :lines (runtime/coeffect ::entries/lines context {:entry-id entry-id}))
-                                 (seq changes) (assoc :changes changes))]
-                              [])
-       :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})))
+      {:connection           (runtime/coeffect ::sync/connection context input)
+       :products             (runtime/coeffect ::products/listings context input)
+       :mappings             (runtime/coeffect ::products/mappings context input)
+       :guard-facts          (runtime/coeffect ::products/catalogue context input)
+       :warehouse-mappings   (runtime/coeffect ::warehouses/mappings context input)
+       :external-warehouses  (external-warehouses context input)
+       :imports              (sync/load-rows context ::provenance/imports ids)
+       :acceptances          (sync/load-rows context ::provenance/source-acceptances ids)
+       :aside                (sync/load-rows context ::provenance/asides ids)
+       :operations           (own (sync/load-rows context ::sync/source-operations ids))
+       :catalogue            (runtime/coeffect ::entries/catalogue context {})
+       :history              history
+       :supply-origin        (origin context history connection-id)
+       :default-warehouse-id (default-warehouse context)
+       :entries              (if (= "pending" (:status stored))
+                               [(cond-> (assoc stored :lines (runtime/coeffect ::entries/lines context {:entry-id entry-id}))
+                                  (seq changes) (assoc :changes changes))]
+                               [])
+       :currency             (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})))
 
 
 (defn import-listings
@@ -305,7 +316,7 @@
 (defn- proposal-events
   "Saving or replacing an unedited entry, a source conflict over an edited one, or nothing for a repeat."
   {:malli/schema [:=> [:cat :map :map :map :map :any] [:vector :map]]}
-  [facts {:keys [source-operation-id connection-id revision] :as operation} {:keys [entry missing findings]} {stored :entry lines :lines} now]
+  [facts {:keys [source-operation-id connection-id revision] :as operation} {:keys [entry missing findings prefilled]} {stored :entry lines :lines} now]
   (let [actor    (sync/connector-actor connection-id)
         entry-id (provenance/import-entry-id source-operation-id)
         row      (get-in facts [:imports source-operation-id])
@@ -313,6 +324,7 @@
         edited?  (and pending? (not= (str (:saved-by stored)) (str actor)))
         missing  (observations/write-json missing)
         findings (observations/write-json (or findings []))
+        prefill  (observations/write-json (or prefilled {}))
         used     (mappings-used facts operation)
         ;; A conflict keeps what the connector's entry was saved from: the revision and mappings it reflects.
         import   (fn [entry-revision conflict?]
@@ -320,6 +332,7 @@
                     :data {:source-operation-id source-operation-id :connection-id connection-id :revision revision
                            :reflected-revision  (if (and conflict? row) (provenance/reflected-revision row) revision)
                            :entry-id            entry-id :entry-revision entry-revision :missing           missing  :findings findings :source-conflict conflict?
+                           :prefilled           prefill
                            :mappings-used       (or (when conflict? (:mappings-used row)) used) :proposed-at (str now)}})]
     (if edited?
       (if (= revision (:revision row))
@@ -330,6 +343,7 @@
         (if (and pending? row (= revision (:revision row)) (not (:source-conflict row)) (= missing (:missing row))
                  ;; A row written before findings were kept had none to show.
                  (= findings (or (:findings row) (observations/write-json [])))
+                 (= prefill (or (:prefilled row) (observations/write-json {})))
                  (= used (:mappings-used row)) (= (comparable stored lines) (comparable saved new-lines)))
           []
           (-> [{:type ::entries/shared-inventory-entry-saved :data saved}]

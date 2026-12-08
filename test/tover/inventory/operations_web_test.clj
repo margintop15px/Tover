@@ -646,6 +646,28 @@
         "the add-line row is not marked")))
 
 
+(deftest a-prefilled-warehouse-is-marked-with-its-origin
+  (let [entry   (-> import-supply (dissoc :from-warehouse-name) (assoc :from-warehouse-id "main"))
+        found   {:source-operation-id "c:supply:S1" :entry-id (:entry-id entry) :missing "[]" :findings "[]"}
+        row     (str (:entry-id entry) "|c:supply:S1/1")
+        cell    (fn [entry prefilled at]
+                  (cell-at (connected {:pending [entry] :imports [(assoc found :prefilled prefilled)] :preview? true}) at "warehouse"))
+        marked? #(boolean (re-find #"operations-prefilled" (str (:className %))))]
+    (testing "a default warehouse"
+      (let [c (cell entry "{\"from-warehouse\":{\"origin\":\"default\",\"warehouse-id\":\"main\"}}" row)]
+        (is (marked? c))
+        (is (= "Prefilled from the default warehouse" (:title c)))))
+    (testing "the last accepted supply's source"
+      (is (= "Prefilled from the last accepted supply"
+             (:title (cell entry "{\"from-warehouse\":{\"origin\":\"last-supply\",\"warehouse-id\":\"main\"}}" row)))))
+    (testing "the other side and a changed value are not marked"
+      (is (not (marked? (cell entry "{\"from-warehouse\":{\"origin\":\"default\",\"warehouse-id\":\"main\"}}" (str row "|in")))))
+      (is (not (marked? (cell (assoc entry :from-warehouse-id "back") "{\"from-warehouse\":{\"origin\":\"default\",\"warehouse-id\":\"main\"}}" row)))
+          "a member who picked another warehouse removed the mark"))
+    (testing "rows without a prefill are plain"
+      (is (not (marked? (cell entry nil row)))))))
+
+
 (deftest picking-clears-the-ozon-name
   (let [line-id (:line-id (first (:lines import-unknown)))
         line    #(first (:lines (input % import-unknown)))]

@@ -31,7 +31,10 @@
    [:external-warehouses {:optional true} [:map-of :string :map]]
    [:guard-facts {:optional true} [:maybe :map]]
    [:operations {:optional true} [:map-of :string :map]]
-   [:currency {:optional true} [:maybe :string]]])
+   [:currency {:optional true} [:maybe :string]]
+   ;; The source of the connection's latest accepted supply, and the workspace default warehouse (board 09).
+   [:supply-origin {:optional true} [:maybe :string]]
+   [:default-warehouse-id {:optional true} [:maybe :string]]])
 
 
 (def Operation
@@ -71,7 +74,10 @@
             [:to-warehouse-id {:optional true} :string] [:to-warehouse-name {:optional true} :string]
             [:reason {:optional true} :string] [:lines [:vector EntryLine]]]]
    [:missing [:vector :string]]
-   [:findings [:vector :string]]])
+   [:findings [:vector :string]]
+   ;; A warehouse Ozon did not state, filled in: by field ("from-warehouse", or "warehouse" for every line), where
+   ;; it came from ("last-supply" or "default") and the warehouse. Shown marked while the entry still holds it.
+   [:prefilled {:optional true} [:map-of :string [:map [:origin [:enum "last-supply" "default"]] [:warehouse-id :string]]]]])
 
 
 (def disposed-reason "Disposed by Ozon")
@@ -189,13 +195,16 @@
 
 
 (defn- return-warehouse
-  "Board kind table: an FBO return received by the seller takes the connection's only seller warehouse; an FBO or
-  FBS return otherwise the original posting's warehouse. An rFBS return is not prefilled."
+  "Board kind table: an FBO return received by the seller takes the connection's only seller warehouse, else the
+  workspace default (prefilled); an FBO or FBS return otherwise the original posting's warehouse. An rFBS return is
+  not prefilled."
   {:malli/schema [:=> [:cat :map :map] [:maybe :map]]}
   [facts {:keys [kind return-schema related-operation connection-id] :as operation}]
   (when (= "return" kind)
     (if (and (= "fbo" return-schema) (received-by-seller? operation))
-      (some->> (seller-warehouse facts connection-id) (hash-map :warehouse-id))
+      (if-let [id (seller-warehouse facts connection-id)]
+        {:warehouse-id id}
+        (some->> (:default-warehouse-id facts) (hash-map :prefilled "default" :warehouse-id)))
       (warehouse facts (get-in facts [:operations related-operation :from-warehouse])))))
 
 
@@ -459,25 +468,34 @@
                            (let [moved (remove uncounted? (json (:lines operation)))]
                              (when (seq moved) (assoc operation :lines (observations/write-json (vec moved)))))
                            operation)]
-      (let [lines     (resolve-lines facts operation)
-            transfer? (= "transfer" kind)
-            supplied? (#{"supply" "supply-shortage"} (:kind operation))
-            origin    (or (warehouse facts from-warehouse) (when supplied? (some->> (:supply-origin facts) (hash-map :warehouse-id))))
-            shortage? (= "supply-shortage" (:kind operation))
-            lines     (cond->> lines shortage? (map #(merge % origin)))
-            from      (when transfer? origin)
-            to        (when transfer? (warehouse facts to-warehouse))]
-        {:entry    (cond-> {:kind  kind
-                            :lines (mapv #(-> (select-keys % line-keys)
-                                              (assoc :line-id (str source-operation-id "/" (:line-key %))))
-                                         lines)}
-                     occurred-at (assoc :occurred-at occurred-at)
-                     (:warehouse-id from) (assoc :from-warehouse-id (:warehouse-id from))
-                     (:warehouse-name from) (assoc :from-warehouse-name (:warehouse-name from))
-                     (:warehouse-id to) (assoc :to-warehouse-id (:warehouse-id to))
-                     (:warehouse-name to) (assoc :to-warehouse-name (:warehouse-name to))
-                     (= "write-off" kind) (assoc :reason (if shortage? shortage-reason disposed-reason)))
-         :missing  (cond-> (missing-facts operation lines)
-                     (and supplied? (nil? origin)) (-> (concat ["warehouse"]) distinct vec))
-         :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
-                                          (mapcat :findings lines))))}))))
+      (let [lines            (resolve-lines facts operation)
+            transfer?        (= "transfer" kind)
+            supplied?        (#{"supply" "supply-shortage"} (:kind operation))
+            stated           (warehouse facts from-warehouse)
+            [source prefill] (when (and supplied? (nil? stated))
+                               (cond (:supply-origin facts) ["last-supply" (:supply-origin facts)]
+                                     (:default-warehouse-id facts) ["default" (:default-warehouse-id facts)]))
+            origin           (or stated (when prefill {:warehouse-id prefill}))
+            shortage?        (= "supply-shortage" (:kind operation))
+            defaulted        (some #(when (:prefilled %) (:warehouse-id %)) lines)
+            prefilled        (cond (and prefill transfer?) {"from-warehouse" {:origin source :warehouse-id prefill}}
+                                   (and prefill shortage?) {"warehouse" {:origin source :warehouse-id prefill}}
+                                   defaulted {"warehouse" {:origin "default" :warehouse-id defaulted}})
+            lines            (cond->> lines shortage? (map #(merge % origin)))
+            from             (when transfer? origin)
+            to               (when transfer? (warehouse facts to-warehouse))]
+        (cond-> {:entry    (cond-> {:kind  kind
+                                    :lines (mapv #(-> (select-keys % line-keys)
+                                                      (assoc :line-id (str source-operation-id "/" (:line-key %))))
+                                                 lines)}
+                             occurred-at (assoc :occurred-at occurred-at)
+                             (:warehouse-id from) (assoc :from-warehouse-id (:warehouse-id from))
+                             (:warehouse-name from) (assoc :from-warehouse-name (:warehouse-name from))
+                             (:warehouse-id to) (assoc :to-warehouse-id (:warehouse-id to))
+                             (:warehouse-name to) (assoc :to-warehouse-name (:warehouse-name to))
+                             (= "write-off" kind) (assoc :reason (if shortage? shortage-reason disposed-reason)))
+                 :missing  (cond-> (missing-facts operation lines)
+                             (and supplied? (nil? origin)) (-> (concat ["warehouse"]) distinct vec))
+                 :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
+                                                  (mapcat :findings lines))))}
+          prefilled (assoc :prefilled prefilled))))))

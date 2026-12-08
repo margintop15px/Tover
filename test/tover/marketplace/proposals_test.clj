@@ -452,6 +452,44 @@
     (is (nil? (proposals/shortage-operation over)))))
 
 
+(deftest prefilled-warehouses-are-marked-with-their-origin
+  (let [sourceless (dissoc supply :from-warehouse)]
+    (testing "a warehouse Ozon states is not prefilled"
+      (is (nil? (:prefilled (proposal (assoc facts :default-warehouse-id "main") supply)))))
+    (testing "the latest accepted supply's source beats the default"
+      (let [p (proposal (assoc facts :supply-origin "back" :default-warehouse-id "main") sourceless)]
+        (is (= "back" (get-in p [:entry :from-warehouse-id])))
+        (is (= {"from-warehouse" {:origin "last-supply" :warehouse-id "back"}} (:prefilled p)))))
+    (testing "else the workspace default warehouse"
+      (let [p (proposal (assoc facts :default-warehouse-id "main") sourceless)]
+        (is (= "main" (get-in p [:entry :from-warehouse-id])))
+        (is (= {"from-warehouse" {:origin "default" :warehouse-id "main"}} (:prefilled p)))
+        (is (not (some #{"warehouse"} (:missing p))))))
+    (testing "a shortage writes off at the prefilled source, marked"
+      (let [shortage (proposals/shortage-operation (assoc sourceless :lines (supply-lines [["100" 5 4]])))
+            p        (proposal (assoc facts :default-warehouse-id "main") shortage)]
+        (is (= ["main"] (map :warehouse-id (get-in p [:entry :lines]))))
+        (is (= {"warehouse" {:origin "default" :warehouse-id "main"}} (:prefilled p)))))
+    (testing "no default leaves it missing"
+      (let [p (proposal sourceless)]
+        (is (nil? (:prefilled p)))
+        (is (some #{"warehouse"} (:missing p)))))))
+
+
+(deftest seller-received-return-without-one-seller-warehouse-takes-the-default
+  (let [received (assoc fbo-return :status "ReceivedBySeller")
+        facts (-> facts
+                  (assoc :default-warehouse-id "main")
+                  (assoc-in [:warehouse-mappings "c1:fbs:4"]
+                            {:external-warehouse-id "c1:fbs:4" :connection-id connection :warehouse-type "rfbs" :warehouse-id "shop" :state "confirmed"}))
+        {:keys [entry missing prefilled]} (proposal facts received)]
+    (is (= ["main"] (map :warehouse-id (:lines entry))))
+    (is (= {"warehouse" {:origin "default" :warehouse-id "main"}} prefilled))
+    (is (not (some #{"receiving warehouse"} missing))))
+  (is (nil? (:prefilled (proposal (assoc facts :default-warehouse-id "main") (assoc fbo-return :status "ReceivedBySeller"))))
+      "the connection's only seller warehouse is no prefill"))
+
+
 (deftest a-short-supply-proposes-a-write-off
   (let [short-supply (assoc supply :occurred-at "2026-11-20T08:00:00Z" :lines (supply-lines [["100" 25 24] ["200" 10 10]]))
         shortage     (proposals/shortage-operation short-supply)

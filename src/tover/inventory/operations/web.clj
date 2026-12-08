@@ -790,6 +790,15 @@
                                         (assoc b :entry-id entry-id :level :error :blocker? true)))))
         text      (fn [f] (if (:blocker? f) (web/problem-message f {}) (web/finding-text f {})))
         gaps      (into {} (for [e mine :let [row (get (:imports ctx) (:entry-id e))] :when row] [(:entry-id e) (missing-columns row e)]))
+        ;; Board 45 · a warehouse Ozon did not state, filled in, is marked while its cell still holds it.
+        prefills  (into {} (for [e mine :let [text (:prefilled (get (:imports ctx) (:entry-id e)))] :when (not (str/blank? text))]
+                             [(:entry-id e) (vals (charred/read-json text :key-fn keyword))]))
+        prefilled (fn [entry line cell]
+                    (if-let [{:keys [origin]} (when-not (str/ends-with? (str line) "|in")
+                                                (some #(when (= (:warehouse-id %) (:value cell)) %) (get prefills entry)))]
+                      (-> (add-class cell "operations-prefilled")
+                          (assoc :title (i18n/t (if (= "default" origin) "Prefilled from the default warehouse" "Prefilled from the last accepted supply"))))
+                      cell))
         mark      (fn [{:keys [entry line new-line?] :as row}]
                     (cond-> row
                       entry (update :cells
@@ -797,7 +806,8 @@
                                       (mapv (fn [k cell]
                                               (let [cell (cond-> cell
                                                            (and (not new-line?) (contains? (get gaps entry) k) (str/blank? (str (:value cell))) (str/blank? (str (:display cell))))
-                                                           (add-class "stock-finding stock-finding-missing"))
+                                                           (add-class "stock-finding stock-finding-missing")
+                                                           (and (not new-line?) (= "warehouse" k)) (->> (prefilled entry line)))
                                                     fs   (concat (get marks [entry line k])
                                                                  (when ((cond-> #{"kind" "occurred-at" "supplier" "store" "reason"} (not new-line?) (conj "warehouse" "quantity")) k)
                                                                    (get marks [entry nil k])))]

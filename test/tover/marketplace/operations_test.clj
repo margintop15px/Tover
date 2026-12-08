@@ -956,6 +956,23 @@
           (is (= 2 (:revision (pending transfer)))))))))
 
 
+(deftest a-sourceless-supply-is-prefilled-from-the-default-warehouse
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! pending import]} (setup! repo)
+            id (str c ":supply:M1")
+            transfer (provenance/import-entry-id id)]
+        (seed! ctx :tover.catalogues.warehouses.model/default-warehouse-marked {:warehouse-id "home" :default true :revision 2})
+        (observe! (dissoc (supply-of 1) :from-warehouse))
+        (intake!)
+        (is (= "home" (:from-warehouse-id (pending transfer))))
+        (is (= {:from-warehouse {:origin "default" :warehouse-id "home"}} (observations/read-json (:prefilled (import id)))))
+        (is (= {:warehouse {:origin "default" :warehouse-id "home"}}
+               (observations/read-json (:prefilled (import (str id "/shortage")))))
+            "its shortage is written off at the prefilled source")
+        (is (= 0 (intake!)) "the same prefill again: nothing to do")))))
+
+
 (deftest trashing-a-supply-keeps-its-shortage
   (support/with-store
     (fn [repo _]

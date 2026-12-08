@@ -49,6 +49,8 @@
    [:entry-revision [:int {:min 1}]]
    [:missing :string]
    [:findings {:optional true} :string]
+   ;; `proposals/Proposal` `:prefilled` as JSON text: warehouses Ozon did not state, filled in and marked.
+   [:prefilled {:optional true} :string]
    [:source-conflict :boolean]
    [:mappings-used {:optional true} :string]
    [:proposed-at At]])
@@ -121,7 +123,7 @@
 (defmodel imports
   {:id     :source-operation-id :store :catalogue :schema Import :policy ::records/workspace-member
    :events {::imported-operation-proposed  {:set [:connection-id :revision :reflected-revision :entry-id :entry-revision :missing
-                                                  :findings :source-conflict :mappings-used :proposed-at]}
+                                                  :findings :prefilled :source-conflict :mappings-used :proposed-at]}
             ::imported-operation-withdrawn {:delete true}}})
 
 
