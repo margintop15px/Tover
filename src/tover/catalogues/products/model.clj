@@ -3,10 +3,8 @@
   Inventory still resolves legacy goods until it is rebuilt on stock items; categories and warehouses are
   the Bel records of chapters 11 and 09."
   (:require
-    [bel-rdf.adapter :as source]
-    [bel.core :as bel :refer [defcommand defevent defmodel defreadmodel]]
+    [bel.core :refer [defcommand defevent defmodel defreadmodel]]
     [bel.runtime :as runtime]
-    [bel.store :as store]
     [clojure.string :as str]
     [tover.catalogues.categories.model :as categories]
     [tover.catalogues.records :as records]
@@ -68,14 +66,7 @@
 (defmethod runtime/coeffect ::all
   [_ context _]
   ;; ponytail: full scan of the workspace's products per decision; add a normalized-name index if catalogues grow large.
-  (let [definition (bel/get-model ::products)
-        field      (get-in (source/vocabulary definition) [:fields :product-id])]
-    (runtime/with-store context :catalogue :repeatable-read
-      (fn [{:keys [tx scope] :as context}]
-        (let [adapter (store/store context :catalogue)
-              ids     (runtime/coeffect :rdf/query context {:query    '{:select [?id] :where [[?row ?field ?id]]}
-                                                            :bindings {:field field}})]
-          (into [] (keep #(store/-load adapter tx (store/store-scope scope) definition (:id %))) ids))))))
+  (records/all-records context ::products :product-id))
 
 
 (defmethod runtime/coeffect ::references

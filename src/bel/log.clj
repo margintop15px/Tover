@@ -18,7 +18,8 @@
   [:mulog/event-name :mulog/trace-id :mulog/root-trace :mulog/parent-trace
    :mulog/timestamp :mulog/duration :mulog/outcome :mulog/namespace
    :app-name :env :request-id :method :datastar? :status
-   :page :view :action :topic :patches :characters :topics :operation :error-type])
+   :page :view :action :topic :patches :characters :topics :operation :error-type
+   :path :read-model :coeffect])
 
 
 (defn- safe-events
@@ -71,6 +72,8 @@
           started    (System/nanoTime)]
       (mu/with-context {:request-id request-id
                         :method     (:request-method request)
+                        ;; Only the first segment: deeper ones can carry invitation or connection ids.
+                        :path       (re-find #"^/[^/]*" (str (:uri request)))
                         :datastar?  (boolean (datastar/datastar-request? request))}
         (mu/trace ::http-request {:pairs [] :capture #(select-keys % [:status])}
           (let [response (handler request)

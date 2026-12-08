@@ -254,7 +254,8 @@
         (assoc facts local
                (if model?
                  (read* definitions context source request seen)
-                 (coeffect source (select-keys context [:scope :actor :principal :bel/system :bel/transactions]) request)))))
+                 (mu/trace ::coeffect [:coeffect source]
+                   (coeffect source (select-keys context [:scope :actor :principal :bel/system :bel/transactions]) request))))))
     facts
     (:cofx definition)))
 
@@ -301,7 +302,8 @@
   (let [definitions (core/operations)
         definition  (or (get-in definitions [:read-models id]) (get-in definitions [:models id]))
         context     (prepare-context context (or definition {}))]
-    (snapshot (assoc context :bel/definitions definitions) definitions id #(read* definitions % id input #{}))))
+    (mu/trace ::read-model [:read-model id]
+      (snapshot (assoc context :bel/definitions definitions) definitions id #(read* definitions % id input #{})))))
 
 
 (defn- plan

@@ -28,7 +28,7 @@
                 (mu/trace ::query [] :queried)
                 {:status 201 :headers {"server-timing" "existing;dur=1"} :body "unchanged"}))
             {:request-method :get
-             :uri            "/private-canary"
+             :uri            "/operations/private-canary"
              :query-string   "password=query-canary"
              :headers        {"x-request-id" "untrusted-canary" "authorization" "bearer-canary"}}))
         request (first (filter #(= :bel.log/http-request (:mulog/event-name %)) events))
@@ -41,6 +41,7 @@
     (is (= :ok (:mulog/outcome request)))
     (is (nat-int? (:mulog/duration request)))
     (is (= 201 (:status request)))
+    (is (= "/operations" (:path request) (:path query)) "only the first path segment")
     (is (re-matches #"existing;dur=1, app;dur=[0-9]+\.[0-9]{3}" (get-in result [:headers "server-timing"])))
     (is (not (re-find #"canary" (pr-str events))))
     (is (= before (mu/local-context)))))
