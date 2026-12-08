@@ -134,11 +134,12 @@
         context  {:service :shared-service :scope :base-scope :request :stale-request}
         result   {:type :elements :html [:div "Scoped"]}
         view     {:bel/schema [:map] :bel/output core/Result
-                  :bel/query  (fn [context _input] (swap! contexts conj context))
+                  ;; The read snapshot's cache is Bel's own, not request context.
+                  :bel/query  (fn [context _input] (swap! contexts conj (dissoc context :bel/read-cache)))
                   :bel/fn     (constantly result)}
         action   {:bel/schema [:map] :bel/output core/Result
                   :bel/fn     (fn [context _input]
-                                (swap! contexts conj context)
+                                (swap! contexts conj (dissoc context :bel/read-cache))
                                 result)}
         request  {:request-method :post :path-params {:id "fixture/scoped"} :body "{}"}
         requests [(assoc request :bel/context {:scope :first-scope :request :ignored})

@@ -82,13 +82,23 @@
 (deftest health-and-readiness-are-public-and-fail-closed-without-sensitive-details
   (with-data-path
     (fn [path]
-      (let [repo (rdf/native-store path)
-            rt   (realtime/start!)]
+      (let [repo     (rdf/native-store path)
+            rt       (realtime/start!)
+            services (fixture-services)
+            calls    (atom [])
+            sessions (reify ring-store/SessionStore
+                       (read-session [_ key] (swap! calls conj :read) (ring-store/read-session (:session-store services) key))
+                       (write-session [_ key data] (swap! calls conj :write) (ring-store/write-session (:session-store services) key data))
+                       (delete-session [_ key] (swap! calls conj :delete) (ring-store/delete-session (:session-store services) key)))]
         (try
-          (let [handler (app/create-handler (merge (fixture-services) {:repo repo :realtime rt}))
+          (let [handler (app/create-handler (assoc services :repo repo :realtime rt :session-store sessions))
                 request {:request-method :get :headers {}}]
             (is (= 200 (:status (handler (assoc request :uri "/healthz")))))
-            (is (= 200 (:status (handler (assoc request :uri "/readyz")))))
+            (let [response (handler (assoc request :uri "/readyz"))]
+              (is (= 200 (:status response)))
+              (is (nil? (get-in response [:headers "Set-Cookie"])))
+              (is (= "private, no-store" (get-in response [:headers "cache-control"]))))
+            (is (= [] @calls) "probes neither read nor create sessions")
             (is (= "" (:body (handler (assoc request :uri "/readyz" :request-method :head)))))
             (rdf/close! repo)
             (is (= 200 (:status (handler (assoc request :uri "/healthz")))))

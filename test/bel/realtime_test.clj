@@ -342,7 +342,7 @@
             sent      (atom [])
             sse       (fake-stream sent (atom false) (atom nil))
             view      {:bel/schema [:map] :bel/output core/Result
-                       :bel/query  (fn [context _] (swap! queried conj context) {:marker (:marker context)})
+                       :bel/query  (fn [context _] (swap! queried conj (dissoc context :bel/read-cache)) {:marker (:marker context)})
                        :bel/fn     (fn [data] {:type :signals :data data})}]
         (with-redefs [events            (fn [context _]
                                           (swap! projected conj context)
@@ -463,7 +463,7 @@
             contexts  (atom [])
             queries   (atom [])
             view      {:bel/schema [:map] :bel/output core/Result
-                       :bel/query  (fn [context _] (swap! queries conj context) {})
+                       :bel/query  (fn [context _] (swap! queries conj (dissoc context :bel/read-cache)) {})
                        :bel/fn     (fn [_] [])}]
         (with-redefs [events        (fn [context _] (swap! contexts conj context) {:type :view :id ::recipient})
                       core/get-view (constantly view)]

@@ -114,6 +114,31 @@
           (is (nil? (fetch ctx ::entries/entry-line-barcodes :entry-line-barcode-id "entry-1/l1|4600000000024"))))))))
 
 
+(deftest all-records-reads-every-entity-of-the-workspace
+  (support/with-store
+    (fn [repo _]
+      (let [ctx   (context repo)
+            other (runtime/prepare-context (assoc ctx :workspace-id (:workspace-id support/other-scope)
+                                                  :memberships [{:workspace-id (:workspace-id support/other-scope) :role :member}]))
+            line2 (assoc record-line :record-line-id "rec-1#1/1" :position 1 :quantity-change -2 :unit-cost "90.50")]
+        (is (= [] (records/all-records ctx ::acceptance/record-lines :record-line-id)))
+        (emit! ctx [{:type ::acceptance/inventory-changes-accepted :data accepted}
+                    {:type ::acceptance/inventory-record-accepted :data record}
+                    {:type ::acceptance/inventory-record-line-accepted :data record-line}
+                    {:type ::acceptance/inventory-record-line-accepted :data line2}
+                    {:type ::entries/shared-inventory-entry-saved :data entry}
+                    {:type ::entries/inventory-entry-line-saved :data line}])
+        (emit! other [{:type ::acceptance/inventory-record-line-accepted :data (assoc record-line :record-line-id "theirs")}])
+        (is (= #{record-line line2} (set (records/all-records ctx ::acceptance/record-lines :record-line-id)))
+            "every field, typed values included, and nothing of another workspace")
+        (is (= [record] (records/all-records ctx ::acceptance/records :record-revision-id)))
+        (is (= [accepted] (records/all-records ctx ::acceptance/acceptances :acceptance-id)) "UUIDs and instants restored")
+        (is (= ["theirs"] (map :record-line-id (records/all-records other ::acceptance/record-lines :record-line-id))))
+        (testing "a removed entity is gone"
+          (emit! ctx (entries/line-events "entry-1" [{:line-id "l1"}] []))
+          (is (= [] (records/all-records ctx ::entries/entry-lines :entry-line-id))))))))
+
+
 (deftest line-events-diff
   (let [events (entries/line-events "e" [{:line-id "l1" :barcodes ["a"]} {:line-id "l2" :barcodes ["b" "c"]}]
                                     [{:line-id "l2" :barcodes ["c" "d"] :quantity 2} {:line-id "l3"}])]

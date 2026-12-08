@@ -45,17 +45,20 @@
   {:malli/schema [:=> [:cat :map :qualified-keyword :map] core/Result]}
   [context id input]
   (if-let [definition (core/get-view id)]
-    (let [{:bel/keys [query fn output schema read-model signal]} definition
-          input (validation/decode-input schema input)
-          data (mu/trace ::view-query [:view id]
-                 (let [data (query context input)]
-                   (if read-model {:model (runtime/read-model context read-model data) :input input} data)))]
-      (mu/trace ::view-render [:view id]
-        (let [result (fn data)]
-          (if signal
-            ;; A scalar signal replaces the whole snapshot under JSON Merge Patch.
-            {:type :signals :data {signal (validation/signal-json output result)}}
-            (validation/check! output result)))))
+    (let [{:bel/keys [query output schema read-model signal] render :bel/fn} definition
+          input (validation/decode-input schema input)]
+      ;; Views often read lazily while rendering: query and render share one read snapshot.
+      (runtime/with-read-snapshot context
+        (fn [context]
+          (let [data (mu/trace ::view-query [:view id]
+                       (let [data (query context input)]
+                         (if read-model {:model (runtime/read-model context read-model data) :input input} data)))]
+            (mu/trace ::view-render [:view id]
+              (let [result (render data)]
+                (if signal
+                  ;; A scalar signal replaces the whole snapshot under JSON Merge Patch.
+                  {:type :signals :data {signal (validation/signal-json output result)}}
+                  (validation/check! output result))))))))
     (throw (ex-info "Undeclared view" {:type :validation :id id}))))
 
 
@@ -145,7 +148,8 @@
         (let [result (validation/check! (if (= output core/ActionResult)
                                           output
                                           [:and core/ActionResult output])
-                                        (fn context input))]
+                                        ;; The action's reads share a snapshot; its command runs on fresh facts.
+                                        (runtime/with-read-snapshot context #(fn % input)))]
           (if (= :command (:type result))
             (try
               ;; A member command loses a serializable race to a processor; it recomputes on fresh facts.
@@ -216,10 +220,12 @@
    [:=> [:cat :map :qualified-keyword :map [:vector :map]]
     [:vector :any]]}
   [context id input pages]
-  (let [pages (mapv (fn [{:bel/keys [query schema] :as page}]
-                      [page (mu/trace ::page-query [:page (:bel/id page)]
-                              (query context (validation/decode-input schema input)))])
-                    pages)]
+  (let [pages (runtime/with-read-snapshot context
+                (fn [context]
+                  (mapv (fn [{:bel/keys [query schema] :as page}]
+                          [page (mu/trace ::page-query [:page (:bel/id page)]
+                                  (query context (validation/decode-input schema input)))])
+                        pages)))]
     (reduce (fn [child [{:bel/keys [fn output] :as page} data]]
               (mu/trace ::page-render [:page (:bel/id page)]
                 (let [result (validation/check! output (if child (fn data child) (fn data)))]

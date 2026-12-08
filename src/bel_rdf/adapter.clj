@@ -65,17 +65,27 @@
   (node (node (graph context :domain) (qualified-name model-id)) id))
 
 
+(defn- decoder
+  "(fn [rdf-value]) -> the field's value; reference prefix and schema type are worked out once per field."
+  {:malli/schema [:=> [:cat :map :map] [:fn fn?]]}
+  [context field]
+  (if-let [target (:bel/ref field)]
+    (let [prefix (str (subject context target ""))]
+      (fn [value]
+        (when-not (and (instance? IRI value) (str/starts-with? (str value) prefix))
+          (throw (ex-info "Reference is outside its workspace or model" {:type :validation})))
+        (URLDecoder/decode (subs (str value) (count prefix)) StandardCharsets/UTF_8)))
+    ;; UUIDs are stored as plain strings; the field's schema restores the type.
+    (let [uuid? (= :uuid (m/type (:schema field)))]
+      (fn [value]
+        (let [decoded (rdf/value value)]
+          (if (and uuid? (string? decoded)) (parse-uuid decoded) decoded))))))
+
+
 (defn- field-value
   {:malli/schema [:=> [:cat :map :map rdf/Value] :any]}
   [context field value]
-  (if-let [target (:bel/ref field)]
-    (let [prefix (str (subject context target ""))]
-      (when-not (and (instance? IRI value) (str/starts-with? (str value) prefix))
-        (throw (ex-info "Reference is outside its workspace or model" {:type :validation})))
-      (URLDecoder/decode (subs (str value) (count prefix)) StandardCharsets/UTF_8))
-    (let [decoded (rdf/value value)]
-      ;; UUIDs are stored as plain strings; the field's schema restores the type.
-      (if (and (string? decoded) (= :uuid (m/type (:schema field)))) (parse-uuid decoded) decoded))))
+  ((decoder context field) value))
 
 
 (defn load-model
@@ -95,6 +105,31 @@
                             (throw (ex-info "Model field has multiple values" {:type :validation :field key})))
                           [key value])))))
             fields))))
+
+
+(defn load-all
+  "Every entity of `model` in the scope's domain graph, as `load-model` reads each one. One index scan per field,
+  not one lookup per entity and field: a model's whole history loads in a handful of scans."
+  {:malli/schema [:=> [:cat :map :map] [:vector :map]]}
+  [{:keys [tx] :as context} {:keys [fields] :as model}]
+  (let [contexts (into-array Resource [(graph context :domain)])
+        vocab    (vocabulary model)
+        scan     (fn [predicate object step init]
+                   (with-open [rows (.getStatements ^RepositoryConnection tx nil predicate object false contexts)]
+                     (reduce step init (iterator-seq rows))))
+        typed    (scan RDF/TYPE (:type vocab) (fn [acc ^Statement s] (assoc! acc (.getSubject s) (transient {}))) (transient {}))
+        rows     (reduce (fn [rows [key field]]
+                           (let [decode (decoder context field)]
+                             (scan (get-in vocab [:fields key]) nil
+                                   (fn [rows ^Statement s]
+                                     (if-let [row (get rows (.getSubject s))]
+                                       (do (when (contains? row key)
+                                             (throw (ex-info "Model field has multiple values" {:type :validation :field key})))
+                                           (assoc! rows (.getSubject s) (assoc! row key (decode (.getObject s)))))
+                                       rows))
+                                   rows)))
+                         typed fields)]
+    (mapv (comp persistent! val) (persistent! rows))))
 
 
 (defn write-model!

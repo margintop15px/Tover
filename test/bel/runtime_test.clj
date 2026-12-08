@@ -133,6 +133,31 @@
     (is (= :forbidden (error-type #(runtime/read-model (assoc ctx :allow? :truthy) ::composed {:value 4}))))))
 
 
+(defrecord CountingPrincipal [calls]
+  runtime/Authority
+  (-principal [_ tx context]
+    (swap! calls inc)
+    (assoc (select-keys context [:allow? :nested?]) :tx tx)))
+
+
+(deftest a-read-snapshot-shares-one-transaction-principal-and-result
+  (core/build-registry! ['bel.runtime-test])
+  (let [calls (atom 0)
+        store (memory)
+        ctx   (assoc-in (context store) [:bel/system :authority :impl] (->CountingPrincipal calls))]
+    (runtime/with-read-snapshot ctx
+      (fn [ctx]
+        (is (= {:value 4} (:child (runtime/read-model ctx ::composed {:value 4}))))
+        (is (= {:value 4} (:child (runtime/read-model ctx ::composed {:value 4}))) "read again from the cache")
+        (is (= {:value 6} (:child (runtime/read-model ctx ::composed {:value 6}))) "another input reads again")))
+    (is (= 1 @calls) "one authority check for the whole snapshot")
+    (is (= [:read-committed] @(:log store)) "the authority store opens once, Read Committed")
+    (is (= 5 (count @echo-transactions)) "each coeffect request once: {}, {:value 4}, {:value 5}, {:value 6}, {:value 7}")
+    (is (= 1 (count (distinct (map System/identityHashCode @echo-transactions)))) "every read joins one transaction")
+    (runtime/with-read-snapshot ctx #(runtime/execute! % ::change {:command-id "c1" :input {:value 1}}))
+    (is (= :serializable (last @(:log store))) "a command never joins the read snapshot")))
+
+
 (defreadmodel receipt-view
   {:input [:map [:command-id :string]]                 :output :any :policy ::allowed
    :cofx  [[:prior :bel/receipt (fn [_ input] input)]]}

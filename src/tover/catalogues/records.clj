@@ -97,14 +97,12 @@
   {:malli/schema [:=> [:cat :map :qualified-keyword :keyword] [:vector :map]]}
   [context model-id id-key]
   ;; ponytail: full scan of the workspace's records per decision; add a normalized-name index if catalogues grow large.
-  (let [definition (bel/get-model model-id)
-        field      (get-in (source/vocabulary definition) [:fields id-key])]
+  (let [definition (bel/get-model model-id)]
     (runtime/with-store context :catalogue :repeatable-read
       (fn [{:keys [tx scope] :as context}]
-        (let [adapter (store/store context :catalogue)
-              ids     (runtime/coeffect :rdf/query context {:query    '{:select [?id] :where [[?row ?field ?id]]}
-                                                            :bindings {:field field}})]
-          (into [] (keep #(store/-load adapter tx (store/store-scope scope) definition (:id %))) ids))))))
+        (filterv #(contains? % id-key)
+                 (source/load-all {:tx tx :graphs (:graphs (store/store context :catalogue)) :scope (store/store-scope scope)}
+                                  definition))))))
 
 
 (defn choices
