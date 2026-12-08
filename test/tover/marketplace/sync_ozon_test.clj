@@ -326,23 +326,49 @@
               "approved_quantity" approved "fact_amount"   1    "approved_amount" 1}]})
 
 
-(deftest approved-quantity-summed-over-acceptance-acts
+(defn counted
+  "An acceptance act of one item as Ozon states it: `approved` is the discrepancy Ozon signed off, |declared - fact|."
+  {:malli/schema [:=> [:cat :any :any :any :any] :map]}
+  [id sku declared fact]
+  {"act_id" id "type" "ACCEPTANCE" "unidentified_quantity" 0
+   "items"  [(cond-> {"sku_info" {"sku" sku "offer_id" (str "A-" sku) "name" "Tee"} "declared_quantity" declared}
+               fact (assoc "fact_quantity" fact "approved_quantity" (abs (- declared fact))))]})
+
+
+(deftest received-quantity-is-the-fact-quantity
+  (let [supply (partial ozon/supply {"order_id" 5} {"supply_id" 51 "state" "COMPLETED" "storage_warehouse" {"warehouse_id" 2}})]
+    (testing "Ozon's counted quantity, the signed-off discrepancy kept as evidence"
+      (let [s      (supply [{"sku" 1 "quantity" 36}] [(counted 9 1 36 35)])
+            [line] (:lines s)]
+        (is (= "35" (:quantity line)))
+        (is (= ["36" "35" "1" "9"] ((juxt :declared-quantity :fact-quantity :approved-quantity :act-id) line)))
+        (is (not (some #{"accepted quantity" "line quantity"} (:missing s))))))
+    (testing "summed over the acceptance acts; other acts state no accepted quantity"
+      (let [s (supply [{"sku" 1 "quantity" 15}]
+                      (into [(counted 77 1 10 10) (counted 78 1 6 5)]
+                            (map #(assoc (counted 79 1 9 9) "type" %))
+                            ["DEFECT" "SURPLUS" "SHORTCOMING" "UNSPECIFIED" nil]))]
+        (is (= [{:quantity "15" :declared-quantity "16" :fact-quantity "15" :act-id "77,78"}]
+               (mapv #(select-keys % [:quantity :declared-quantity :fact-quantity :act-id]) (:lines s))))
+        (is (= ["actual time"] (:missing s)) "the receipt time is never stated")))
+    (testing "a surplus is counted as it arrived"
+      (is (= "17" (:quantity (first (:lines (supply [{"sku" 1 "quantity" 16}] [(counted 9 1 16 17)])))))))))
+
+
+(deftest zero-fact-is-a-stated-quantity
+  (let [s (ozon/supply {"order_id" 5} {"supply_id" 51 "state" "COMPLETED" "storage_warehouse" {"warehouse_id" 2}}
+                       [{"sku" 1 "quantity" 120}] [(counted 9 1 120 0)])]
+    (is (= "0" (:quantity (first (:lines s)))))
+    (is (not (some #{"accepted quantity"} (:missing s))))))
+
+
+(deftest supply-without-a-counted-quantity-misses-accepted-quantity
   (let [supply (partial ozon/supply {"order_id" 5} {"supply_id" 51 "state" "COMPLETED" "storage_warehouse" {"warehouse_id" 2}})
-        bundle [{"sku" 100 "quantity" 11}]]
-    (let [s (supply bundle (into [(act 77 100 4 4) (act 78 100 6 6)]
-                                 (map #(assoc (act 79 100 9 9) "type" %))
-                                 ["DEFECT" "SURPLUS" "SHORTCOMING" "UNSPECIFIED" nil]))]
-      (is (= [{:quantity "10" :fact-quantity "10" :approved-quantity "10" :act-id "77,78"}]
-             (mapv #(select-keys % [:quantity :fact-quantity :approved-quantity :act-id]) (:lines s)))
-          "acts of another or no stated type are no acceptance")
-      (is (= ["actual time"] (:missing s)) "the receipt time is never stated"))
-    (let [s (supply bundle [(act 77 100 9 10)])]
-      (is (= {:fact-quantity "9" :approved-quantity "10"}
-             (select-keys (first (:lines s)) [:quantity :fact-quantity :approved-quantity])) "no quantity is chosen")
-      (is (some #{"accepted quantity"} (:missing s))))
-    (doseq [acts [[(act 77 100 5 4) (act 78 100 5 6)] [(act 77 100 nil 4)] [(act 77 100 4 nil)] [(act 77 100 nil nil)]]]
-      (is (some #{"accepted quantity"} (:missing (supply bundle acts))) "acts that differ do not even out"))
-    (is (some #{"accepted quantity"} (:missing (supply bundle []))))))
+        bundle [{"sku" 1 "quantity" 10}]]
+    (doseq [acts [[] [(counted 9 1 10 nil)] [(counted 9 1 10 10) (counted 10 1 5 nil)]]]
+      (let [s (supply bundle acts)]
+        (is (nil? (:quantity (first (:lines s)))) "no quantity is invented")
+        (is (some #{"accepted quantity"} (:missing s)))))))
 
 
 (deftest supply-lines-are-matched-by-sku-once
@@ -355,8 +381,8 @@
     (let [s (supply [{"sku" 100 "offer_id" "A" "quantity" 5}] [(act 77 100 4 4) (act 77 200 1 1) (act 78 200 2 2)])]
       (is (= [[["100" "A"] "4"] [["200" "A-200"] "3"]] (facts s)) "an accepted SKU the bundle does not list is one line")
       (is (every? (comp nil? :price) (:lines s))))
-    (is (= [[["100" "A"] nil] [["200" "A-200"] nil]] (facts (supply [{"sku" 100 "offer_id" "A" "quantity" 5}] [(act 77 200 1 2)])))
-        "without an agreeing act an act-only line has no quantity")
+    (is (= [[["100" "A"] nil] [["200" "A-200"] "1"]] (facts (supply [{"sku" 100 "offer_id" "A" "quantity" 5}] [(act 77 200 1 2)])))
+        "an act-only line has the counted quantity; a listed line without acts has none")
     (is (= [nil nil] (mapv :quantity (:lines (supply [{"quantity" 1}] [(act 77 nil 1 1)])))) "a line without SKU is never matched")))
 
 

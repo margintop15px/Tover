@@ -29,8 +29,8 @@
 
 (def adapter-version
   "Translation version recorded with every observation. A changed reading ships as a new version, under which
-  every operation is observed again once."
-  "ozon-2")
+  every operation is observed again once. ozon-3: a supply line's quantity is the acts' fact quantity."
+  "ozon-3")
 
 
 (def allowlist
@@ -650,21 +650,17 @@
 
 (defn- accepted
   "A supply line with the quantities of its SKU's rows in acceptance acts, `acts`, each summed over them when all state it. The
-  line quantity is the approved sum, only when every act's fact and approved quantities agree."
+  line quantity is the fact sum, what Ozon counted; approved is the discrepancy Ozon signed off, kept as evidence."
   {:malli/schema [:=> [:cat :map [:sequential :map]] :map]}
   [line acts]
   (let [sums   (into {} (for [[field k] act-quantities
                               :let      [stated (map #(decimal (get % field)) acts)]
                               :when     (and (seq stated) (every? some? stated))]
                           [k (text (reduce + stated))]))
-        ids    (distinct (keep #(text (get % "act_id")) acts))
-        agree? (fn [act]
-                 (let [fact     (decimal (get act "fact_quantity"))
-                       approved (decimal (get act "approved_quantity"))]
-                   (and fact approved (== fact approved))))]
+        ids    (distinct (keep #(text (get % "act_id")) acts))]
     (cond-> (merge (dissoc line :quantity) sums)
       (seq ids) (assoc :act-id (str/join "," ids))
-      (and (seq acts) (every? agree? acts)) (assoc :quantity (:approved-quantity sums)))))
+      (:fact-quantity sums) (assoc :quantity (:fact-quantity sums)))))
 
 
 (defn- acceptance-rows
@@ -679,7 +675,7 @@
 
 (defn supply
   "One supply of a `/v3/supply-order/get` order with its bundle items and its acts
-  (`/v1/supply-order/act/product/get`). A completed one happened at the order's `state_updated_date`. An approved sum goes to the one bundle line
+  (`/v1/supply-order/act/product/get`). A completed one happened at the order's `state_updated_date`. A counted sum goes to the one bundle line
   of its SKU, to none when several list it; a SKU the bundle does not list adds a line."
   {:malli/schema [:=> [:cat :map :map [:sequential :map] [:sequential :map]] :map]}
   [order {:strs [supply_id state storage_warehouse]} bundle-items acts]

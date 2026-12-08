@@ -754,9 +754,9 @@
         [old]         (revise {} posting "ozon-1")
         [again first] (revise old posting)
         [_ second]    (revise again posting)]
-    (is (= "ozon-2" ozon/adapter-version))
+    (is (= "ozon-3" ozon/adapter-version))
     (is (= [[::sync/source-operation-observed] [::sync/source-operation-seen]] [first second]))
-    (is (= [2 "ozon-2" (:payload-hash (old id))] ((juxt :revision :adapter-version :payload-hash) (again id))))))
+    (is (= [2 "ozon-3" (:payload-hash (old id))] ((juxt :revision :adapter-version :payload-hash) (again id))))))
 
 
 (deftest operation-evidence-is-recorded
