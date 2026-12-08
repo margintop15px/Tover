@@ -375,10 +375,10 @@
     (cond
       accepted? {:refusal :already-accepted}
       (aside? facts source-operation-id) {:refusal :set-aside}
-      ;; No inventory effect (any more): an unedited entry is withdrawn.
-      (nil? proposal) (if unedited?
-                        {:withdraw (withdrawal-events source-operation-id entry)}
-                        {:refusal :not-resolvable})
+      ;; No inventory effect (any more): an unedited entry is withdrawn; a member's edit is kept, with a source conflict.
+      (nil? proposal) (cond unedited? {:withdraw (withdrawal-events source-operation-id entry)}
+                            (= "pending" (:status stored)) {:propose (proposal-events facts operation {:missing [] :findings []} entry now)}
+                            :else {:refusal :not-resolvable})
       :else {:propose (proposal-events facts operation proposal entry now)})))
 
 

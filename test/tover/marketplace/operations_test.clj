@@ -973,6 +973,27 @@
         (is (= 0 (intake!)) "the same prefill again: nothing to do")))))
 
 
+(deftest an-edited-supply-that-comes-back-empty-is-a-conflict
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! pending import]} (setup! repo)
+            id (str c ":supply:M1")
+            transfer (provenance/import-entry-id id)
+            empty (fn [revision]
+                    (assoc (supply-of revision) :lines
+                           (observations/write-json [{:line-key "1" :identifiers [{:type "sku" :value "100"}] :quantity "0" :declared-quantity "25" :warehouse hub}])))]
+        (observe! (supply-of 1))
+        (intake!)
+        (save! ctx transfer 1 {:kind  "transfer" :occurred-at "2026-11-20T08:00:00Z" :from-warehouse-id "home" :to-warehouse-id "ozon-7"
+                               :lines [{:line-id (str id "/1") :stock-item-id "red" :quantity 20}]})
+        (observe! (empty 2))
+        (intake!)
+        (testing "the member's transfer is kept and a source conflict is recorded"
+          (is (= [2 member] ((juxt :revision :saved-by) (pending transfer))))
+          (is (= [2 true] ((juxt :revision :source-conflict) (import id)))))
+        (is (= 0 (intake!)) "recorded once")))))
+
+
 (deftest trashing-a-supply-keeps-its-shortage
   (support/with-store
     (fn [repo _]

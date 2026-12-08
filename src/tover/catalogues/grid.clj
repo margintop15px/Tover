@@ -146,7 +146,7 @@
         target (fn [path] {:type "catalogue-edit" :id id :rowId id :revision revision :path path :kind kind})]
     {:id    id :groupId id :label (:name row)
      :cells (conj (mapv (fn [{:keys [key lookup options read-only]}]
-                          (let [value (as-> (get row key) v (if (true? v) "true" v))]
+                          (let [value (as-> (get row key) v (case v true "true" false nil v))]
                             (if read-only
                               {:value (or value "") :readOnly true}
                               (assoc (cond lookup (reference-cell value)
