@@ -176,9 +176,11 @@
     {:id         (str "catalogue-" kind) :editable true :rowHeaders true :merges []
      :columns    (mapv (fn [{:keys [key label width]}] {:key (name key) :label (i18n/t label) :width width :sortKey (name key)})
                        (conj columns {:key :status :label "Status" :width 140}))
-     ;; Empty cells a new row starts from; the browser keeps it as a draft until Save.
+     ;; Empty cells a new row starts from; the browser keeps it as a draft until Save. A column with its own command
+     ;; (the default mark) stays a blank read-only cell, so the row keeps one cell per column.
      :draftCells (let [own (set (keep #(when (:command %) (name (:key %))) columns))]
-                   (vec (remove #(own (get-in % [:target :path])) (pop (:cells (grid-row kind {:id "" :revision 0 :status "active"}))))))
+                   (mapv #(if (own (get-in % [:target :path])) {:value "" :readOnly true} %)
+                         (pop (:cells (grid-row kind {:id "" :revision 0 :status "active"})))))
      :rows       (vec (map-indexed (fn [index row] (assoc (grid-row kind row) :rowIndex index :groupIndex index)) rows))
      :editStates []}))
 

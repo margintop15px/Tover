@@ -75,8 +75,8 @@
     (is (= ["active" "archived"] (map :value (get-in (nth cells 4) [:editor :options]))) "warehouses never delete"))
   (is (= ["name" "address" "contact" "purchased" "status"] (map :key (:columns (grid/grid "suppliers" [] {})))))
   (is (= ["name" "status"] (map :key (:columns (grid/grid "categories" [] {})))))
-  (is (= ["name" "description" "purpose"] (map (comp :path :target) (:draftCells (grid/grid "warehouses" [] {}))))
-      "a new row starts from empty cells for every field but status and the default mark")
+  (is (= ["name" "description" "purpose" nil] (map (comp :path :target) (:draftCells (grid/grid "warehouses" [] {}))))
+      "a new row starts from empty cells for every field but status; the default mark is a blank read-only cell")
   (is (= "warehouses" (get-in (grid/grid-row "stores" {:id "s" :name "Shop" :status "active" :revision 1})
                               [:cells 1 :target :lookupKind]))))
 
