@@ -145,12 +145,13 @@
                                                    (access/access-middleware context)
                                                    errors/form-exception-middleware]}})
                  (ring/create-default-handler))
-        secured (fn [request]
-                  (let [response (if (contains? #{"/healthz" "/readyz"} (:uri request))
-                                   (health-response options request)
-                                   (routed request))]
-                    (update response :headers merge
-                            {"cache-control" "private, no-store" "referrer-policy" "strict-origin"})))
+        private (fn [response]
+                  (update response :headers merge {"cache-control" "private, no-store" "referrer-policy" "strict-origin"}))
+        secured (comp private routed)
+        ;; Probes skip sessions: each cookieless one used to store a new anonymous session row.
+        health (fn [request]
+                 (when (contains? #{"/healthz" "/readyz"} (:uri request))
+                   (private (health-response options request))))
         application (-> secured
                         (wrap-anti-forgery {:error-handler (fn [_request]
                                                              {:status 403 :headers {"content-type" "text/plain; charset=utf-8"}
@@ -163,7 +164,7 @@
                                                               :max-age   session-store/ttl-seconds
                                                               :secure    (not development?)}}))
         resources (resource-handler (boolean development?))]
-    (-> (fn [request] (or (resources request) (application request)))
+    (-> (fn [request] (or (resources request) (health request) (application request)))
         log/wrap-request-context
         hk/wrap-start-responding)))
 

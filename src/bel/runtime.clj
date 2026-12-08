@@ -91,6 +91,18 @@
     -principal [authority tx context] "Lock and verify the current session; return the principal map or throw :forbidden."))
 
 
+(defn- cached
+  "Inside a read snapshot, the value computed for `key` earlier in it; elsewhere (f)."
+  {:malli/schema [:=> [:cat :map :any [:fn fn?]] :any]}
+  [context key f]
+  (if-let [cache (:bel/read-cache context)]
+    (let [hit (get @cache key ::miss)]
+      (if (identical? ::miss hit)
+        (let [value (f)] (swap! cache assoc key value) value)
+        hit))
+    (f)))
+
+
 (defn with-authority
   "Hold application authority locks through the owning-store callback and its commit.
   The authority store opens at `isolation` when the operation also uses it (`touched`), else Read Committed."
@@ -100,8 +112,25 @@
     (f (assoc context :principal {:service service}))
     (if-let [{key :store impl :impl} (get-in context [:bel/system :authority])]
       (store/with-store context key (if (contains? touched key) isolation :read-committed)
-        #(f (assoc % :principal (-principal impl (:tx %) %))))
+        #(f (assoc % :principal (cached % [::principal (select-keys % [:scope :actor :user-id :auth-session-id :session-id])]
+                                        (fn [] (-principal impl (:tx %) %))))))
       (f (assoc context :principal nil)))))
+
+
+(defn with-read-snapshot
+  "Run (f context) with every store open once: one authority check per scope and one snapshot shared by the reads f
+  makes, each coeffect and read model computed once. The authority store stays Read Committed, as a lone read
+  holds it; the others are Repeatable Read. Commands run outside it."
+  {:malli/schema [:=> [:cat :map [:fn fn?]] :any]}
+  [context f]
+  (if (:bel/read-cache context)
+    (f context)
+    (let [authority (get-in context [:bel/system :authority :store])]
+      ((reduce (fn [run key]
+                 (fn [context] (store/with-store context key (if (= key authority) :read-committed :repeatable-read) run)))
+               f
+               (sort (keys (get-in context [:bel/system :stores]))))
+       (assoc context :bel/read-cache (atom {}))))))
 
 
 (defn with-store
@@ -254,8 +283,10 @@
         (assoc facts local
                (if model?
                  (read* definitions context source request seen)
-                 (mu/trace ::coeffect [:coeffect source]
-                   (coeffect source (select-keys context [:scope :actor :principal :bel/system :bel/transactions]) request))))))
+                 (cached context [::coeffect source request (:scope context) (:actor context)]
+                         #(mu/trace ::coeffect [:coeffect source]
+                            (coeffect source (select-keys context [:scope :actor :principal :bel/system :bel/transactions])
+                                      request)))))))
     facts
     (:cofx definition)))
 
@@ -302,8 +333,9 @@
   (let [definitions (core/operations)
         definition  (or (get-in definitions [:read-models id]) (get-in definitions [:models id]))
         context     (prepare-context context (or definition {}))]
-    (mu/trace ::read-model [:read-model id]
-      (snapshot (assoc context :bel/definitions definitions) definitions id #(read* definitions % id input #{})))))
+    (cached context [::read-model id input (:scope context) (:actor context)]
+            #(mu/trace ::read-model [:read-model id]
+               (snapshot (assoc context :bel/definitions definitions) definitions id (fn [c] (read* definitions c id input #{})))))))
 
 
 (defn- plan
@@ -431,7 +463,10 @@
   (validation/check! [:map [:command-id [:string {:min 1 :max 100}]] [:input :map]] invocation)
   (let [definitions (core/operations)
         definition  (definition! definitions :commands id)
-        context     (prepare-context context definition)
+        ;; A command takes its own transactions, never a read snapshot's.
+        context     (prepare-context (cond-> context
+                                       (:bel/read-cache context) (dissoc :bel/read-cache :bel/transactions))
+                                     definition)
         input       (decode (:input definition) (:input invocation))
         facts       (select-keys context [:scope :actor])
         invocation  {:command-id (:command-id invocation)
