@@ -1,0 +1,150 @@
+# Ozon Stock by Cluster Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** An Ozon FBO stock place in Tover is an Ozon cluster, not a single Ozon warehouse. Every supply becomes one transfer “seller warehouse → cluster”, FBO sales leave from the cluster of their warehouse, and moves between clusters are detected from stock snapshots.
+
+**Architecture:** Clusters are recorded as external warehouses of the new type `ozon-cluster`, read from `/v1/cluster/list` in a new sync domain `clusters`, each with the ids of its member Ozon warehouses. The adapter keeps stating the FBO warehouse Ozon names. Proposals resolve every FBO warehouse to its cluster through the membership, so postings need no re-read. Supplies state the cluster themselves (`macrolocal_cluster_id`) under adapter `ozon-4`. Move detection keeps its arithmetic and sums the member warehouses of each cluster into the cluster's Tover warehouse.
+
+**Tech Stack:** Clojure, Bel models/commands, Malli, Kaocha (`clojure -M:dev:test`), nREPL (`user/start!`).
+
+**Spec:** Claude Doc “Склад назначения поставок Ozon через кросс-докинг” (https://claude.ai/artifact/FhtMARVou4tngFkC4uTGNn) and the board slices listed under “Board changes” below. Only slices a person has set `planned` are implemented.
+
+## Global Constraints
+
+- Board first: implement only `planned` slices; agents set `in-progress`/`ready`, never `planned`/`reviewed`/`deployed`.
+- Accepted operations keep their warehouse (`Warehouse Mapping Changed`). Nothing is accepted automatically.
+- A Tover warehouse mapped from an `ozon-cluster` is mapped from no other external warehouse of any connection (the FBO exclusivity rule, carried to clusters).
+- New Tover warehouse suggested for a cluster is named `Ozon · <cluster name>` (Ozon's name verbatim, e.g. `Ozon · Санкт-Петербург и СЗО`).
+- Malli open maps; command descriptors from `defaction`; no `:reload-all`; REPL-first (`clj-nrepl-eval -p <port> "(user/start!)"`).
+- Existing keys keep every domain they read today: `/v1/cluster/list` is its own domain `clusters`, never added to `warehouses`.
+
+## Review Focus
+
+1. **FBO warehouse in no known cluster** (cluster list not read yet, key lacks `clusters`, or a warehouse new to Ozon): the row is incomplete with `warehouse` missing, never mapped to an individual Ozon warehouse. Test in Task 3.
+2. **Supply with both `storage_warehouse` and `macrolocal_cluster_id`** (direct supply): destination is the cluster; the two must agree, the cluster wins if they don't. Test in Task 2.
+3. **Pending rows already showing an individual Ozon warehouse** (proposed under the old rule): re-proposed with the cluster on the next sync; an edited row becomes a conflict, as today. Test in Task 3.
+4. **Accepted history in individual-warehouse Tover warehouses** (e.g. `ХОРУГВИНО_РФЦ`): those warehouses are no longer compared by move detection and are not rewritten. Open board question (hotspot); Task 4 pins that they are skipped, not compared against a cluster.
+5. **Two clusters mapped to one Tover warehouse** by a member's pick: rejected like the FBO rule. Test in Task 3.
+
+---
+
+### Task 1: Sync domain `clusters` and `ozon-cluster` observations
+
+**Files:**
+- Modify: `src/tover/marketplace/connector.clj` (`domain-calls`, `domains`)
+- Modify: `src/tover/marketplace/sync/observations.clj` (`WarehouseType`, `Observation` `:members`)
+- Modify: `src/tover/marketplace/sync/ozon.clj` (`step "clusters"`, `cluster-observation`)
+- Modify: `src/tover/marketplace/sync/model.clj` (`ExternalWarehouse` `:members`, `external-warehouse-observed` `:set`)
+- Test: `test/tover/marketplace/sync_ozon_test.clj`, `test/tover/marketplace/sync_test.clj`, `test/tover/marketplace/connector_test.clj`
+
+**Interfaces:**
+- Produces: `observations/WarehouseType` = `[:enum "fbo" "fbs" "rfbs" "supply-origin" "ozon-cluster"]`.
+- Produces: `(ozon/cluster-observation row) -> {:kind "warehouse" :warehouse-type "ozon-cluster" :source-id <macrolocal_cluster_id text> :name <name> :members [<warehouse_id text> …]}` for one `/v1/cluster/list` cluster; nil without `macrolocal_cluster_id`.
+- Produces: external warehouse rows carry `:members` (space-separated text, sorted) for `ozon-cluster`.
+
+- [ ] **Step 1: Failing tests**
+  - `sync_ozon_test/a-cluster-lists-the-warehouses-of-its-logistic-clusters`: row `{"id" 2 "name" "Санкт-Петербург и СЗО" "macrolocal_cluster_id" 4007 "logistic_clusters" [{"warehouses" [{"warehouse_id" 1020001 "type" "FULL_FILLMENT"} {"warehouse_id" 1020002 "type" "CROSS_DOCK"}]}]}` → `{:warehouse-type "ozon-cluster" :source-id "4007" :name "Санкт-Петербург и СЗО" :members ["1020001" "1020002"]}`.
+  - `sync_ozon_test/a-cluster-without-macrolocal-id-is-skipped` → nil.
+  - `sync_ozon_test/clusters-step-reads-ozon-and-finishes` with a stubbed `request!` for `/v1/cluster/list` `{"cluster_type" "CLUSTER_TYPE_OZON"}` → one page, domain finished.
+  - `connector_test/clusters-is-its-own-domain`: `(connector/domain-calls "clusters")` = `#{"/v1/cluster/list"}`; `"warehouses"` unchanged.
+  - `sync_test/a-cluster-is-recorded-with-its-members`: run a clusters batch, `::sync/external-warehouses` has `<connection>:ozon-cluster:4007` with members `"1020001 1020002"`.
+  - `sync_test/an-existing-connection-reads-clusters`: a connection whose stored `readable-domains` predates `clusters` still runs the domain; a 403 marks it unavailable like any domain (no re-verification needed). Before implementing, read how `readable-domains` gates a run in `sync/model.clj` and pick the smallest change that passes; ledger it as a ruling.
+- [ ] **Step 2: Run, expect FAIL** — `clojure -M:dev:test --focus tover.marketplace.sync-ozon-test --focus tover.marketplace.connector-test --focus tover.marketplace.sync-test`
+- [ ] **Step 3: Implement.** `members` = every `warehouse_id` of every `logistic_clusters[].warehouses[]`, distinct, as text. One request per run (Ozon lists ~22 clusters). Add `"clusters"` before `"supplies"` in `connector/domains` so a run reads clusters first.
+- [ ] **Step 4: Run, expect PASS**; `clj-kondo --lint src dev`.
+- [ ] **Step 5: Commit** `feat(marketplace): read Ozon clusters with their warehouses`
+
+### Task 2: Supplies state their cluster (adapter `ozon-4`)
+
+**Files:**
+- Modify: `src/tover/marketplace/sync/ozon.clj` (`adapter-version` → `"ozon-4"`, `supply`)
+- Test: `test/tover/marketplace/sync_ozon_test.clj`, `test/tover/marketplace/sync_test.clj`
+
+**Interfaces:**
+- Consumes: `WarehouseType` `"ozon-cluster"` (Task 1).
+- Produces: a supply's `:to-warehouse` = `{:type "ozon-cluster" :id <macrolocal_cluster_id>}` when stated; else, the existing `{:type "fbo" …}` from `storage_warehouse`; completeness no longer lists `warehouse` when the cluster is stated.
+
+- [ ] **Step 1: Failing tests**
+  - `a-crossdock-supply-goes-to-its-cluster`: supply `{"storage_warehouse" nil "macrolocal_cluster_id" "4007" "is_crossdock" true}` → `:to-warehouse {:type "ozon-cluster" :id "4007"}`, `missing` has no `"warehouse"`.
+  - `a-direct-supply-goes-to-its-cluster-too`: `storage_warehouse {"warehouse_id" 1020001}` and cluster `4007` → to `ozon-cluster 4007`.
+  - `a-supply-without-cluster-keeps-its-storage-warehouse`: no `macrolocal_cluster_id`, storage `1020001` → to `{:type "fbo" :id "1020001"}` (resolved to a cluster in Task 3).
+  - `sync_test/supplies-recorded-by-an-older-adapter-are-read-again-once` still passes with `ozon-3` as the older version.
+- [ ] **Step 2: Run, expect FAIL** (focus `sync-ozon-test`, `sync-test`).
+- [ ] **Step 3: Implement** in `supply`: read `macrolocal_cluster_id` from the supply, then from the order. Bump `adapter-version`.
+- [ ] **Step 4: Run, expect PASS.**
+- [ ] **Step 5: Commit** `feat(marketplace): a supply goes to its Ozon cluster`
+
+### Task 3: Proposals resolve FBO warehouses to their cluster
+
+**Files:**
+- Modify: `src/tover/marketplace/operations/proposals.clj` (`warehouse`, `warehouse-name`, new `cluster-of`)
+- Modify: `src/tover/marketplace/operations/model.clj` (facts carry clusters' `:members`)
+- Modify: `src/tover/marketplace/provenance.clj` (exclusivity check covers `ozon-cluster`; new-warehouse name)
+- Modify: `src/tover/marketplace/warehouses/model.clj` (`exclusive?` = `#{"fbo" "ozon-cluster"}`)
+- Test: `test/tover/marketplace/proposals_test.clj`, `test/tover/marketplace/operations_test.clj`, `test/tover/marketplace/accepted_imports_test.clj`
+
+**Interfaces:**
+- Consumes: external warehouses with `:members` (Task 1); supply `:to-warehouse` of type `ozon-cluster` (Task 2).
+- Produces: `(proposals/cluster-of facts external-warehouse-id) -> cluster external-warehouse-id | nil` — for an `fbo` id, the `ozon-cluster` of the same connection whose members contain its source id; any other type is returned unchanged.
+- Produces: `warehouse` resolves through `cluster-of` before the mapping lookup; an `fbo` warehouse with no cluster resolves to nil (row incomplete, `warehouse` missing).
+- Produces: suggested new warehouse name `Ozon · <cluster name>`.
+
+- [ ] **Step 1: Failing tests**
+  - `proposals_test/an-fbo-sale-leaves-from-its-cluster`: sale from FBO `1020001`, cluster `4007` lists it, cluster mapped to Tover `w-spb` → line warehouse `w-spb`.
+  - `proposals_test/an-fbo-warehouse-in-no-cluster-is-missing`: no cluster lists `1020001` → no warehouse, row incomplete.
+  - `proposals_test/an-unmapped-cluster-suggests-a-new-ozon-warehouse`: → `:to-warehouse-name "Ozon · Санкт-Петербург и СЗО"`.
+  - `operations_test/a-pending-sale-is-re-proposed-with-its-cluster`: pending row proposed with `ХОРУГВИНО_РФЦ` before clusters were read → after a clusters run it names the cluster; an edited one records a conflict.
+  - `accepted_imports_test/two-clusters-cannot-share-a-tover-warehouse`: accepting a second cluster onto `w-spb` → `:already-used-for-another-ozon-warehouse`.
+  - `accepted_imports_test/accepting-a-supply-creates-the-cluster-warehouse`: accepting supply → `Warehouse Registered` `Ozon · Санкт-Петербург и СЗО` + `External Warehouse Mapped` for `…:ozon-cluster:4007`; no mapping for any `fbo` warehouse.
+- [ ] **Step 2: Run, expect FAIL** (focus the three namespaces).
+- [ ] **Step 3: Implement.** Index `{[connection-id member-source-id] cluster-external-id}` once per facts load. Returns (`return-warehouse` via the posting's `:from-warehouse`) go through the same `warehouse` and need no change.
+- [ ] **Step 4: Run, expect PASS**; then full suite `clojure -M:dev:test > /tmp/suite.txt; tail -5 /tmp/suite.txt` → 0 failures.
+- [ ] **Step 5: Commit** `feat(marketplace): Ozon FBO operations use the warehouse's cluster`
+
+### Task 4: Move detection compares clusters
+
+**Files:**
+- Modify: `src/tover/marketplace/moves/model.clj` (`item-rows` `places`)
+- Test: `test/tover/marketplace/moves_test.clj`
+
+**Interfaces:**
+- Consumes: `cluster-of` (Task 3), cluster mappings.
+- Produces: `places` = every FBO member warehouse of a mapped cluster → the cluster's Tover warehouse; differences are per cluster warehouse; individual FBO mappings no longer count.
+
+- [ ] **Step 1: Failing tests**
+  - `moves_test/a-move-between-clusters-is-proposed`: Ozon present 10 at `1020001` (cluster СПб) and 0 at Moscow member; Tover holds 10 at `w-msk`, 0 at `w-spb` → pending `move:` transfer `w-msk → w-spb`, 10.
+  - `moves_test/a-move-inside-a-cluster-proposes-nothing`: stock shifts between two members of СПб → no difference.
+  - `moves_test/a-warehouse-of-no-cluster-blocks-the-item`: Ozon holds stock at a warehouse no cluster lists → item not compared.
+  - `moves_test/an-individual-ozon-warehouse-is-not-compared`: Tover balance at a Tover warehouse mapped from an `fbo` id only → not in differences (Review Focus 4).
+- [ ] **Step 2: Run, expect FAIL** (`--focus tover.marketplace.moves-test`).
+- [ ] **Step 3: Implement** by building `places` from cluster mappings expanded over `:members`.
+- [ ] **Step 4: Run, expect PASS**; full suite green; `clojure -M:fmt check`; `clj-kondo --lint src dev .clj-kondo/hooks/datastar.clj`.
+- [ ] **Step 5: Commit** `feat(marketplace): detect Ozon moves between clusters`
+
+---
+
+## Test plan
+
+**Automated** (each task's tests, then `clojure -M:dev:test`, `clojure -M:fmt check`, `clj-kondo`): the cases above, mapped to board examples one-to-one.
+
+**Manual, local** (`clojure -M:dev`, fixture Ozon responses):
+1. Run a sync with a fixture cluster list and the two real supply payloads (orders 141175370, 140279980). Operations page: supply 2000074525709 shows `основной → Ozon · Санкт-Петербург и СЗО`, 20; the cancelled one shows nothing.
+2. Accept the supply. Справочники → Склады lists `Ozon · Санкт-Петербург и СЗО`; Остатки shows 20 there.
+3. An FBO sale from `СПБ_ШУШАРЫ_РФЦ` shows `Ozon · Санкт-Петербург и СЗО → покупатель`.
+
+**Production check** after deploy (read-only queries, СнегТай):
+1. After one sync: `ozon-cluster` external warehouses exist (about 22), each with members.
+2. After supplies are re-read (several runs, one act call per step): supply observations are `ozon-4`, and no completed supply lacks `warehouse` in `missing`.
+3. Pending FBO sales name cluster warehouses; count of rows missing a warehouse drops to the sales from warehouses in no cluster (expected 0).
+
+## Board changes (draft; a person sets `planned`)
+
+- **41 · Synchronize marketplace data**
+  - `External Warehouse Observed` details: type adds `ozon-cluster`; field `members` (Ozon warehouse ids, `ozon-cluster` only); rule: clusters come from Ozon's cluster list, the only Ozon-wide list read, because it is what places the seller's stock.
+  - Domains table: new domain `clusters` = `/v1/cluster/list`.
+  - New slice `Observe Ozon clusters` with examples from Task 1.
+  - `Source Operation Observed` (supply): destination is the cluster (`macrolocal_cluster_id`); example from Task 2.
+- **43 · Match marketplace warehouses**: `Confirm Warehouse Mapping` rule — a Tover warehouse mapped from an Ozon cluster or FBO warehouse is mapped from no other; `Unmatched External Warehouses` rule — a cluster suggests a new warehouse `Ozon · <name>`.
+- **45 · Accept marketplace operations**: new slice `Place Ozon operations in clusters` (Task 3 examples); `Move Detection` details: compare per cluster (Task 4 examples).
+- **Hotspot** on `Move Detection`: stock already accepted into individual Ozon warehouses (e.g. `ХОРУГВИНО_РФЦ`) — move it to the cluster warehouses by hand, by a one-off proposed transfer, or leave it?
