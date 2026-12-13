@@ -17,6 +17,7 @@
     [tover.inventory.entries.model :as entries]
     [tover.inventory.movements :as movements]
     [tover.inventory.references :as references]
+    [tover.inventory.stock-items.model :as stock-items]
     [tover.inventory.stock.model :as stock]
     [tover.inventory.valuation :as valuation]
     [tover.inventory.web :as web]
@@ -117,7 +118,7 @@
                                          (and (not (some l [:warehouse-id :warehouse-name])) (not= "transfer" kind))
                                          (put :warehouse-id (or (when (= "output" (:side l)) (some #(when (= "input" (:side %)) (:warehouse-id %)) lines))
                                                                 (warehouse-prefill catalogue stocked kind (:store-id saved) id))))
-                          (:new-product id) (assoc l :product-name (:new-product id))
+                          (:new-product id) (assoc l :product-name (:new-product id) :unit (or (:unit was) "pcs"))
                           (:product-id id) (assoc l :product-id (:product-id id))
                           :else l)))]
     (case (v "field")
@@ -131,6 +132,8 @@
                  (assoc :occurred-at value :copies (v "copies") :lines (vec (map-indexed #(assoc %2 :line-id (str entry-id "-" %1)) lines))))
       "occurred-at" (put (assoc entry :lines lines) :occurred-at value)
       "variant-label" (assoc entry :lines (change #(put % :variant-label value)))
+      ;; Only a line that will create its stock item carries a unit; an existing item keeps its own.
+      "unit" (assoc entry :lines (change #(cond-> % (not (:stock-item-id %)) (put :unit value))))
       "reason" (put (assoc entry :lines lines) :reason value)
       "supplier" (let [typed (v "referenceName")
                        known (when typed (some #(when (and (active? %) (= (records/name-key typed) (records/name-key (:name %)))) (:supplier-id %)) suppliers))]
@@ -366,7 +369,12 @@
                           in?         (= "output" (:side line))
                           about       [{:value (or (:article i) (:article line) "") :readOnly true}
                                        {:value (or (get-in ctx [:codes (:stock-item-id line)]) (some->> (:barcodes line) seq (str/join ", ")) "") :readOnly true}
-                                       {:value (or (i18n/unit-label (:unit i)) (:unit i) "") :readOnly true}]
+                                       (if (and preview? (not (:stock-item-id line)) (some line [:product-id :product-name]))
+                                         ;; A new stock item takes its unit here; once accepted it is fixed.
+                                         {:value  (or (:unit line) "") :display (or (i18n/unit-label (:unit line)) "") :target (t "unit")
+                                          :editor {:type    "select" :allowEmpty true
+                                                   :options (into [{:value "" :label ""}] (map #(hash-map :value % :label (i18n/unit-label %))) stock-items/units)}}
+                                         {:value (or (i18n/unit-label (:unit i)) (:unit i) "") :readOnly true})]
                           units       (fn [cell sign] (if money?
                                                         {:value (money (when (and q p) (* q p)) currency) :readOnly true :className "inventory-cell-number"}
                                                         (cond-> (merge {:value (some-> (:quantity line) str) :className "inventory-cell-number"} cell)

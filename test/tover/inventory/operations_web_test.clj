@@ -141,7 +141,7 @@
 (deftest smart-addition-builds-the-operation
   (is (= {:kind  "production" :occurred-at "2026-11-20T10:00:00Z"
           :lines [{:line-id "n-0" :side "input" :stock-item-id "tee-m" :warehouse-id "main" :quantity "12"}
-                  {:line-id "n-1" :side "output" :product-name "Pack" :quantity "1"}]}
+                  {:line-id "n-1" :side "output" :product-name "Pack" :unit "pcs" :quantity "1"}]}
          (select-keys (operations/addition-input catalogue stocked workspace "n" {"kind" "production" "occurred-at" "2026-11-20T10:00:00Z"}
                                                  [{"side" "input" "item" "tee-m" "quantity" "12"} {"side" "input" "item" ""} {"side" "output" "item" "Pack" "quantity" "1"}])
                       [:kind :occurred-at :lines])))
@@ -749,7 +749,15 @@
       (is (= ["T-shirt" "beret-ol"] [(column model row "product") (:value cell)]))
       (is (= ["text" "variant-label"] [(get-in cell [:editor :type]) (get-in cell [:target :field])]) "«Позиция» is editable")
       (is (re-find #"operations-will-create" (:className cell)) "the variant will be created")
-      (is (:readOnly (cell-at model "p|p-0" "item")) "a picked stock item's variant stays read-only"))))
+      (is (:readOnly (cell-at model "p|p-0" "item")) "a picked stock item's variant stays read-only"))
+    (testing "a new stock item takes its unit in the table; an existing item keeps its own"
+      (let [unit  #(:unit (first (:lines (input {"field" "unit" "line-id" line-id "value" %2} (assoc import-unknown :lines [%1])))))
+            model (connected {:pending [purchase (assoc import-unknown :lines [product])] :preview? true})
+            cell  (cell-at model (str (:entry-id import-unknown) "|" line-id) "unit")]
+        (is (= "kg" (unit product "kg")))
+        (is (nil? (unit (assoc (dissoc product :product-id :unit) :stock-item-id "tee-m") "kg")))
+        (is (= ["select" "unit" "pcs"] [(get-in cell [:editor :type]) (get-in cell [:target :field]) (:value cell)]))
+        (is (:readOnly (cell-at model "p|p-0" "unit")) "a picked stock item's unit stays read-only")))))
 
 
 (deftest an-existing-variant-shows-in-the-item-cell
