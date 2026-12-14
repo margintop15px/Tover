@@ -24,7 +24,7 @@
 1. **FBO warehouse in no known cluster** (cluster list not read yet, key lacks `clusters`, or a warehouse new to Ozon): the row is incomplete with `warehouse` missing, never mapped to an individual Ozon warehouse. Test in Task 3.
 2. **Supply with both `storage_warehouse` and `macrolocal_cluster_id`** (direct supply): destination is the cluster; the two must agree, the cluster wins if they don't. Test in Task 2.
 3. **Pending rows already showing an individual Ozon warehouse** (proposed under the old rule): re-proposed with the cluster on the next sync; an edited row becomes a conflict, as today. Test in Task 3.
-4. **Accepted history in individual-warehouse Tover warehouses** (e.g. `ХОРУГВИНО_РФЦ`): those warehouses are no longer compared by move detection and are not rewritten. Open board question (hotspot); Task 4 pins that they are skipped, not compared against a cluster.
+4. **Accepted stock in individual-warehouse Tover warehouses** (e.g. `ХОРУГВИНО_РФЦ`): moved once to the cluster warehouses by the deploy migration (Task 5) as accepted transfers; history is not rewritten. Stock that can't be moved (warehouse in no cluster, negative balance) stays and is reported. Tests in Task 5.
 5. **Two clusters mapped to one Tover warehouse** by a member's pick: rejected like the FBO rule. Test in Task 3.
 
 ---
@@ -122,6 +122,40 @@
 - [ ] **Step 4: Run, expect PASS**; full suite green; `clojure -M:fmt check`; `clj-kondo --lint src dev .clj-kondo/hooks/datastar.clj`.
 - [ ] **Step 5: Commit** `feat(marketplace): detect Ozon moves between clusters`
 
+### Task 5: Deploy migration moves accepted stock into clusters
+
+Runs once per Ozon connection at deploy, after the first sync that read `clusters`. Not a SQL migration: it writes ordinary accepted transfers through the ledger, so history stays append-only and stock and provenance derive as usual.
+
+**Files:**
+- Create: `src/tover/marketplace/warehouses/clusters_migration.clj`
+- Modify: `dev/user.clj` (REPL entry point), `deployment/README.md` (run step)
+- Test: `test/tover/marketplace/warehouses/clusters_migration_test.clj`
+
+**Interfaces:**
+- Consumes: `cluster-of` (Task 3); FBO and cluster mappings; Tover balances by warehouse; `acceptance/accept-reviewed-inventory-changes`.
+- Produces: `(migration-plan facts) -> {:transfers [{:from w :to w-or-new-name :lines [{:item-id :quantity}]}] :skipped [{:warehouse w :reason kw}]}` (pure) and `(migrate! context connection-id) -> {:accepted n :skipped [...]}`.
+
+Rules:
+- For each Tover warehouse W mapped from an `fbo` Ozon warehouse X of the connection: the cluster listing X is C; target = C's mapped Tover warehouse, else a new one `Ozon · <cluster name>` registered and mapped from C in the same acceptance.
+- One accepted transfer per W → target, lines = every item with balance > 0 at W, full balance. Actor `connector:<connection id>`, date = run time, note `Перенос в кластер`.
+- Skipped, reported, nothing written: X in no cluster (`:no-cluster`), item balance < 0 (`:negative`, other items still move), W also mapped from a non-Ozon or second connection (`:shared`).
+- W keeps its FBO mapping (harmless: proposals resolve via cluster) and is not archived; a person archives it when empty.
+- Idempotent: a second run finds zero balances and writes nothing.
+
+- [ ] **Step 1: Failing tests** (pure `migration-plan`, then one `migrate!` against the in-memory fixture store)
+  - `rfc-stock-moves-to-its-cluster`: 7 at `w-khorugvino` (fbo `1020000…` in cluster 4039, mapped to `w-msk`) → transfer `w-khorugvino → w-msk`, 7.
+  - `an-unmapped-cluster-gets-a-new-warehouse`: cluster 4007 unmapped → target name `Ozon · Санкт-Петербург и СЗО`; after `migrate!` the warehouse exists and is mapped from 4007.
+  - `two-rfc-in-one-cluster-make-two-transfers-to-one-warehouse`.
+  - `a-warehouse-in-no-cluster-is-skipped` → `:no-cluster`, no transfer.
+  - `a-negative-balance-is-skipped` → that line absent, `:negative` reported.
+  - `the-second-run-writes-nothing`.
+  - `move-detection-is-quiet-after-migration`: after `migrate!`, Task 4 comparison yields no differences for the moved items.
+- [ ] **Step 2: Run, expect FAIL** (`--focus tover.marketplace.warehouses.clusters-migration-test`).
+- [ ] **Step 3: Implement** `migration-plan` and `migrate!` (builds the `Accept` input; does not call `runtime/execute!` from an action, it is an operator entry point, the docstring says so).
+- [ ] **Step 4: Run, expect PASS**; full suite, fmt, kondo.
+- [ ] **Step 5: Document** in `deployment/README.md`: deploy, run a sync, check `ozon-cluster` observations exist, dry-run `(migration-plan …)` and review it, then `(migrate! …)` per connection.
+- [ ] **Step 6: Commit** `feat(marketplace): move accepted Ozon stock into clusters once`
+
 ---
 
 ## Test plan
@@ -137,6 +171,7 @@
 1. After one sync: `ozon-cluster` external warehouses exist (about 22), each with members.
 2. After supplies are re-read (several runs, one act call per step): supply observations are `ozon-4`, and no completed supply lacks `warehouse` in `missing`.
 3. Pending FBO sales name cluster warehouses; count of rows missing a warehouse drops to the sales from warehouses in no cluster (expected 0).
+4. Migration dry-run output reviewed with the user before `migrate!`; after it, Остатки shows 0 in every `*_РФЦ` warehouse except reported skips, and the cluster warehouses hold the sum.
 
 ## Board changes (draft; a person sets `planned`)
 
@@ -147,4 +182,4 @@
   - `Source Operation Observed` (supply): destination is the cluster (`macrolocal_cluster_id`); example from Task 2.
 - **43 · Match marketplace warehouses**: `Confirm Warehouse Mapping` rule — a Tover warehouse mapped from an Ozon cluster or FBO warehouse is mapped from no other; `Unmatched External Warehouses` rule — a cluster suggests a new warehouse `Ozon · <name>`.
 - **45 · Accept marketplace operations**: new slice `Place Ozon operations in clusters` (Task 3 examples); `Move Detection` details: compare per cluster (Task 4 examples).
-- **Hotspot** on `Move Detection`: stock already accepted into individual Ozon warehouses (e.g. `ХОРУГВИНО_РФЦ`) — move it to the cluster warehouses by hand, by a one-off proposed transfer, or leave it?
+- **Decided** (user, 2026-12-14): stock already accepted into individual Ozon warehouses moves to the cluster warehouses by a one-off migration at deploy (Task 5), recorded as accepted transfers by the connector.
