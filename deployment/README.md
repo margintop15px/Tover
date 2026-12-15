@@ -73,6 +73,19 @@ Both endpoints must return `200` / `ok`; confirm `tover:v0.2.0` is healthy in `s
 
 The `v0.2.0` deployment skipped an additional pre-deploy backup at the user's request. See the [full runbook](../docs/production-deployment.md) for backups, migrations and compatible rollback. Keep the previous release and existing project/secrets.
 
+## Ozon cluster migration (once, after the release with Ozon clusters)
+
+Ozon FBO stock now lives in cluster warehouses. Stock accepted earlier sits in warehouses mapped from single Ozon warehouses; `tover.marketplace.warehouses.clusters-migration` moves it once per connection. It never rewrites accepted records.
+
+1. Deploy, then let one sync finish. Check that the connection's `fbo` external warehouses carry `cluster-id`.
+2. In a REPL attached to the release's stores, as a member of the workspace (`ctx` = `{:bel/system system :workspace-id <uuid> :user-id <member uuid>}`), print the dry run and review it with the workspace:
+   ```clojure
+   (require '[tover.marketplace.warehouses.clusters-migration :as m])
+   (m/migration-plan (m/load-facts ctx "<connection-id>"))
+   ```
+   `:keep` names the warehouse each cluster keeps (`:name` when it is renamed, `:link` when it is linked); `:transfers` empty the others into it; `:skipped` lists warehouses in no cluster or two and negative balances, which stay where they are.
+3. After the workspace agrees: `(m/migrate! ctx "<connection-id>")`. The Transfers are accepted by that member, with the note «Перенос в кластер». A second run does nothing.
+
 ## Translation changes
 
 Add new labels to both languages in [messages.json](../resources/i18n/messages.json) and run `node --test test/browser/i18n.test.mjs`. Verify the rendered UI in both languages.

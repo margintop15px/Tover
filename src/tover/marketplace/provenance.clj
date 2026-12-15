@@ -364,9 +364,18 @@
          (assoc line :external external :target warehouse-id))))
 
 
-(def ^:private exclusive?
+(def exclusive?
   "Board 43/45: a Tover warehouse an Ozon warehouse or cluster is linked to is linked to no other."
   #{"fbo" "ozon-cluster"})
+
+
+(defn sharing?
+  "Whether `a` and `b` (external warehouse rows) may share a Tover warehouse despite the exclusive rule: a cluster
+  and one of its own Ozon warehouses, whose old link the cluster migration keeps."
+  {:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] :boolean]}
+  [a b]
+  (boolean (or (and (:cluster-id a) (= (:cluster-id a) (:external-warehouse-id b)))
+               (and (:cluster-id b) (= (:cluster-id b) (:external-warehouse-id a))))))
 
 
 (defn- fbo-taken
@@ -384,7 +393,9 @@
                              (update-vals (group-by :target (map #(assoc (:external %) :target (:target %)) fresh)) vec))]
     (for [{:keys [entry-id line-id external target]} fresh
           :let [id (:external-warehouse-id external)
-                others (remove #(= id (:external-warehouse-id %)) (get users target))]
+                rows (get-in facts [:links :external-warehouses])
+                others (remove #(or (= id (:external-warehouse-id %)) (sharing? external (get rows (:external-warehouse-id %) %)))
+                               (get users target))]
           :when (and (seq others) (or (exclusive? (:warehouse-type external)) (some (comp exclusive? :warehouse-type) others)))]
       {:entry-id entry-id :line-id line-id :code :fbo-warehouse-taken :warehouse-id target})))
 

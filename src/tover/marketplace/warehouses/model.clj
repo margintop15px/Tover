@@ -11,10 +11,11 @@
   `changed-by`/`changed-at` in both events. `External Warehouse Mapped` writes with `:set`: a removed mapping is
   mapped again in place. Each event also creates a revision `<external-warehouse-id>#<mapping-revision>`."
   (:require
-    [bel.core :refer [defevent defmodel]]
+    [bel.core :refer [defcommand defevent defmodel]]
     [bel.runtime :as runtime]
     [tover.catalogues.records :as records]
     [tover.marketplace.connections.model :as connections]
+    [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
     [tover.marketplace.sync.observations :as observations]))
 
@@ -129,3 +130,38 @@
              (records/all-records context ::sync/external-warehouses :external-warehouse-id))
     []))
 
+
+
+;; Board 45 · Link a warehouse to its cluster (the cluster migration)
+
+
+(def LinkWarehouseToCluster
+  [:map [:connection-id Ref] [:external-warehouse-id ExternalWarehouseId] [:warehouse-id WarehouseId]])
+
+
+(defcommand link-warehouse-to-cluster
+  ;; The cluster migration links the warehouse it keeps to the cluster; a member accepting an operation of the
+  ;; cluster links a new one (`tover.marketplace.provenance`).
+  {:input  LinkWarehouseToCluster
+   :policy ::records/workspace-member
+   :cofx   [[:mappings ::mappings (constantly {})]
+            [:externals ::external-warehouses (fn [_ input] (select-keys input [:connection-id]))]]
+   :emits  #{::external-warehouse-mapped}}
+  [{:keys [actor now mappings externals]} {:keys [connection-id external-warehouse-id warehouse-id]}]
+  (let [by-id   (into {} (map (juxt :external-warehouse-id identity)) externals)
+        cluster (get by-id external-warehouse-id)
+        mapping (get mappings external-warehouse-id)]
+    (when-not (= "ozon-cluster" (:warehouse-type cluster))
+      (records/fail! :not-found "This Ozon cluster is not known." {:external-warehouse-id external-warehouse-id}))
+    (when (= "confirmed" (:state mapping))
+      (records/fail! :validation "The cluster is already linked." {:warehouse-id (:warehouse-id mapping)}))
+    (when (some #(and (= "confirmed" (:state %)) (= warehouse-id (:warehouse-id %)) (provenance/exclusive? (:warehouse-type %))
+                      (not (provenance/sharing? cluster (get by-id (:external-warehouse-id %) %))))
+                (vals mappings))
+      (records/fail! :validation "Already used for another Ozon warehouse." {:warehouse-id warehouse-id}))
+    (let [revision (inc (:mapping-revision mapping 0))]
+      {:events [{:type ::external-warehouse-mapped
+                 :data {:external-warehouse-id external-warehouse-id :mapping-revision-id (revision-id external-warehouse-id revision)
+                        :connection-id         connection-id         :warehouse-type      "ozon-cluster" :mapping-revision revision
+                        :change                "mapped"              :warehouse-id        warehouse-id :state              "confirmed"
+                        :changed-by            (str actor)           :changed-at          (str now)}}]})))
