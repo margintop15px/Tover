@@ -5,6 +5,7 @@ import { toISOString } from './dates.js';
 export const prefs = {
   get(key, fallback) { try { return localStorage.getItem(`tover.inventory.${key}`) ?? fallback; } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(`tover.inventory.${key}`, value); } catch { /* storage unavailable */ } },
+  remove(key) { try { localStorage.removeItem(`tover.inventory.${key}`); } catch { /* storage unavailable */ } },
 };
 
 // What a review says of each entry: problems at level `error`, warnings at `warning`. Ties (Submit asks for the

@@ -720,10 +720,27 @@
         "another edit keeps the Ozon warehouses")))
 
 
+(deftest a-defect-is-never-offered-defective-items
+  (testing "Board 23 · a defect starts from a Regular item; every other kind may take a Defective one"
+    (let [defective (for [n (range 25)]
+                      {:stock-item-id (str "tee-" n "~defect") :product-id "tee" :variant-label (str n " · defect") :unit "pcs" :status "active" :condition "defective"})
+          facts     (update catalogue :stock-items #(concat defective %))
+          values    (fn [kind] (set (map :value (:options (operations/item-options facts "T-s" kind)))))]
+      (is (= #{"tee-m" "product:tee"} (values "defect")) "they do not use up the list's limit either")
+      (is (contains? (values "sale") "tee-0~defect"))
+      (is (contains? (values nil) "tee-0~defect")))))
+
+
+(deftest the-unfinished-addition-belongs-to-a-member
+  (testing "Board 18 · the browser keeps it by member, so another account in the same browser does not see it"
+    (let [member #uuid "00000000-0000-0000-0000-000000000011"]
+      (is (= (str member) (get-in (operations/workbench {:workspace-id workspace :user-id member :model {} :connections []}) [1 :data-user-id]))))))
+
+
 (deftest a-product-pick-prefills-the-variant
   (testing "Round 2 · the goods picker offers the product as a new variant besides its stock items"
     (is (= [{:value "tee-m" :label "T-shirt / M · T-100"} {:value "product:tee" :label "T-shirt — new variant"}]
-           (:options (operations/item-options catalogue "T-s")))))
+           (:options (operations/item-options catalogue "T-s" nil)))))
   (let [line-id (:line-id (first (:lines import-unknown)))
         pick    (fn [saved value & [listing]] (first (:lines (input (merge {"field" "item" "line-id" line-id "value" value} listing) saved))))
         ozon    {"listing-article" "beret-ol" "listing-barcodes" "460000"}

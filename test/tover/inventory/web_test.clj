@@ -18,8 +18,8 @@
    :warehouses [{:id "main" :name "Main"} {:id "shop" :name "Shop"}]
    :products   [{:product-id "tee" :name "T-shirt" :archived? false
                  :items      [{:stock-item-id "tee-m" :variant-label "M" :article "T-100" :barcodes [] :unit-locked? true :archived? false
-                               :cells         {"main" {:quantity 5 :value 500.0000M :valued? true :pending? false}
-                                               "shop" {:quantity 3 :value 300.0000M :valued? true :pending? true}}
+                               :cells         {"main" {:quantity 5 :value 500.0000M :average 100.0000M :valued? true :pending? false}
+                                               "shop" {:quantity 3 :value 300.0000M :average 100.0000M :valued? true :pending? true}}
                                :total         {:quantity 8 :value 800.0000M :valued "all"}}]
                  :total      {:quantity 8 :value 800.0000M :valued "all"}}]})
 
@@ -44,6 +44,20 @@
 
 (def ^:private opening
   [{:entry-id "e" :revision 1 :kind "opening" :lines [{:product-id "tee" :variant-label "L" :warehouse-id "shop" :quantity 2 :unit-cost "10"}]}])
+
+
+(deftest unit-cost-outlives-the-stock
+  (let [cost (fn [main shop]
+               (let [cell (fn [[quantity average]] {:quantity quantity :average average :value (when average (* quantity average)) :valued? true :pending? false})]
+                 (:value (column (web/stock-grid (assoc-in table [:products 0 :items 0 :cells] {"main" (cell main) "shop" (cell shop)}) {:mode "units" :entries []})
+                                 "tee-m" "unit-cost"))))]
+    (testing "Board 13 · bought 1 at 2500, sold 2: the last average stays"
+      (is (= "2500.00" (cost [-1 2500M] [-1 nil]))))
+    (is (= "2500.00" (cost [0 2500M] [0 nil])) "sold out")
+    (is (= "100.00" (cost [5 100M] [-3 200M])) "units in stock set the cost; a negative warehouse does not distort it")
+    (is (= "175.00" (cost [-1 100M] [-3 200M])))
+    (is (= "125.00" (cost [3 100M] [1 200M])))
+    (is (= "" (cost [2 nil] [0 nil])) "never valued")))
 
 
 (deftest stock-grid-is-one-table-with-pending-openings

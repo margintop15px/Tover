@@ -230,6 +230,17 @@ test('smart input: add a purchase with Done, keep it across a reload, cancel wit
   await page.reload();
   await expect(chip('lines/0/quantity')).toContainText('4');
   await shot(page, 'operations-4-smart');
+  // It is kept for this member only: the same browser under another account starts empty.
+  const asMember = id => page.locator('operations-workbench').evaluate((node, id) => {
+    const key = node.additionKey, own = node.dataset.userId;
+    node.dataset.userId = id ?? own;
+    const kept = localStorage.getItem(`tover.inventory.${node.additionKey}`);
+    node.dataset.userId = own;
+    return { key, kept };
+  }, id);
+  expect((await asMember(null)).key).toMatch(/^addition\.[0-9a-f-]{36}\./);
+  expect((await asMember(null)).kept).toContain('lines');
+  expect((await asMember('00000000-0000-0000-0000-00000000ffff')).kept).toBeNull();
   const grid = page.locator('#operations-grid');
   const before = await grid.evaluate(node => node.model.rows.length && node.closest('operations-workbench').model.pending.length);
   const pending = () => page.locator('operations-workbench').evaluate(node => node.model.pending.length);
@@ -684,4 +695,35 @@ test('the table is read once per change: not when the live stream opens, once af
   await page.waitForTimeout(300);
   expect(tables).toHaveLength(3);
   await discardAll(page, [group.slice(0, -1)]);
+});
+
+
+test('the goods lookup says which kind of operation asks, from the table and the smart input', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/operations');
+  const workbench = page.locator('operations-workbench');
+  await expect.poll(() => workbench.evaluate(node => Boolean(node.model))).toBe(true);
+  await workbench.evaluate(node => { node.asked = []; node.addEventListener('operations-items', event => node.asked.push(event.detail)); });
+  const kinds = () => workbench.evaluate(node => node.asked.splice(0).map(({ kind }) => kind));
+  const input = page.locator('smart-entry .stock-entry-input');
+  const answered = () => page.waitForResponse(response => `${decodeURIComponent(response.url())} ${response.request().postData() ?? ''}`.match(/"kind":\s*"defect"/) && response.ok(), { timeout: 10_000 });
+
+  await input.fill('add def'); await input.press('Enter');
+  await input.fill('Stock item');
+  const smart = answered();
+  await page.locator('.stock-entry-option').filter({ hasText: 'Stock item' }).first().click();
+  await smart;
+  expect(new Set(await kinds())).toEqual(new Set(['defect']));
+  await page.locator('smart-entry .stock-entry-cancel').click();
+
+  await page.locator('.operations-add').selectOption('defect');
+  await idle(page, 'operations-workbench');
+  const row = await workbench.evaluate(node => node.model.rows.find(row => row.cells.some(cell => cell.editor?.type === 'goods' && cell.target.kind === 'defect')).cells.find(cell => cell.editor?.type === 'goods').target.id);
+  const grid = answered();
+  await editor(page.locator('#operations-grid'), row, 'item', '.inventory-cell-editor select');
+  await grid;
+  expect(new Set(await kinds())).toEqual(new Set(['defect']));
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#operations-grid button[aria-label*="Discard"]').last().click();
+  await idle(page, 'operations-workbench');
 });

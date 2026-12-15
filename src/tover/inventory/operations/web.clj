@@ -1137,24 +1137,27 @@
 
 
 (defn item-options
-  "Active stock items, then products as `product:<id>` new variants, matching the typed text, for the goods editor."
-  {:malli/schema [:=> [:cat [:maybe :map] :string] :map]}
-  [catalogue text]
+  "Active stock items, then products as `product:<id>` new variants, matching the typed text, for the goods editor.
+  A defect starts from a Regular item (board 23), so it is not offered Defective ones."
+  {:malli/schema [:=> [:cat [:maybe :map] :string [:maybe :string]] :map]}
+  [catalogue text kind]
   (if-not catalogue
     {:status "failed" :options []}
     {:status  "ok"
-     :options (vec (for [{:keys [kind id label]} (references/suggest (if (str/blank? text) "" text) catalogue)]
+     :options (vec (for [{:keys [kind id label]} (references/suggest (if (str/blank? text) "" text)
+                                                                     (cond-> catalogue
+                                                                       (= "defect" kind) (update :stock-items (partial remove #(= "defective" (:condition %))))))]
                      (if (= "product" kind)
                        {:value (str "product:" id) :label (i18n/t "{product} — new variant" {:product label})}
                        {:value id :label label})))}))
 
 
 (defview item-choices
-  {:route-data access :schema [:map [:requestId :string] [:text [:string {:max 200}]]]
+  {:route-data access :schema [:map [:requestId :string] [:text [:string {:max 200}]] [:kind {:optional true} [:maybe [:string {:max 100}]]]]
    :query      (fn [context input] {:context context :input input})}
-  [{:keys [context] {:keys [requestId text]} :input}]
+  [{:keys [context] {:keys [requestId text kind]} :input}]
   {:type :signals
-   :data {:_operationsItemsJson (json (assoc (item-options (web/read-or-nil context ::references/draft-catalogue {}) text) :requestId requestId))}})
+   :data {:_operationsItemsJson (json (assoc (item-options (web/read-or-nil context ::references/draft-catalogue {}) text kind) :requestId requestId))}})
 
 
 (defview supplier-choices
@@ -1232,6 +1235,7 @@
         connections (query-connections context)
         source      (source-of source connections)]
     {:workspace-id (get-in request [:tover/identity :workspace-id])
+     :user-id      (get-in request [:tover/identity :user-id])
      :connections  connections
      :source       source
      :model        (some-> (paged context (table-model context (assoc (select-keys view [:filters]) :preview? false :source source)) nil nil nil)
@@ -1254,12 +1258,13 @@
 
 (defn workbench
   {:malli/schema [:=> [:cat :map] schema/Hiccup]}
-  [{:keys [workspace-id model source] :as props}]
+  [{:keys [workspace-id user-id model source] :as props}]
   (let [options {:requestCancellation "cleanup" :retry "never" :retryMaxCount 0}
         ;; Submit's review and the selection check share the review URL: neither may cancel the other.
         review  (assoc options :requestCancellation "disabled")]
     [:operations-workbench.operations-workbench.catalogue-workbench
      {:data-workspace-id            (str workspace-id)
+      :data-user-id                 (str user-id)
       :data-source                  (or source "")
       :data-model                   (json model)
       :data-on:operations-query     (->expr (.catch (@view ::table evt.detail ~options) (fn [_] (.requestFailed el "table"))))

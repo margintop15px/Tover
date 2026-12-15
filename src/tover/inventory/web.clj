@@ -89,6 +89,19 @@
   (not (or (:warehouse-id line) (:warehouse-name line))))
 
 
+(defn- average-cost
+  "Board 13 · the unit cost of an item over its valued warehouses: the average of the units in stock; with none, of the
+  negative balances; sold out everywhere, of the last averages. nil when no warehouse is valued."
+  {:malli/schema [:=> [:cat [:maybe [:sequential :map]]] [:maybe decimal?]]}
+  [cells]
+  (let [valued  (filter :average cells)
+        counted (or (seq (filter (comp pos? :quantity) valued)) (seq (filter (comp neg? :quantity) valued)))
+        mean    (fn [weight cells]
+                  (with-precision 20 (/ (reduce + 0M (map #(* (weight %) (:average %)) cells)) (bigdec (reduce + (map weight cells))))))]
+    (cond counted (mean (comp abs :quantity) counted)
+          (seq valued) (mean (constantly 1) valued))))
+
+
 (defn- item-row
   "One stock item row: product, category and store, item, its details and unit cost, a cell per warehouse and Total
   (units or amount), then in Preview the row's occurrence time and reason, and the row actions. Outside Preview the row
@@ -123,7 +136,7 @@
                        (:value replaced 0M))
         acc-q       (get-in accepted [:total :quantity] 0)
         acc-v       (get-in accepted [:total :value] 0M)
-        val-q       (reduce + 0 (keep #(when (and (:valued? %) (:value %)) (:quantity %)) (vals (:cells accepted))))
+        average     (average-cost (vals (:cells accepted)))
         store-name  (into {} (map (juxt :store-id :name)) stores)
         editor      (fn [path]
                       (case path
@@ -157,7 +170,7 @@
                         (true? details-editable?) (assoc :editor (editor path)
                                                          :target {:type "stock-item-field" :id id :rowId id :path path :field path :entries entries})))
         cost        (cond-> {:value     (cond (= 1 (count costs)) (str (first costs))
-                                              (and (empty? lines) (pos? val-q)) (money (with-precision 20 (/ acc-v val-q)))
+                                              (and (empty? lines) average) (money average)
                                               :else "")
                              :className (str "inventory-cell-number" (when (seq costs) " stock-cell-pending"))
                              :editor    {:type "decimal"}

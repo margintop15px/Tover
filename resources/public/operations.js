@@ -64,7 +64,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     });
     this.addEventListener('inventory-item-options', event => {
       this.itemsRequest = event.detail.requestId;
-      this.emit('operations-items', { requestId: event.detail.requestId, text: event.detail.text });
+      this.emit('operations-items', { requestId: event.detail.requestId, text: event.detail.text, kind: event.detail.target?.kind ?? null });
     });
     this.addEventListener('inventory-catalogue-options', event => {
       this.suppliersRequest = event.detail.requestId;
@@ -375,12 +375,16 @@ class OperationsWorkbench extends InventoryWorkbench {
         && draft.lines.every(line => Number(line.quantity) >= 1),
     };
   }
+  // By member too: another account in the same browser must not see it.
+  get additionKey() { return `addition.${this.dataset.userId}.${this.workspaceId}`; }
   setupSmart() {
-    this.smart.addEventListener('smart-draft', event => prefs.set(`addition.${this.workspaceId}`, JSON.stringify(event.detail)));
+    // Additions kept before v0.5.12 do not say whose they are.
+    prefs.remove(`addition.${this.workspaceId}`);
+    this.smart.addEventListener('smart-draft', event => prefs.set(this.additionKey, JSON.stringify(event.detail)));
     this.smart.addEventListener('smart-filter', event => this.setFilters({ ...this.order.filters, [event.detail.key]: [{ type: 'begins', value: event.detail.value }] }));
     this.smart.addEventListener('smart-items', event => {
       this.smartItemsRequest = crypto.randomUUID();
-      this.emit('operations-items', { requestId: this.smartItemsRequest, text: event.detail.text });
+      this.emit('operations-items', { requestId: this.smartItemsRequest, text: event.detail.text, kind: this.smart.draft?.kind ?? null });
     });
     this.smart.addEventListener('smart-done', event => {
       if (this.pending) { this.smart.busy = false; return; }
@@ -397,7 +401,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     const linked = location.hash.match(/entry=([^&]+)/)?.[1];
     if (linked) { this.focusRow = decodeURIComponent(linked); this.linkedRow = true; history.replaceState(null, '', location.pathname + location.search); }
     let kept = null;
-    try { kept = JSON.parse(prefs.get(`addition.${this.workspaceId}`, 'null')); } catch { /* unreadable draft */ }
+    try { kept = JSON.parse(prefs.get(this.additionKey, 'null')); } catch { /* unreadable draft */ }
     if (kept?.lines) this.smart.resume(kept); else if (asked) this.smart.begin(asked);
   }
   set suppliersResponse(response) {

@@ -14,7 +14,7 @@
   {:malli/schema [:=> [:cat [:maybe valuation/Balance] :boolean :boolean] :map]}
   [balance pending? history?]
   {:quantity (:quantity balance 0) :value (if balance (valuation/value balance) 0M) :valued? (:valued? balance true) :pending? pending?
-   :history? history?})
+   :average  (when (:valued? balance) (:average balance)) :history? history?})
 
 
 (defn- total

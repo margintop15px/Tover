@@ -98,6 +98,12 @@
     (is (= 8 (get-in (first (:products table)) [:total :quantity])))))
 
 
+(deftest the-average-stays-below-zero
+  (let [row (item (stock/table (facts {:history (history (record "a" 1 "purchase" 1 [["tee-m" "main" 1 "2500"]])
+                                                         (record "b" 1 "sale" 2 [["tee-m" "main" -2 nil]]))}) true) "tee-m")]
+    (is (= [-1 2500.0000M] ((juxt :quantity :average) (get-in row [:cells "main"]))))))
+
+
 (deftest money-view-from-opening-cost
   (let [row (item (stock/table (facts {:history (history (record "a" 1 "opening" 1 [["tee-m" "main" 5 "100.00"]]))}) true) "tee-m")]
     (is (= [500.0000M true] ((juxt :value :valued?) (get-in row [:cells "main"]))))
