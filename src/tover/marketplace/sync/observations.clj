@@ -378,7 +378,7 @@
         ;; The facts as the provider stated them, hashed before any warehouse is resolved. A warehouse's name is
         ;; no fact of what names it; an FBO fact that names no name keeps the one another fact stated.
         stated      (cond-> (map-warehouses #(select-keys % [:type :id]) observation)
-                      (and (= "fbo" (:warehouse-type observation)) (nil? (:name observation)) (:name row))
+                      (and (#{"fbo" "ozon-cluster"} (:warehouse-type observation)) (nil? (:name observation)) (:name row))
                       (assoc :name (:name row)))
         observation (cond->> (resolved rows connection-id stated) (= "operation" kind) (with-handover row))]
     (case kind

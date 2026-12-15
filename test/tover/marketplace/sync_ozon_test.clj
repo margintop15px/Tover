@@ -1281,3 +1281,35 @@
             ["ozon-cluster" "4039" nil] ["fbo" "1020009" "4039"]]
            (mapv (juxt :warehouse-type :source-id :cluster-source-id) observations))
         "a warehouse two clusters list stays in the first")))
+
+
+;; Supplies go to their cluster (board 41 · Observe Ozon clusters, adapter ozon-4)
+
+
+(defn supply-to
+  "The operation of one supply of order 1 with the given supply fields."
+  {:malli/schema [:=> [:cat :map] :map]}
+  [fields]
+  (first (observe-detail "supplies" {:orders [{:order_id "1" :state "DATA_FILLING" :order_tags {:seller_warehouse_id 1}
+                                               :supplies [(merge {:supply_id 51} fields)]}]
+                                     :items  []})))
+
+
+(deftest a-crossdock-supply-goes-to-its-cluster
+  (let [operation (supply-to {:storage_warehouse nil :macrolocal_cluster_id "4007" :is_crossdock true})]
+    (is (= {:type "ozon-cluster" :id "4007"} (:to-warehouse operation)))
+    (is (not-any? #{"warehouse"} (:missing operation)))))
+
+
+(deftest a-direct-supply-goes-to-its-cluster-too
+  (is (= {:type "ozon-cluster" :id "4007"}
+         (:to-warehouse (supply-to {:storage_warehouse {:warehouse_id 1020001 :name "СПБ_ШУШАРЫ_РФЦ"} :macrolocal_cluster_id 4007})))))
+
+
+(deftest a-supply-without-cluster-keeps-its-storage-warehouse
+  (is (= {:type "fbo" :id "1020001" :name "СПБ_ШУШАРЫ_РФЦ"}
+         (:to-warehouse (supply-to {:storage_warehouse {:warehouse_id 1020001 :name "СПБ_ШУШАРЫ_РФЦ"}})))))
+
+
+(deftest supplies-are-read-again-under-ozon-4
+  (is (= "ozon-4" ozon/adapter-version)))

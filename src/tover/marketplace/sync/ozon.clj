@@ -29,8 +29,9 @@
 
 (def adapter-version
   "Translation version recorded with every observation. A changed reading ships as a new version, under which
-  every operation is observed again once. ozon-3: a supply line's quantity is the acts' fact quantity."
-  "ozon-3")
+  every operation is observed again once. ozon-3: a supply line's quantity is the acts' fact quantity. ozon-4: a
+  supply goes to its cluster (`macrolocal_cluster_id`)."
+  "ozon-4")
 
 
 (def allowlist
@@ -408,7 +409,8 @@
   {:malli/schema [:=> [:cat [:sequential :map] [:sequential observations/Warehouse]] [:vector :map]]}
   [observed named]
   (into (vec observed)
-        (comp (filter #(= "fbo" (:type %))) (map #(warehouse-observation "fbo" (:id %) (:name %))) (distinct))
+        (comp (filter #(#{"fbo" "ozon-cluster"} (:type %))) (map #(warehouse-observation (:type %) (:id %) (:name %)))
+              (distinct))
         named))
 
 
@@ -678,9 +680,12 @@
   (`/v1/supply-order/act/product/get`). A completed one happened at the order's `state_updated_date`. A counted sum goes to the one bundle line
   of its SKU, to none when several list it; a SKU the bundle does not list adds a line."
   {:malli/schema [:=> [:cat :map :map [:sequential :map] [:sequential :map]] :map]}
-  [order {:strs [supply_id state storage_warehouse]} bundle-items acts]
+  [order {:strs [supply_id state storage_warehouse macrolocal_cluster_id]} bundle-items acts]
   (let [from     (named-warehouse "supply-origin" (get-in order ["order_tags" "seller_warehouse_id"]) nil)
-        to       (named-warehouse "fbo" (get storage_warehouse "warehouse_id") (get storage_warehouse "name"))
+        ;; Board 41 · Observe Ozon clusters: crossdock or direct, a supply goes to its cluster; Ozon names no
+        ;; storage warehouse for a crossdock one.
+        to       (or (named-warehouse "ozon-cluster" macrolocal_cluster_id nil)
+                     (named-warehouse "fbo" (get storage_warehouse "warehouse_id") (get storage_warehouse "name")))
         sku      #(stated-id (get % "sku"))
         accepts  (acceptance-rows acts)
         by-sku   (dissoc (group-by sku accepts) nil)
