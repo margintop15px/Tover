@@ -24,6 +24,7 @@
     [tover.marketplace.connections.model :as connections]
     [tover.marketplace.guard-test :as guard-test]
     [tover.marketplace.operations.model :as operations]
+    [tover.marketplace.operations.proposals :as proposals]
     [tover.marketplace.operations.steps :as steps]
     [tover.marketplace.products.candidates :as candidates]
     [tover.marketplace.products.model :as products]
@@ -1042,3 +1043,47 @@
           (is (= 1 (accept-imports!)))
           (is (= 9 (balance "red" "home")))
           (is (= 0 (intake!)) "an accepted shortage is not proposed again"))))))
+
+
+(defn- supply-return-of
+  "One red Ozon gave back out of a supply, at `revision`."
+  {:malli/schema [:=> [:cat :string :int] :map]}
+  [source-id revision]
+  (let [id (str c ":removal:from-supply/7/" source-id "/100")]
+    (merge (dissoc (operation source-id revision) :from-warehouse)
+           {:source-operation-id id :entity-id            id :source-revision-id        (str id "#" revision) :kind     "removal"
+            :status              "completed" :occurred-at "2026-11-24T00:00:00Z" :lines (lines "100" "1")     :disposed false
+            :missing             (observations/write-json ["warehouse"])})))
+
+
+(deftest a-return-from-a-supply-is-noted-on-the-shortage
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [observe! intake! pending import]} (setup! repo)
+            shortage (str c ":supply:M1/shortage")
+            returned (supply-return-of "B1" 1)]
+        (observe! (supply-of 1))
+        (intake!)
+        (is (= [] (observations/read-json (:findings (import shortage)))))
+        (observe! returned)
+        (is (= 1 (intake!)) "only the shortage changes")
+        (is (= ["Ozon returned units from supplies: 1"] (observations/read-json (:findings (import shortage)))))
+        (is (nil? (pending (provenance/import-entry-id (:source-operation-id returned)))) "the return itself proposes nothing")
+        (is (= 0 (intake!)) "the same note again: nothing to do")))))
+
+
+(deftest a-return-from-a-supply-proposed-earlier-is-withdrawn
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [observe! intake! pending import]} (setup! repo)
+            {id :source-operation-id :as returned}    (supply-return-of "B1" 1)
+            entry (provenance/import-entry-id id)
+            kind proposals/entry-kind]
+        (observe! returned)
+        ;; As the release before this rule proposed it.
+        (with-redefs [proposals/entry-kind (fn [op] (if (= id (:source-operation-id op)) "transfer" (kind op)))]
+          (intake!))
+        (is (= "transfer" (:kind (pending entry))))
+        (intake!)
+        (is (= [nil nil] [(pending entry) (import id)]))
+        (is (= 0 (intake!)))))))

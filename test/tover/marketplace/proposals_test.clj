@@ -576,3 +576,39 @@
                                   spb-sale)
                         [:entry :lines])))
         "once the cluster is linked, the cluster")))
+
+
+(defn- supply-return
+  "A unit count of SKU `sku` Ozon gave back out of a supply on `day`; Ozon names no supply and no warehouse."
+  {:malli/schema [:=> [:cat :string :string :string :string] :map]}
+  [id sku quantity day]
+  (assoc removal-given-out :source-operation-id (str "c1:removal:from-supply/7/" id "/" sku) :occurred-at (str day "T00:00:00Z")
+         :lines (observations/write-json [{:line-key "1" :identifiers [{:type "sku" :value sku}] :quantity quantity}])))
+
+
+(deftest a-return-from-a-supply-moves-nothing
+  (is (nil? (proposal (supply-return "a" "100" "1" "2026-11-24")))
+      "Ozon never accepted the units, so they never left the seller's warehouse")
+  (is (= "transfer" (get-in (proposal removal-given-out) [:entry :kind])) "a return from Ozon stock still moves")
+  (is (= "write-off" (get-in (proposal (assoc (supply-return "a" "100" "1" "2026-11-24") :disposed true)) [:entry :kind]))
+      "a disposal stays a write-off"))
+
+
+(deftest a-shortage-notes-units-returned-from-supplies
+  (let [short-supply (assoc supply :occurred-at "2026-11-20T08:00:00Z" :lines (supply-lines [["100" 25 22] ["200" 10 10]]))
+        shortage     (proposals/shortage-operation short-supply)
+        findings     (fn [& returns]
+                       (:findings (proposal (update facts :operations into (map (juxt :source-operation-id identity)) returns) shortage)))]
+    (is (= [] (findings)))
+    (is (= ["Ozon returned units from supplies: 3"]
+           (findings (supply-return "a" "100" "1" "2026-11-20") (supply-return "b" "100" "2" "2026-11-24")))
+        "every unit returned since the supply's day")
+    (testing "not counted"
+      (are [op] (= [] (findings op))
+        (supply-return "a" "100" "1" "2026-11-19")
+        (supply-return "a" "200" "1" "2026-11-24")
+        (assoc (supply-return "a" "100" "1" "2026-11-24") :disposed true)
+        (assoc (supply-return "a" "100" "1" "2026-11-24") :status "requested" :occurred-at nil)
+        (assoc (supply-return "a" "100" "1" "2026-11-24") :connection-id "c2")
+        removal-given-out))
+    (is (= 3 (get-in (proposal shortage) [:entry :lines 0 :quantity])) "the write-off itself is unchanged")))

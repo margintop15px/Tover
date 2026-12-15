@@ -100,6 +100,11 @@
 (def listing-changed-finding "Ozon listing changed")
 
 
+(def supply-returns-finding
+  "On a supply's shortage, followed by `: <units>`: units of its products Ozon gave back out of supplies since."
+  "Ozon returned units from supplies")
+
+
 (defn- json
   "Stored JSON text, or the value itself when already read."
   {:malli/schema [:=> [:cat :any] :any]}
@@ -141,6 +146,14 @@
            (or (contains? received-statuses s) compensated terminal)))))
 
 
+(defn supply-return?
+  "Whether a removal is of units Ozon gave back out of a supply instead of accepting them. They never entered Ozon
+  stock, so the supply's transfer never moved them."
+  {:malli/schema [:=> [:cat :map] :boolean]}
+  [{:keys [kind source-operation-id disposed]}]
+  (and (= "removal" kind) (not disposed) (str/includes? source-operation-id ":removal:from-supply/")))
+
+
 (defn entry-kind
   "Board 45 slice 2 · the kind table: what the operation's evidence becomes, or nil for none."
   {:malli/schema [:=> [:cat Operation] [:maybe :string]]}
@@ -150,7 +163,7 @@
     ("return" "rfbs-return") (when (return-counts? operation) "customer-return")
     "supply" (when (= "completed" (status operation)) "transfer")
     "supply-shortage" (when (= "completed" (status operation)) "write-off")
-    "removal" (when (= "completed" (status operation)) (if disposed "write-off" "transfer"))
+    "removal" (when (and (= "completed" (status operation)) (not (supply-return? operation))) (if disposed "write-off" "transfer"))
     nil))
 
 
@@ -470,6 +483,24 @@
   (into (or operations {}) (keep #(some-> (shortage-operation %) ((juxt :source-operation-id identity)))) (vals operations)))
 
 
+(defn- supply-returns
+  "Board 45: units of the shortage's SKUs Ozon gave back out of supplies since its supply's day, 0 for any other
+  operation. Ozon does not say which supply a unit came from, so the member decides what to write off."
+  {:malli/schema [:=> [:cat Facts Operation] :int]}
+  [facts {:keys [connection-id kind occurred-at lines]}]
+  (if-not (and (= "supply-shortage" kind) occurred-at)
+    0
+    (let [day  #(subs % 0 10)
+          skus (fn [line] (into #{} (keep #(when (= "sku" (:type %)) (:value %))) (:identifiers line)))
+          own  (into #{} (mapcat skus) (json lines))]
+      (reduce + 0 (for [op    (vals (:operations facts))
+                        :when (and (supply-return? op) (= connection-id (:connection-id op)) (= "completed" (status op))
+                                   (:occurred-at op) (not (neg? (compare (day (:occurred-at op)) (day occurred-at)))))
+                        line  (json (:lines op))
+                        :when (some own (skus line))]
+                    (or (whole-quantity (:quantity line)) 0))))))
+
+
 (defn supply-origin
   "The source warehouse of the connection's latest accepted supply transfer (`acceptances` source acceptance rows by
   source operation id, `records` accepted record revisions), or nil."
@@ -506,6 +537,7 @@
                                    (and prefill shortage?) {"warehouse" {:origin source :warehouse-id prefill}}
                                    defaulted {"warehouse" {:origin "default" :warehouse-id defaulted}})
             lines            (cond->> lines shortage? (map #(merge % origin)))
+            returned         (supply-returns facts operation)
             from             (when transfer? origin)
             to               (when transfer? (warehouse facts to-warehouse))]
         (cond-> {:entry    (cond-> {:kind  kind
@@ -522,5 +554,6 @@
                              (or (and supplied? (nil? origin)) (and transfer? to-warehouse (nil? to)))
                              (-> (concat ["warehouse"]) distinct vec))
                  :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
+                                                  (when (pos? returned) [(str supply-returns-finding ": " returned)])
                                                   (mapcat :findings lines))))}
           prefilled (assoc :prefilled prefilled))))))

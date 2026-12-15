@@ -138,9 +138,10 @@
   warehouse mappings, catalogue, history, currency), but only the operation and its related one, their import,
   acceptance and aside rows and its own pending entry, each loaded by id. What
   `assess` and acceptance of this operation read is the same; the cost no longer grows with the
-  connection's other operations and entries."
+  connection's other operations and entries, except for a supply's shortage, which counts the units returned out of
+  supplies."
   {:malli/schema [:=> [:cat :map [:maybe :map]] [:maybe steps/Facts]]}
-  [context {:keys [source-operation-id connection-id related-operation]}]
+  [context {:keys [source-operation-id connection-id related-operation kind]}]
   (when connection-id
     (let [input    {:connection-id connection-id}
           ids      (vec (distinct (remove nil? [source-operation-id related-operation])))
@@ -158,7 +159,10 @@
        :imports              (sync/load-rows context ::provenance/imports ids)
        :acceptances          (sync/load-rows context ::provenance/source-acceptances ids)
        :aside                (sync/load-rows context ::provenance/asides ids)
-       :operations           (own (sync/load-rows context ::sync/source-operations ids))
+       :operations           (cond-> (own (sync/load-rows context ::sync/source-operations ids))
+                               (= "supply-shortage" kind)
+                               (into (own (by-source (filter proposals/supply-return?
+                                                             (records/all-records context ::sync/source-operations :source-operation-id))))))
        :catalogue            (runtime/coeffect ::entries/catalogue context {})
        :history              history
        :supply-origin        (origin context history connection-id)
