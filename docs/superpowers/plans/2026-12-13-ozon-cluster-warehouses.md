@@ -14,7 +14,7 @@
 
 - Board first: implement only `planned` slices; agents set `in-progress`/`ready`, never `planned`/`reviewed`/`deployed`.
 - Accepted operations keep their warehouse (`Warehouse Mapping Changed`). Nothing is accepted automatically.
-- A Tover warehouse mapped from an `ozon-cluster` is mapped from no other external warehouse of any connection (the FBO exclusivity rule, carried to clusters).
+- A Tover warehouse mapped from an `ozon-cluster` is mapped from no other external warehouse of any connection (the FBO exclusivity rule, carried to clusters), except the cluster's own member FBO warehouses (their old mappings, kept by the Task 5 migration).
 - New Tover warehouse suggested for a cluster is named `Ozon · <cluster name>` (Ozon's name verbatim, e.g. `Ozon · Санкт-Петербург и СЗО`).
 - Malli open maps; command descriptors from `defaction`; no `:reload-all`; REPL-first (`clj-nrepl-eval -p <port> "(user/start!)"`).
 - Existing keys keep every domain they read today: `/v1/cluster/list` is its own domain `clusters`, never added to `warehouses`.
@@ -24,7 +24,7 @@
 1. **FBO warehouse in no known cluster** (cluster list not read yet, key lacks `clusters`, or a warehouse new to Ozon): the row is incomplete with `warehouse` missing, never mapped to an individual Ozon warehouse. Test in Task 3.
 2. **Supply with both `storage_warehouse` and `macrolocal_cluster_id`** (direct supply): destination is the cluster; the two must agree, the cluster wins if they don't. Test in Task 2.
 3. **Pending rows already showing an individual Ozon warehouse** (proposed under the old rule): re-proposed with the cluster on the next sync; an edited row becomes a conflict, as today. Test in Task 3.
-4. **Accepted stock in individual-warehouse Tover warehouses** (e.g. `ХОРУГВИНО_РФЦ`): moved once to the cluster warehouses by the deploy migration (Task 5) as accepted transfers; history is not rewritten. Stock that can't be moved (warehouse in no cluster, negative balance) stays and is reported. Tests in Task 5.
+4. **Accepted stock in individual-warehouse Tover warehouses** (e.g. `ХОРУГВИНО_РФЦ`): the deploy migration (Task 5) renames one per cluster into the cluster warehouse and transfers the others into it; history is not rewritten. Stock that can't be moved (warehouse in no cluster, negative balance) stays and is reported. Tests in Task 5.
 5. **Two clusters mapped to one Tover warehouse** by a member's pick: rejected like the FBO rule. Test in Task 3.
 
 ---
@@ -141,39 +141,44 @@ Rule, in words (the flint form follows it): for each `source-stock` S of the con
 - [ ] **Step 8: Speed check** at the REPL on a copy of production-sized data (or the dev store after a real sync): time `load-facts` before and after; ledger the numbers. More than 2× slower than today, or a query near the 15 s limit, is a finding to fix before merge (first suspect: the OPTIONAL join; split it into two queries).
 - [ ] **Step 9: Commit** `feat(marketplace): detect Ozon moves between clusters with a SPARQL rule`
 
-### Task 5: Deploy migration moves accepted stock into clusters
+### Task 5: Deploy migration puts accepted stock in cluster warehouses
 
-Runs once per Ozon connection at deploy, after the first sync that read `clusters`. Not a SQL migration: it writes ordinary accepted transfers through the ledger, so history stays append-only and stock and provenance derive as usual.
+Runs once per Ozon connection at deploy, after the first sync that read `clusters`. Accepted records are never rewritten. Decided 2026-12-15: per cluster, one existing Tover warehouse is renamed and linked to the cluster (its history and stock stay as they are); any other Tover warehouse of the same cluster is emptied into it by Transfers.
 
 **Files:**
 - Create: `src/tover/marketplace/warehouses/clusters_migration.clj`
+- Modify: `src/tover/marketplace/warehouses/model.clj` (exclusivity: a cluster's Tover warehouse may also be the target of its own members' FBO mappings)
 - Modify: `dev/user.clj` (REPL entry point), `deployment/README.md` (run step)
 - Test: `test/tover/marketplace/warehouses/clusters_migration_test.clj`
 
 **Interfaces:**
-- Consumes: `cluster-of` (Task 3); FBO and cluster mappings; Tover balances by warehouse; `acceptance/accept-reviewed-inventory-changes`.
-- Produces: `(migration-plan facts) -> {:transfers [{:from w :to w-or-new-name :lines [{:item-id :quantity}]}] :skipped [{:warehouse w :reason kw}]}` (pure) and `(migrate! context connection-id) -> {:accepted n :skipped [...]}`.
+- Consumes: `fbo` external warehouses with `:cluster-id` (Task 1); FBO and cluster mappings; Tover balances by warehouse; `catalogues.warehouses/update-warehouse`; `acceptance/accept-reviewed-inventory-changes`.
+- Produces: `(migration-plan facts) -> {:keep [{:cluster c :warehouse w :name "Ozon · <cluster>"}] :transfers [{:from w :to w :lines [{:item-id :quantity}]}] :skipped [{:warehouse w :reason kw}]}` (pure) and `(migrate! context connection-id) -> {:renamed n :transfers n :skipped [...]}`.
 
-Rules:
-- For each Tover warehouse W mapped from an `fbo` Ozon warehouse X of the connection: the cluster listing X is C; target = C's mapped Tover warehouse, else a new one `Ozon · <cluster name>` registered and mapped from C in the same acceptance.
-- One accepted transfer per W → target, lines = every item with balance > 0 at W, full balance. Actor `connector:<connection id>`, date = run time, note `Перенос в кластер`.
-- Skipped, reported, nothing written: X in no cluster (`:no-cluster`), item balance < 0 (`:negative`, other items still move), W also mapped from a non-Ozon or second connection (`:shared`).
-- W keeps its FBO mapping (harmless: proposals resolve via cluster) and is not archived; a person archives it when empty.
-- Idempotent: a second run finds zero balances and writes nothing.
+Rules, per cluster C (Tover warehouses mapped from `fbo` warehouses whose `:cluster-id` is C):
+- C already mapped to a Tover warehouse: that one is kept; every other one is emptied into it.
+- Otherwise the kept warehouse is the one holding the largest total positive quantity (fewest transfer lines), ties by name. It is renamed `Ozon · <cluster name>` (`Warehouse Updated`) and linked to C (`External Warehouse Mapped`). Its old FBO mappings stay; they resolve to the same warehouse.
+- No Tover warehouse in C: nothing to do; the cluster's warehouse is created by the first accepted operation as in Task 3.
+- Every other warehouse W of C: one accepted Transfer W → kept, lines = every item with balance > 0, full balance. Actor `connector:<connection id>`, date = run time, note `Перенос в кластер`. W keeps its mappings, is not archived; a person archives it when empty.
+- Skipped, reported, nothing written: an FBO warehouse with no `:cluster-id` (`:no-cluster`); an item with balance < 0 (`:negative`, its other items still move); a Tover warehouse mapped from Ozon warehouses of two clusters (`:two-clusters`, nothing renamed or moved for it).
+- Idempotent: a second run finds the cluster mapped, kept warehouse named, other balances zero, and writes nothing.
+- Rename runs as a command (`update-warehouse`), transfers as one acceptance; the migration never edits records.
 
-- [ ] **Step 1: Failing tests** (pure `migration-plan`, then one `migrate!` against the in-memory fixture store)
-  - `rfc-stock-moves-to-its-cluster`: 7 at `w-khorugvino` (fbo `1020000…` in cluster 4039, mapped to `w-msk`) → transfer `w-khorugvino → w-msk`, 7.
-  - `an-unmapped-cluster-gets-a-new-warehouse`: cluster 4007 unmapped → target name `Ozon · Санкт-Петербург и СЗО`; after `migrate!` the warehouse exists and is mapped from 4007.
-  - `two-rfc-in-one-cluster-make-two-transfers-to-one-warehouse`.
-  - `a-warehouse-in-no-cluster-is-skipped` → `:no-cluster`, no transfer.
-  - `a-negative-balance-is-skipped` → that line absent, `:negative` reported.
+- [ ] **Step 1: Failing tests** (pure `migration-plan`, then `migrate!` against the in-memory fixture store)
+  - `a-single-warehouse-is-renamed-and-linked`: `w-khorugvino` holds 7, its FBO warehouse is in 4039, 4039 unmapped → `w-khorugvino` renamed `Ozon · Москва, МО и Дальние регионы`, mapped from 4039; no transfer; its accepted records unchanged.
+  - `the-largest-warehouse-is-kept-the-rest-transfer`: `w-khorugvino` 7, `w-desenovskoe` 3, both in 4039 → `w-khorugvino` kept and renamed; transfer `w-desenovskoe → w-khorugvino`, 3.
+  - `an-already-mapped-cluster-keeps-its-warehouse`: 4039 mapped to `w-msk` → `w-khorugvino` and `w-desenovskoe` both transfer into `w-msk`; nothing renamed.
+  - `a-warehouse-in-no-cluster-is-skipped` → `:no-cluster`.
+  - `a-negative-balance-is-skipped` → line absent, `:negative`.
+  - `a-warehouse-of-two-clusters-is-skipped` → `:two-clusters`.
+  - `old-fbo-mappings-still-resolve-to-the-kept-warehouse`: after migration, mapping exclusivity accepts 4039 and its members' FBO mappings on `w-khorugvino`.
   - `the-second-run-writes-nothing`.
-  - `move-detection-is-quiet-after-migration`: after `migrate!`, Task 4 comparison yields no differences for the moved items.
+  - `move-detection-is-quiet-after-migration`: Task 4 comparison yields no differences for moved items.
 - [ ] **Step 2: Run, expect FAIL** (`--focus tover.marketplace.warehouses.clusters-migration-test`).
-- [ ] **Step 3: Implement** `migration-plan` and `migrate!` (builds the `Accept` input; does not call `runtime/execute!` from an action, it is an operator entry point, the docstring says so).
+- [ ] **Step 3: Implement** `migration-plan` and `migrate!` (operator entry point; docstring says why it calls `runtime/execute!` itself).
 - [ ] **Step 4: Run, expect PASS**; full suite, fmt, kondo.
-- [ ] **Step 5: Document** in `deployment/README.md`: deploy, run a sync, check `ozon-cluster` observations exist, dry-run `(migration-plan …)` and review it, then `(migrate! …)` per connection.
-- [ ] **Step 6: Commit** `feat(marketplace): move accepted Ozon stock into clusters once`
+- [ ] **Step 5: Document** in `deployment/README.md`: deploy, run a sync, check `cluster-id` is set, print `(migration-plan …)` and review it with the user, then `(migrate! …)` per connection.
+- [ ] **Step 6: Commit** `feat(marketplace): put accepted Ozon stock in cluster warehouses once`
 
 ---
 
@@ -190,7 +195,7 @@ Rules:
 1. After one sync: `ozon-cluster` external warehouses exist (about 22), and `fbo` external warehouses carry `cluster-id`.
 2. After supplies are re-read (several runs, one act call per step): supply observations are `ozon-4`, and no completed supply lacks `warehouse` in `missing`.
 3. Pending FBO sales name cluster warehouses; count of rows missing a warehouse drops to the sales from warehouses in no cluster (expected 0).
-4. Migration dry-run output reviewed with the user before `migrate!`; after it, Остатки shows 0 in every `*_РФЦ` warehouse except reported skips, and the cluster warehouses hold the sum.
+4. Migration dry-run output reviewed with the user before `migrate!`; after it, every cluster that had stock has one warehouse `Ozon · <cluster>` holding the sum; the other old warehouses show 0 except reported skips.
 
 ## Board changes (draft; a person sets `planned`)
 
@@ -201,4 +206,4 @@ Rules:
   - `Source Operation Observed` (supply): destination is the cluster (`macrolocal_cluster_id`); example from Task 2.
 - **43 · Match marketplace warehouses**: `Confirm Warehouse Mapping` rule — a Tover warehouse mapped from an Ozon cluster or FBO warehouse is mapped from no other; `Unmatched External Warehouses` rule — a cluster suggests a new warehouse `Ozon · <name>`.
 - **45 · Accept marketplace operations**: new slice `Place Ozon operations in clusters` (Task 3 examples); `Move Detection` details: compare per cluster; Ozon's quantity per cluster warehouse comes from a SPARQL rule, balances from the ledger replay (Task 4 examples).
-- **Decided** (user, 2026-12-14): stock already accepted into individual Ozon warehouses moves to the cluster warehouses by a one-off migration at deploy (Task 5), recorded as accepted transfers by the connector.
+- **Decided** (user, 2026-12-14): stock already accepted into individual Ozon warehouses goes to cluster warehouses by a one-off migration at deploy (Task 5): one warehouse per cluster renamed and linked (decided 2026-12-15), the others emptied into it by accepted transfers by the connector.
