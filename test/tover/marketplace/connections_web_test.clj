@@ -413,6 +413,7 @@
       (accept! ctx (act ctx ::web/connect connect-form))
       (let [html (page ctx ::web/connection {:connection-id "c-1"})]
         (is (str/includes? html "<a href=\"/operations\">Operations</a>") "one link to the Operations page")
+        (is (str/includes? html "<td>Ozon clusters</td><td>Not loaded yet</td>") "not asked for yet, so not called unavailable")
         (is (not (str/includes? html "/cutover")))
         (is (not (str/includes? html "/operations/marketplace")) "no marketplace views to link to")
         (is (not (str/includes? html "baseline")))

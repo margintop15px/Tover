@@ -1184,6 +1184,20 @@
     (is (= (t "2026-12-10T06:00:00Z") (some #(when (= "products" (:domain %)) (:covered-until %)) (:covered-until s))))))
 
 
+(deftest clusters-are-unavailable-only-once-ozon-refused-them
+  ;; A key verified before the clusters domain existed does not list it as readable, but every new run asks for it.
+  (let [connection (assoc connection :readable-domains "products")
+        clusters   (fn [run positions]
+                     (some #(when (= "clusters" (:domain %)) (dissoc % :domain)) (:covered-until (status connection run positions true))))]
+    (is (= {:readable? true} (clusters nil {})) "never synced")
+    (is (= {:readable? true} (clusters (run {:domains "products supplies"}) {})) "a run started before the domain existed")
+    (is (= {:readable? true :covered-until (t "2026-12-10T06:00:00Z")}
+           (clusters (run {:run-state "completed"}) {"clusters" {:covered-until "2026-12-10T06:00:00Z"}})) "read")
+    (is (= {:readable? false} (clusters (run {:unavailable-domains "clusters"}) {})) "Ozon answered 403")
+    (is (= [false] (keep #(when (= "supplies" (:domain %)) (:readable? %)) (:covered-until (status connection nil {} true))))
+        "any other domain the key was verified without stays unavailable")))
+
+
 (deftest last-run-failed
   (let [failed (run {:run-state "failed" :failed-domain "returns" :reason "retries exhausted" :failed-at "2026-12-11T06:14:00Z"})
         s      (status (assoc connection :run-state "failed" :consecutive-failures 2 :next-attempt-at "2026-12-11T06:15:00Z") failed {} true)]

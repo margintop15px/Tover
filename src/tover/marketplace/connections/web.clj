@@ -359,16 +359,16 @@
                                              (action-form request ::pause (i18n/t "Pause") connection-id))])]
                  (when (seq buttons) (into [:div.management-buttons] buttons))))
              [:details.management-disclosure.coverage
-              [:summary (coverage-summary (:domains status) (count (:domains status)))]
+              [:summary (coverage-summary (:covered-until sync) (count (:covered-until sync)))]
               [:div.management-section.management-table-wrap
                [:table.management-table
                 [:thead [:tr [:th {:scope "col"} (i18n/t "Data")] [:th {:scope "col"} (i18n/t "Covered until")]]]
                 (into [:tbody]
-                      (for [{:keys [domain readable? covered-until]} (:domains status)]
+                      (for [{:keys [domain readable? covered-until]} (:covered-until sync)]
                         [:tr [:td (i18n/t (domain-labels domain))]
                          [:td (cond (not readable?) (i18n/t "Unavailable for this API key")
                                     covered-until (team/moment covered-until)
-                                    :else (i18n/t "Not yet"))]]))]]]
+                                    :else (i18n/t "Not loaded yet"))]]))]]]
              (when can-manage?
                (list
                  ;; The refresh keeps it open or closed; the id keeps that from reaching another connection's page.

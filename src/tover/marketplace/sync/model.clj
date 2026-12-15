@@ -853,6 +853,16 @@
    [:can-sync-now :boolean]])
 
 
+(defn- requested-domains
+  "The domains syncs ask Ozon for: the connection's readable ones, and the clusters every new run adds
+  (`start-marketplace-sync`) until a run met a 403 on them. A key verified before that domain existed does not
+  name it as readable, which is no refusal."
+  {:malli/schema [:=> [:cat :map [:maybe :map]] :string]}
+  [connection run]
+  (encode (cond-> (decode (:readable-domains connection))
+            (not-any? #{"clusters"} (decode (:unavailable-domains run))) (conj "clusters"))))
+
+
 (defn sync-status
   "Sync Status and Coverage: plain categories only, never payloads, cursors or secrets."
   {:malli/schema [:=> [:cat :map [:maybe :map] [:map-of :string :map] :boolean] SyncStatusAndCoverage]}
@@ -861,8 +871,8 @@
         next   (connections/next-sync-at connection)
         closed (when (#{"completed" "failed"} state) run)]
     (cond-> {:connection-id       (:connection-id connection)
-             :covered-until       (connections/domain-rows connection (into {} (keep (fn [[d row]] (some->> (:covered-until row) (vector d))))
-                                                                            positions))
+             :covered-until       (connections/domain-rows {:readable-domains (requested-domains connection run)} (into {} (keep (fn [[d row]] (some->> (:covered-until row) (vector d))))
+                                                                                                                        positions))
              :found-counts        {:listings   (:found-listings closed 0)   :warehouses (:found-warehouses closed 0)
                                    :operations (:found-operations closed 0)}
              :scheduling-stopped? (connections/scheduling-stopped? connection)
