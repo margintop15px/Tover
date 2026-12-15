@@ -258,7 +258,7 @@
 
 (deftest included-domains-are-the-readable-ones
   (let [plan (start {:connection (assoc connection :readable-domains "products warehouses")} {:trigger "member"})]
-    (is (= "warehouses products" (:domains (event plan ::sync/marketplace-sync-started))) "fixed domain order")))
+    (is (= "warehouses clusters products" (:domains (event plan ::sync/marketplace-sync-started))) "fixed domain order")))
 
 
 ;; Slice 3 · Fetch the next source batch and slice 5 · Check the run's remaining work
@@ -301,7 +301,7 @@
 
 
 (deftest more-to-fetch
-  (let [run     (run {:finished-domains "warehouses products"})
+  (let [run     (run {:finished-domains "warehouses clusters products"})
         request (sync/fetch-request (item run {} [(fake/ok {:items [{:sku 100 :product_id 9001}]})]))]
     (is (= ["sku-aliases"] (take 1 (:unfinished-domains (sync/coverage run)))))
     (is (= [::sync/record-source-observations "sku-aliases" ""] [(:id request) (get-in request [:input :domain]) (get-in request [:input :batch-key])]))
@@ -419,11 +419,11 @@
 
 
 (deftest unreadable-page-fails-the-run
-  (let [open   (run {:finished-domains "warehouses"})
+  (let [open   (run {:finished-domains "warehouses clusters"})
         fetch  #(sync/fetch-request (item open {} %))
         failed {:run-id r :outcome "failed" :failed-domain "products" :reason "unexpected provider response" :unavailable-domains []}]
     (testing "a page that cannot be translated"
-      (is (= failed (:input (sync/fetch-request (item (run {:finished-domains "warehouses"})
+      (is (= failed (:input (sync/fetch-request (item (run {:finished-domains "warehouses clusters"})
                                                       {"products" {:run-id r :cursor "{:pending [\"9001\"]}" :finished false}}
                                                       [(fake/ok {:items [{:id 9001 :barcodes 5}]})]))))))
     (testing "a position that does not move"
@@ -433,10 +433,10 @@
                        [:input :reason])))))
     (testing "the store and a shutdown are not the provider's fault"
       (is (= ::sync/lookup-failed
-             (rejection #(sync/fetch-request (assoc (item (run {:finished-domains "warehouses products"}) {} [])
+             (rejection #(sync/fetch-request (assoc (item (run {:finished-domains "warehouses clusters products"}) {} [])
                                                     :products (fn [] (throw (RuntimeException. "store down"))))))))
       (let [attempts (atom {})
-            try-it   #(try (sync/fetch-request (assoc (item (run {:finished-domains "warehouses products"}) {} [])
+            try-it   #(try (sync/fetch-request (assoc (item (run {:finished-domains "warehouses clusters products"}) {} [])
                                                       :attempts attempts :products (fn [] (throw (RuntimeException. "store down")))))
                            (catch clojure.lang.ExceptionInfo _ nil))]
         (is (= [nil nil nil "retries exhausted"] (map #(get-in % [:input :reason]) (doall (repeatedly 4 try-it))))
@@ -447,7 +447,7 @@
 
 (deftest batch-that-cannot-be-recorded-fails-the-run
   (let [attempts (atom {})
-        request  #(sync/fetch-request (assoc (item (run {:finished-domains "warehouses"}) {} [(fake/ok {:result {:items [] :last_id ""}})])
+        request  #(sync/fetch-request (assoc (item (run {:finished-domains "warehouses clusters"}) {} [(fake/ok {:result {:items [] :last_id ""}})])
                                              :attempts attempts))
         failed   (fn [error] (when-let [f (:catch (request))] (get-in (f error) [:input :reason])))]
     (is (= "unexpected provider response" (failed (ex-info "Payload text" {:type :validation}))))
@@ -1035,7 +1035,7 @@
 (deftest unreadable-position-ends-the-run
   (doseq [position [{:cursor "{:last-id"} {:cursor "#secret/tag 1"} {:cursor "{}" :refetch-ids "[\"x"}]]
     (let [attempts (atom {})
-          try-it   #(try (sync/fetch-request (assoc (item (run {:finished-domains "warehouses"})
+          try-it   #(try (sync/fetch-request (assoc (item (run {:finished-domains "warehouses clusters"})
                                                           {"products" (merge {:run-id r :finished false} position)} [])
                                                     :attempts attempts))
                          (catch Exception _ nil))]
@@ -1168,9 +1168,9 @@
 
 (deftest run-in-progress
   (let [s (status (assoc connection :run-state "open" :run-id r :started-at "2026-12-10T06:00:00Z")
-                  (run {:finished-domains "warehouses products"})
+                  (run {:finished-domains "warehouses clusters products"})
                   {"products" {:covered-until "2026-12-10T06:00:00Z"}} true)]
-    (is (= ["warehouses" "products"] (get-in s [:current-run :finished-domains])))
+    (is (= ["warehouses" "clusters" "products"] (get-in s [:current-run :finished-domains])))
     (is (some #{"returns"} (get-in s [:current-run :unfinished-domains])) "returns still in progress")
     (is (= (t "2026-12-10T06:00:00Z") (some #(when (= "products" (:domain %)) (:covered-until %)) (:covered-until s))))))
 
@@ -1217,6 +1217,8 @@
     (case path
       "/v2/warehouse/list" {:warehouses [{:warehouse_id 1 :name "FBS 1"}] :has_next false}
       "/v1/warehouse/fbo/seller/list" {:warehouses [{:seller_warehouse_id 2 :seller_warehouse_name "FBO" :is_active true :is_pickup false}]}
+      "/v1/cluster/list" {:clusters [{:name              "Москва, МО и Дальние регионы" :macrolocal_cluster_id 4039
+                                      :logistic_clusters [{:warehouses [{:warehouse_id 77 :name "KHOROGRAD"}]}]}]}
       "/v3/product/list" (if (= "" (:last_id body))
                            {:result {:items [{:product_id 9001}] :last_id "abc"}}
                            {:result {:items [] :last_id ""}})
@@ -1293,6 +1295,7 @@
   "What the account accepts as the JSON body of each call, after the Ozon reference and docs/ozon-source-contracts.md."
   {"/v2/warehouse/list" [:map [:limit [:int {:min 1 :max 200}]] [:cursor {:optional true} [:= ""]]]
    "/v1/warehouse/fbo/seller/list"            [:and :map [:fn empty?]]
+   "/v1/cluster/list" [:map [:cluster_type [:= "CLUSTER_TYPE_OZON"]]]
    "/v3/product/list" [:map [:filter [:map [:visibility [:= "ALL"]]]] [:limit [:int {:min 1 :max 1000}]] [:last_id [:enum "" "abc"]]]
    ;; One identifier family per request.
    "/v3/product/info/list"                    [:and [:map [:product_id [:vector {:min 1 :max 1000} Id]]] [:fn #(not-any? % [:offer_id :sku])]]
@@ -1403,6 +1406,9 @@
                                        :cursor     ""}
                  "/v1/warehouse/fbo/seller/list"
                  {:warehouses [{:seller_warehouse_id 2 :seller_warehouse_name "Origin" :is_active true :is_pickup false}]}
+                 "/v1/cluster/list"
+                 {:clusters [{:name              "Москва, МО и Дальние регионы" :macrolocal_cluster_id 4039
+                              :logistic_clusters [{:warehouses [{:warehouse_id 77 :name "KHOROGRAD"}]}]}]}
                  "/v3/product/list" (if (= "" last_id)
                                       {:result {:items [{:product_id 9001 :offer_id "A-1"}] :total 1 :last_id "abc"}}
                                       {:result {:items [] :total 1 :last_id ""}})
@@ -1621,9 +1627,9 @@
                    (select-keys (frequencies @calls) ["/v2/warehouse/list" "/v3/product/info/list" "/v3/posting/fbs/get" "/v3/posting/fbo/list" path]))
                 "nothing recorded before is read again")))
 
-        (testing "all 15 domains are covered by the one run"
+        (testing "all 16 domains are covered by the one run"
           (let [status (read)]
-            (is (= 15 (count all-domains)))
+            (is (= 16 (count all-domains)))
             (is (= ozon/allowlist (set @calls)) "through every call of the board's table")
             (is (nil? (:current-run status)))
             (is (= "completed" (:last-outcome status)))
@@ -1631,7 +1637,7 @@
             (is (= (set all-domains) (set (map :domain (rows ::sync/stock-passes :pass-id)))))
             (is (= {:finished-domains all-domains :unavailable-domains [] :unfinished-domains []}
                    (dissoc (sync/coverage (run-row)) :run-id)))
-            (is (= {:listings 1 :warehouses 4 :operations 11}
+            (is (= {:listings 1 :warehouses 5 :operations 11}
                    (update-vals {:listings (products) :warehouses (warehouses) :operations (operations)} count)
                    (:found-counts status)))
             (is (some? (:next-sync-at status)))))
@@ -1650,6 +1656,7 @@
         (testing "one FBO warehouse is discovered, which no list states; one row per warehouse identity"
           (let [posting {:kind "operation" :operation-kind "fbs-posting" :source-id "X" :from-warehouse {:type "fbs" :id "1"}}]
             (is (= [["fbo:77" "fbo" "KHOROGRAD" true] ["fbs:1" "fbs" "FBS 1" true]
+                    ["ozon-cluster:4039" "ozon-cluster" "Москва, МО и Дальние регионы" true]
                     ["rfbs:3" "rfbs" "rFBS 3" true] ["supply-origin:2" "supply-origin" "Origin" true]]
                    (sort-by first (map (juxt #(subs (:external-warehouse-id %) (inc (count c))) :warehouse-type :name :active) (warehouses)))))
             (is (contains? (runtime/coeffect ::sync/existing in-scope {:connection-id c :observations [posting]}) (str c ":fbs:1"))
@@ -2194,3 +2201,63 @@
     (is (= "https://cdn1.ozone.ru/a.jpg" (:image shown)))
     (is (= "https://cdn1.ozone.ru/b.jpg" (:image (seen (record {:existing {p shown}} {:observations [(assoc (product "A-1") :image "https://cdn1.ozone.ru/b.jpg")]}))))
         "a new image is observed")))
+
+
+;; Board 41 · Observe Ozon clusters
+
+
+(def spb
+  (str c ":ozon-cluster:4007"))
+
+
+(defn member-of
+  {:malli/schema [:=> [:cat :string [:maybe :string]] :map]}
+  [id cluster]
+  (cond-> (warehouse "fbo" id (str "W" id)) cluster (assoc :cluster-source-id cluster)))
+
+
+(defn clustered
+  {:malli/schema [:=> [:cat :map] [:vector :map]]}
+  [plan]
+  (filterv #(= ::sync/external-warehouse-clustered (:type %)) (:events plan)))
+
+
+(deftest a-cluster-is-recorded-with-its-members
+  (let [plan (record {} {:domain       "clusters"
+                         :observations [(warehouse "ozon-cluster" "4007" "Санкт-Петербург и СЗО") (member-of "1020001" "4007")]})]
+    (is (= [[spb "ozon-cluster"] [(str c ":fbo:1020001") "fbo"]]
+           (keep #(when (= ::sync/external-warehouse-observed (:type %))
+                    ((juxt :external-warehouse-id :warehouse-type) (:data %)))
+                 (:events plan))))
+    (is (= [{:external-warehouse-id (str c ":fbo:1020001") :cluster-id spb}] (mapv :data (clustered plan))))))
+
+
+(deftest the-cluster-is-no-fact-of-the-warehouse
+  (let [row  (assoc (event (record {} {:observations [(member-of "1020001" nil)]}) ::sync/external-warehouse-observed)
+                    :cluster-id spb)
+        plan (record {:existing {(str c ":fbo:1020001") row}} {:domain "clusters" :observations [(member-of "1020001" "4007")]})]
+    (is (= [::sync/external-warehouse-seen ::sync/source-batch-recorded] (events plan))
+        "same cluster: no new revision and no clustered event")))
+
+
+(deftest a-posting-observation-keeps-the-cluster
+  (let [row  (assoc (event (record {} {:observations [(member-of "1020001" nil)]}) ::sync/external-warehouse-observed)
+                    :cluster-id spb)
+        plan (record {:existing {(str c ":fbo:1020001") row}} {:domain "fbo-postings" :observations [(member-of "1020001" nil)]})]
+    (is (= [] (clustered plan)))
+    (is (= spb (:cluster-id (after row plan :external-warehouse-id))))))
+
+
+(deftest a-warehouse-that-left-its-cluster-loses-it
+  (let [row  {:external-warehouse-id (str c ":fbo:1020002") :connection-id c :warehouse-type "fbo" :cluster-id spb}
+        kept {:external-warehouse-id (str c ":fbo:1020001") :connection-id c :warehouse-type "fbo" :cluster-id spb}
+        plan (record {:pass-rows {(:external-warehouse-id row) row (:external-warehouse-id kept) kept}
+                      :existing  {(:external-warehouse-id kept) kept}}
+                     {:domain "clusters" :domain-finished true :observations [(member-of "1020001" "4007")]})]
+    (is (= [{:external-warehouse-id (str c ":fbo:1020002")}] (mapv :data (clustered plan))))))
+
+
+(deftest an-existing-connection-reads-clusters
+  (let [plan (start {:connection (assoc connection :readable-domains "warehouses products supplies")} {:trigger "member"})]
+    (is (= "warehouses clusters products supplies" (:domains (event plan ::sync/marketplace-sync-started)))
+        "a key verified before clusters existed still reads them; a 403 strikes them off like any domain")))

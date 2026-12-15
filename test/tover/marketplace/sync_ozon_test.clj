@@ -1246,3 +1246,38 @@
   (is (= "https://cdn1.ozone.ru/a.jpg" (:image (ozon/product {"id" 1 "primary_image" "https://cdn1.ozone.ru/a.jpg"}))))
   (is (not (contains? (ozon/product {"id" 1 "primary_image" [""]}) :image)))
   (is (not (contains? (ozon/product {"id" 1}) :image))))
+
+
+;; Clusters (board 41 · Observe Ozon clusters)
+
+
+(def spb-cluster
+  {:id                2 :name "Санкт-Петербург и СЗО" :macrolocal_cluster_id 4007
+   :logistic_clusters [{:warehouses [{:warehouse_id 1020001 :name "СПБ_ШУШАРЫ_РФЦ" :type "FULL_FILLMENT"}
+                                     {:warehouse_id 1020002 :name "СПБ_ЯНИНО_РФЦ" :type "CROSS_DOCK"}]}]})
+
+
+(deftest a-cluster-places-the-warehouses-of-its-logistic-clusters
+  (is (= [{:kind "warehouse" :warehouse-type "ozon-cluster" :source-id "4007" :name "Санкт-Петербург и СЗО"}
+          {:kind "warehouse" :warehouse-type "fbo" :source-id "1020001" :name "СПБ_ШУШАРЫ_РФЦ" :cluster-source-id "4007"}
+          {:kind "warehouse" :warehouse-type "fbo" :source-id "1020002" :name "СПБ_ЯНИНО_РФЦ" :cluster-source-id "4007"}]
+         (ozon/cluster-observations (json/read-json (json/write-json-str spb-cluster))))))
+
+
+(deftest a-cluster-without-macrolocal-id-is-skipped
+  (is (= [] (ozon/cluster-observations (json/read-json (json/write-json-str (dissoc spb-cluster :macrolocal_cluster_id)))))))
+
+
+(deftest clusters-step-reads-ozon-once-and-finishes
+  (let [{:keys [env calls]}              (env [(ok {:clusters [spb-cluster
+                                                               {:name              "Москва, МО и Дальние регионы" :macrolocal_cluster_id 4039
+                                                                :logistic_clusters [{:warehouses [{:warehouse_id 1020001 :name "СПБ_ШУШАРЫ_РФЦ"}
+                                                                                                  {:warehouse_id 1020009 :name "ХОРУГВИНО_РФЦ"}]}]}]})])
+        {:keys [observations finished?]} (ozon/step "clusters" env {} {})]
+    (is finished?)
+    (is (= [{:path "/v1/cluster/list" :body {:cluster_type "CLUSTER_TYPE_OZON"}}]
+           (mapv #(select-keys % [:path :body]) @calls)))
+    (is (= [["ozon-cluster" "4007" nil] ["fbo" "1020001" "4007"] ["fbo" "1020002" "4007"]
+            ["ozon-cluster" "4039" nil] ["fbo" "1020009" "4039"]]
+           (mapv (juxt :warehouse-type :source-id :cluster-source-id) observations))
+        "a warehouse two clusters list stays in the first")))

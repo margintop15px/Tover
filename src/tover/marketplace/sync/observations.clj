@@ -29,7 +29,7 @@
 
 
 (def WarehouseType
-  [:enum "fbo" "fbs" "rfbs" "supply-origin"])
+  [:enum "fbo" "fbs" "rfbs" "supply-origin" "ozon-cluster"])
 
 
 (def Warehouse
@@ -87,6 +87,8 @@
    [:cost {:optional true} :string]
    [:cost-currency {:optional true} :string]
    [:warehouse-type {:optional true} WarehouseType]
+   ;; An `fbo` warehouse read from Ozon's cluster list: the `macrolocal_cluster_id` of the cluster that lists it.
+   [:cluster-source-id {:optional true} :string]
    [:fulfilment-type {:optional true} [:maybe :string]]
    [:source {:optional true} :string]
    [:product-source-id {:optional true} :string]
@@ -361,7 +363,7 @@
            (operation-fields connection-id observation))))
 
 
-(declare observe-product)
+(declare observe-product with-cluster)
 
 
 (defn observe
@@ -394,32 +396,62 @@
       "product"
       (observe-product rows observation connection-id now adapter row)
 
-      (let [[model id-key seen event] (case kind
-                                        "warehouse" [::sync/external-warehouses :external-warehouse-id ::sync/external-warehouse-seen
-                                                     ::sync/external-warehouse-observed]
-                                        "operation" [::sync/source-operations :source-operation-id ::sync/source-operation-seen
-                                                     ::sync/source-operation-observed]
-                                        "attribute-definition" [::sync/field-definitions :field-definition-id
-                                                                ::sync/attribute-definition-seen ::sync/attribute-definition-observed])
-            _ model
-            facts (dissoc stated :kind)
-            hash (payload-hash facts)]
-        (if (and (= hash (:payload-hash row)) (not (and (= "operation" kind)
-                                                        (or (not= adapter (:adapter-version row)) (warehouse-gained? row observation)))))
-          [[{:type seen :data (cond-> {id-key id :last-observed-at now} (= "warehouse" kind) (assoc :active true))}]
-           (update rows id assoc :last-observed-at now) nil]
-          (let [common (observed-common {:id-key id-key} row {:id id :hash hash :adapter adapter} connection-id
-                                        (or (:source-id observation) (:attribute-id observation)) now)
-                data   (merge common
-                              {:facts (write-json (canonical facts))}
-                              (case kind
-                                "warehouse" (cond-> {:warehouse-type (:warehouse-type observation) :active true}
-                                              (:name observation) (assoc :name (:name observation)))
-                                "operation" (operation-fields connection-id observation)
-                                "attribute-definition" (select-keys observation [:category-id :type-id :attribute-id :name :value-type
-                                                                                 :multiple :complex :separates-variants :unit
-                                                                                 :dictionary-id])))]
-            [[{:type event :data data}] (assoc rows id data) (when-not row kind)]))))))
+      (-> (let [[model id-key seen event] (case kind
+                                            "warehouse" [::sync/external-warehouses :external-warehouse-id ::sync/external-warehouse-seen
+                                                         ::sync/external-warehouse-observed]
+                                            "operation" [::sync/source-operations :source-operation-id ::sync/source-operation-seen
+                                                         ::sync/source-operation-observed]
+                                            "attribute-definition" [::sync/field-definitions :field-definition-id
+                                                                    ::sync/attribute-definition-seen ::sync/attribute-definition-observed])
+                _ model
+            ;; The cluster that lists a warehouse is no fact of the warehouse: `External Warehouse Clustered`.
+                facts (dissoc stated :kind :cluster-source-id)
+                hash (payload-hash facts)]
+            (if (and (= hash (:payload-hash row)) (not (and (= "operation" kind)
+                                                            (or (not= adapter (:adapter-version row)) (warehouse-gained? row observation)))))
+              [[{:type seen :data (cond-> {id-key id :last-observed-at now} (= "warehouse" kind) (assoc :active true))}]
+               (update rows id assoc :last-observed-at now) nil]
+              (let [common (observed-common {:id-key id-key} row {:id id :hash hash :adapter adapter} connection-id
+                                            (or (:source-id observation) (:attribute-id observation)) now)
+                    data   (merge common
+                                  {:facts (write-json (canonical facts))}
+                                  (case kind
+                                    "warehouse" (cond-> {:warehouse-type (:warehouse-type observation) :active true}
+                                                  (:name observation) (assoc :name (:name observation)))
+                                    "operation" (operation-fields connection-id observation)
+                                    "attribute-definition" (select-keys observation [:category-id :type-id :attribute-id :name :value-type
+                                                                                     :multiple :complex :separates-variants :unit
+                                                                                     :dictionary-id])))]
+                [[{:type event :data data}] (assoc rows id data) (when-not row kind)])))
+          (with-cluster row observation connection-id)))))
+
+
+(defn- with-cluster
+  "Board 41 · Observe Ozon clusters: an `fbo` warehouse read from the cluster list whose cluster differs from the
+  stored one is `External Warehouse Clustered`."
+  {:malli/schema [:=> [:cat [:tuple [:vector :map] :map [:maybe :string]] [:maybe :map] :map :string]
+                  [:tuple [:vector :map] :map [:maybe :string]]]}
+  [[events rows new :as result] row observation connection-id]
+  (if-let [source (:cluster-source-id observation)]
+    (let [id      (entity-id connection-id observation)
+          cluster (warehouse-id connection-id "ozon-cluster" source)]
+      (if (= cluster (:cluster-id row))
+        result
+        [(conj events {:type ::sync/external-warehouse-clustered :data {:external-warehouse-id id :cluster-id cluster}})
+         (assoc-in rows [id :cluster-id] cluster)
+         new]))
+    result))
+
+
+(defn unclustered
+  "After a finished clusters pass: the connection's `fbo` warehouses with a cluster that no cluster of the pass
+  lists lose it. The cluster list is one page, so `observations` are the whole pass."
+  {:malli/schema [:=> [:cat :string [:maybe [:map-of :string :map]] [:sequential :map]] [:vector :map]]}
+  [connection-id rows observations]
+  (let [listed (into #{} (comp (filter :cluster-source-id) (map #(entity-id connection-id %))) observations)]
+    (vec (for [[id row] (sort rows)
+               :when    (and (= connection-id (:connection-id row)) (:cluster-id row) (not (listed id)))]
+           {:type ::sync/external-warehouse-clustered :data {:external-warehouse-id id}}))))
 
 
 (defn- observe-product

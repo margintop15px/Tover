@@ -31,7 +31,7 @@
 
 (def domains
   "Sync domains in board order (chapter 41, Fetch the next source batch)."
-  ["warehouses" "products" "sku-aliases" "attributes" "attribute-definitions" "prices" "stock-totals"
+  ["warehouses" "clusters" "products" "sku-aliases" "attributes" "attribute-definitions" "prices" "stock-totals"
    "stock-by-warehouse" "stock-analytics"
    "fbs-postings" "fbo-postings" "returns" "rfbs-returns" "supplies" "removals"])
 
@@ -231,6 +231,7 @@
 (def domain-calls
   "Every Ozon call of each domain (chapter 41, Domains table). A domain is readable when the key lists them all."
   {"warehouses"            #{"/v2/warehouse/list" "/v1/warehouse/fbo/seller/list"}
+   "clusters"              #{"/v1/cluster/list"}
    "products"              #{"/v3/product/list" "/v3/product/info/list"}
    "sku-aliases"           #{"/v1/product/related-sku/get"}
    "attributes"            #{"/v4/product/info/attributes"}

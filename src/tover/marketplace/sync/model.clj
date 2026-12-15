@@ -149,7 +149,10 @@
 (def ExternalWarehouse
   (into [:map [:external-warehouse-id [:string {:min 1 :max 600}]]]
         (concat Observed [[:name {:optional true} [:string {:max 2000}]] [:warehouse-type observations/WarehouseType]
-                          [:active {:optional true} :boolean]])))
+                          [:active {:optional true} :boolean]
+                          ;; `fbo` only: the `ozon-cluster` external warehouse that lists it. Only the clusters
+                          ;; domain sets or clears it (board 41 · Observe Ozon clusters).
+                          [:cluster-id {:optional true} [:string {:min 1 :max 600}]]])))
 
 
 (def SourceOperation
@@ -244,6 +247,8 @@
 ;; After a full pass that finished without errors, bindings the pass did not see become inactive.
 (defevent external-product-bindings-expired {:schema [:map [:external-product-id :string] [:identifiers Text]]})
 (defevent external-warehouse-expired {:schema [:map [:external-warehouse-id :string] [:active [:= false]]]})
+;; Board 41 · `External Warehouse Clustered`: an Ozon warehouse joined, changed or left (no `cluster-id`) its cluster.
+(defevent external-warehouse-clustered {:schema [:map [:external-warehouse-id :string] [:cluster-id {:optional true} :string]]})
 
 
 (defevent marketplace-sync-completed
@@ -300,9 +305,10 @@
 
 (defmodel external-warehouses
   {:id     :external-warehouse-id :store :catalogue :schema ExternalWarehouse :policy ::records/workspace-member
-   :events {::external-warehouse-observed {:set (into observed-fields [:name :warehouse-type :active])}
-            ::external-warehouse-seen     {:set [:last-observed-at :active]}
-            ::external-warehouse-expired  {:set [:active]}}})
+   :events {::external-warehouse-observed  {:set (into observed-fields [:name :warehouse-type :active])}
+            ::external-warehouse-seen      {:set [:last-observed-at :active]}
+            ::external-warehouse-expired   {:set [:active]}
+            ::external-warehouse-clustered {:set [:cluster-id]}}})
 
 
 (defmodel source-operations
@@ -489,7 +495,9 @@
       (and resume (.isAfter ^Instant resume now)) (fail! :throttled "Throttled" {:resume-not-before (str resume)})
       (and (= "schedule" trigger) (not (connections/due? connection now))) {}
       :else
-      (let [domains (decode (:readable-domains connection))]
+      ;; Board 41 · Observe Ozon clusters: a key verified before the clusters domain existed reads it too; a 403
+      ;; strikes it off the run like any domain.
+      (let [domains (decode (str (:readable-domains connection) " clusters"))]
         {:events [{:type ::marketplace-sync-started
                    :data {:run-id             run-id :connection-id connection-id :trigger trigger
                           :triggered-by       (if (= "schedule" trigger) (str "connector:" connection-id) (str actor))
@@ -596,6 +604,7 @@
   "Domains whose finished pass reads every row of a model: to expire the bindings it did not see, or, for
   stock-by-warehouse, to know the listings it asked for."
   {"warehouses"         [::external-warehouses :external-warehouse-id]
+   "clusters"           [::external-warehouses :external-warehouse-id]
    "products"           [::external-products :external-product-id]
    "sku-aliases"        [::external-products :external-product-id]
    "stock-by-warehouse" [::external-products :external-product-id]})
@@ -681,7 +690,7 @@
                                                                         :connection-id (:connection-id run) :run-id (:run-id run)))]]
    :emits #{::source-batch-recorded ::source-domain-traversed ::external-product-observed ::external-product-seen
             ::external-product-aliases-seen ::external-product-bindings-expired ::external-warehouse-expired
-            ::external-warehouse-observed ::external-warehouse-seen ::source-operation-observed ::source-operation-seen
+            ::external-warehouse-clustered ::external-warehouse-observed ::external-warehouse-seen ::source-operation-observed ::source-operation-seen
             ::attribute-definition-observed ::attribute-definition-seen ::source-stock-observed
             ::source-domain-unavailable ::provider-throttled ::source-stock-pass-expired}}
   [{:keys [actor now run connection position existing pass-rows named expired]}
@@ -732,6 +741,8 @@
                                             :found-operations (+ (:found-operations run 0) (found "operation" 0))
                                             :recorded-at      at}
                                            (select-keys next-position [:window-from :window-to]))})
+                 (and domain-finished (= "clusters" domain))
+                 (into (observations/unclustered connection-id pass-rows observations))
                  domain-finished
                  (into (observations/expired-bindings domain (merge pass-rows (select-keys rows (keys pass-rows))) (:started-at run)))
                  domain-finished

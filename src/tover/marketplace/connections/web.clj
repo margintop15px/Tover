@@ -243,7 +243,7 @@
 
 
 (def domain-labels
-  {"warehouses"   "Warehouses"   "products"              "Products"              "sku-aliases"     "SKU aliases"
+  {"warehouses"   "Warehouses"   "clusters"              "Ozon clusters"         "products"        "Products"        "sku-aliases" "SKU aliases"
    "attributes"   "Attributes"   "attribute-definitions" "Attribute definitions" "prices"          "Prices"
    "stock-totals" "Stock totals" "stock-by-warehouse"    "Stock by warehouse"    "stock-analytics" "Stock analytics"
    "fbs-postings" "FBS postings" "fbo-postings"          "FBO postings"          "returns"         "Returns"

@@ -65,7 +65,7 @@
 
 
 (deftest domain-calls-cover-every-domain
-  (is (= #{"warehouses" "products" "sku-aliases" "attributes" "attribute-definitions" "prices" "stock-totals"
+  (is (= #{"warehouses" "clusters" "products" "sku-aliases" "attributes" "attribute-definitions" "prices" "stock-totals"
            "stock-by-warehouse" "stock-analytics" "fbs-postings" "fbo-postings" "returns" "rfbs-returns" "supplies" "removals"}
          (set (keys connector/domain-calls))))
   (is (= connector/domains
@@ -229,3 +229,10 @@
                                  (apply add args))]
           (connector/store-secret! vault (random-uuid) "key"))
         (is (= 1 (count @seen)))))))
+
+
+(deftest clusters-is-its-own-domain
+  (is (= #{"/v1/cluster/list"} (connector/domain-calls "clusters")))
+  (is (= #{"/v2/warehouse/list" "/v1/warehouse/fbo/seller/list"} (connector/domain-calls "warehouses")))
+  (is (< (.indexOf ^java.util.List connector/domains "clusters") (.indexOf ^java.util.List connector/domains "fbo-postings"))
+      "clusters are read before the operations that name their warehouses"))

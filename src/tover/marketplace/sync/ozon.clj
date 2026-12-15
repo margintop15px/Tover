@@ -41,7 +41,7 @@
     "/v2/product/info/stocks-by-warehouse/fbs" "/v1/analytics/stocks" "/v4/posting/fbs/list" "/v3/posting/fbs/get"
     "/v3/posting/fbo/list" "/v2/posting/fbo/get" "/v1/returns/list" "/v2/returns/rfbs/list" "/v2/returns/rfbs/get"
     "/v3/supply-order/list" "/v3/supply-order/get" "/v1/supply-order/bundle" "/v1/supply-order/act/product/get"
-    "/v1/removal/from-stock/list" "/v1/removal/from-supply/list"})
+    "/v1/removal/from-stock/list" "/v1/removal/from-supply/list" "/v1/cluster/list"})
 
 
 (def Env
@@ -812,6 +812,34 @@
 
 
 (defmethod step "warehouses" [_ env _ state] (seller-warehouses env state))
+
+
+(defn cluster-observations
+  "One cluster of `/v1/cluster/list` (board 41 · Observe Ozon clusters): the cluster as an `ozon-cluster`
+  warehouse, then every Ozon warehouse of its logistic clusters as an `fbo` warehouse that names it. [] without a
+  `macrolocal_cluster_id`, the id supplies and Tover know the cluster by."
+  {:malli/schema [:=> [:cat :any] [:vector observations/Observation]]}
+  [cluster]
+  (if-let [cluster-id (stated-id (get cluster "macrolocal_cluster_id"))]
+    (into [(warehouse-observation "ozon-cluster" cluster-id (get cluster "name"))]
+          (comp (mapcat #(get % "warehouses"))
+                (keep #(some-> (warehouse-observation "fbo" (get % "warehouse_id") (get % "name"))
+                               (assoc :cluster-source-id cluster-id)))
+                (distinct))
+          (get cluster "logistic_clusters"))
+    []))
+
+
+(defmethod step "clusters" [_ env _ state]
+  ;; One request lists every cluster. A warehouse two clusters list stays in the first, as Ozon orders them.
+  (let [{:keys [body]} (request! env "/v1/cluster/list" {:cluster_type "CLUSTER_TYPE_OZON"})
+        rows           (required (items body ["clusters"]))
+        observed       (reduce (fn [[out seen] o]
+                                 (let [k ((juxt :warehouse-type :source-id) o)]
+                                   (if (seen k) [out seen] [(conj out o) (conj seen k)])))
+                               [[] #{}]
+                               (mapcat cluster-observations rows))]
+    (page (first observed) state true)))
 
 
 (defn- by-last-id
