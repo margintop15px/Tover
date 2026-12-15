@@ -131,12 +131,16 @@
        (execute! context ::warehouses/link-warehouse-to-cluster (str "cluster-migration:link:" cluster)
                  {:connection-id connection-id :external-warehouse-id cluster :warehouse-id warehouse}))
      (when (seq transfers)
-       (let [ids     (vec (for [{:keys [from to lines]} transfers
-                                :let                    [entry-id (str "cluster-migration:" stamp ":" from "->" to)]]
-                            (do (execute! context ::entries/save-shared-inventory-entry (str "save-" entry-id)
-                                          {:workspace-id      workspace-id :entry-id entry-id :kind "transfer" :occurred-at at :reason note
-                                           :from-warehouse-id from :to-warehouse-id  to
-                                           :lines             (vec (map-indexed (fn [i l] (assoc l :line-id (str entry-id "/" i))) lines))})
+       ;; Ids name the move, not the run: a rerun after a failed acceptance takes over the drafts it left.
+       (let [pending (into {} (map (juxt :entry-id :revision)) (runtime/coeffect ::entries/pending context {}))
+             ids     (vec (for [{:keys [from to lines]} transfers
+                                :let                    [entry-id (str "cluster-migration:" connection-id ":" from "->" to)
+                                                         revision (pending entry-id)]]
+                            (do (execute! context ::entries/save-shared-inventory-entry (str "save-" entry-id "#" (or revision 0) "@" at)
+                                          (cond-> {:workspace-id workspace-id :entry-id  entry-id :kind            "transfer" :occurred-at at
+                                                   :reason       note :from-warehouse-id from     :to-warehouse-id to
+                                                   :lines        (vec (map-indexed (fn [i l] (assoc l :line-id (str entry-id "/" i))) lines))}
+                                            revision (assoc :expected-revision revision)))
                                 entry-id)))
              pending (into {} (map (juxt :entry-id :revision)) (runtime/coeffect ::entries/pending context {}))
              input   {:selection (mapv #(hash-map :entry-id % :revision (pending %)) ids) :order ids}

@@ -551,3 +551,28 @@
            (:to-warehouse-name (:entry (proposal facts (assoc supply :to-warehouse "c1:ozon-cluster:4007"))))))
     (is (= [{:line-id "c1:fbo-posting:F1/1" :stock-item-id "red" :quantity 1 :warehouse-name "Ozon · Санкт-Петербург и СЗО"}]
            (get-in (proposal facts spb-sale) [:entry :lines])))))
+
+
+(deftest a-supply-to-an-fbo-warehouse-in-no-cluster-misses-its-warehouse
+  (let [facts                   (update facts :external-warehouses merge (update spb-externals "c1:fbo:1020001" dissoc :cluster-id))
+        {:keys [entry missing]} (proposal facts (assoc supply :to-warehouse "c1:fbo:1020001"))]
+    (is (nil? (:to-warehouse-id entry)))
+    (is (some #{"warehouse"} missing))))
+
+
+(deftest a-legacy-linked-fbo-warehouse-resolves-until-its-cluster-is-linked
+  ;; How sales accepted before clusters existed are read back (corrections resolve with the links of that time).
+  (let [facts (-> facts
+                  (update :external-warehouses merge spb-externals)
+                  (assoc-in [:warehouse-mappings "c1:fbo:1020001"]
+                            {:external-warehouse-id "c1:fbo:1020001" :connection-id connection  :warehouse-type "fbo"
+                             :warehouse-id          "w-shushary"     :state         "confirmed"}))]
+    (is (= ["w-shushary"] (map :warehouse-id (get-in (proposal facts spb-sale) [:entry :lines]))))
+    (is (= ["w-spb"]
+           (map :warehouse-id
+                (get-in (proposal (assoc-in facts [:warehouse-mappings "c1:ozon-cluster:4007"]
+                                            {:external-warehouse-id "c1:ozon-cluster:4007" :connection-id connection
+                                             :warehouse-type        "ozon-cluster"         :warehouse-id  "w-spb"    :state "confirmed"})
+                                  spb-sale)
+                        [:entry :lines])))
+        "once the cluster is linked, the cluster")))

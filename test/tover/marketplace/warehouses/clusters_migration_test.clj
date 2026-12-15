@@ -3,9 +3,11 @@
   migration: the plan of the one-off migration, then the migration against a store."
   (:require
     [bel.runtime :as runtime]
+    [clojure.string :as str]
     [clojure.test :refer [deftest is testing use-fixtures]]
     [tover.catalogues.records :as records]
     [tover.inventory.acceptance.model :as acceptance]
+    [tover.inventory.entries.model :as entries]
     [tover.marketplace.moves-test :as moves-test]
     [tover.marketplace.operations-test :as ot]
     [tover.marketplace.provenance :as provenance]
@@ -135,14 +137,19 @@
                   :transfers [{:from "desen" :to "khor" :lines [{:stock-item-id "red" :quantity 3}]}]
                   :skipped   []}
                  (update (migration/migration-plan (migration/load-facts ctx ot/c)) :keep #(filterv (comp #{cluster} :cluster) %)))))
-        (testing "the migration renames and links Хоругвино and moves Десеновское's 3 red into it"
-          (is (= {:renamed 1 :linked 1 :transfers 1} (select-keys (migration/migrate! ctx ot/c {:at "2026-11-20T12:00:00Z"}) [:renamed :linked :transfers])))
+        (testing "a run that fails before accepting leaves drafts the next run takes over"
+          (with-redefs [acceptance/plan (fn [& _] (throw (ex-info "boom" {})))]
+            (is (thrown? Exception (migration/migrate! ctx ot/c {:at "2026-11-20T11:00:00Z"})))))
+        (testing "the rerun finds Хоругвино renamed and linked and moves Десеновское's 3 red into it"
+          (is (= {:renamed 0 :linked 0 :transfers 1} (select-keys (migration/migrate! ctx ot/c {:at "2026-11-20T12:00:00Z"}) [:renamed :linked :transfers])))
           (is (= "Ozon · Москва, МО и Дальние регионы"
                  (:name (some #(when (= "khor" (:warehouse-id %)) %) (records/all-records ctx :tover.catalogues.warehouses.model/warehouses :warehouse-id)))))
           (is (= ["khor" "confirmed"] ((juxt :warehouse-id :state) (get (runtime/coeffect ::warehouses/mappings ctx {}) cluster))))
           (is (= [10 0] [(balance "red" "khor") (balance "red" "desen")]))
           (is (= ["Перенос в кластер"]
                  (keep #(when (= "transfer" (:kind %)) (:reason %)) (:records (runtime/coeffect ::acceptance/history ctx {}))))))
+        (testing "and no migration draft is left behind"
+          (is (empty? (filter #(str/starts-with? (:entry-id %) "cluster-migration:") (runtime/coeffect ::entries/pending ctx {})))))
         (testing "a second run writes nothing"
           (is (= {:renamed 0 :linked 0 :transfers 0} (select-keys (migration/migrate! ctx ot/c {:at "2026-11-21T12:00:00Z"}) [:renamed :linked :transfers]))))
         (testing "a sale from Десеновское's Ozon warehouse is accepted into the cluster warehouse beside the old FBO links"

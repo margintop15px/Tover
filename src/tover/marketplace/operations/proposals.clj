@@ -191,7 +191,12 @@
   {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :string]]}
   [facts external-id]
   (if (and external-id (str/includes? external-id ":fbo:"))
-    (get-in facts [:external-warehouses external-id :cluster-id])
+    (let [cluster (get-in facts [:external-warehouses external-id :cluster-id])]
+      ;; Linked directly before clusters existed and its cluster not linked yet (or not at the time corrections read
+      ;; back): the old link still places it. The cluster migration links the cluster.
+      (if (and (not (confirmed-warehouse facts cluster)) (confirmed-warehouse facts external-id))
+        external-id
+        cluster))
     external-id))
 
 
@@ -514,7 +519,8 @@
                              (:warehouse-name to) (assoc :to-warehouse-name (:warehouse-name to))
                              (= "write-off" kind) (assoc :reason (if shortage? shortage-reason disposed-reason)))
                  :missing  (cond-> (missing-facts operation lines)
-                             (and supplied? (nil? origin)) (-> (concat ["warehouse"]) distinct vec))
+                             (or (and supplied? (nil? origin)) (and transfer? to-warehouse (nil? to)))
+                             (-> (concat ["warehouse"]) distinct vec))
                  :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
                                                   (mapcat :findings lines))))}
           prefilled (assoc :prefilled prefilled))))))

@@ -561,6 +561,15 @@
            (keep #(when (= ::sync/external-warehouse-expired (:type %)) (:data %)) (:events plan))))))
 
 
+(deftest the-warehouses-pass-leaves-clusters-alone
+  ;; Clusters come from the clusters domain, never from the warehouse lists.
+  (let [old  "2026-12-01T06:00:00Z"
+        row  {:external-warehouse-id (str c ":ozon-cluster:4007") :connection-id c :last-observed-at old :active true
+              :warehouse-type        "ozon-cluster"}
+        plan (record {:pass-rows {(:external-warehouse-id row) row}} {:domain "warehouses" :domain-finished true})]
+    (is (empty? (filter #(= ::sync/external-warehouse-expired (:type %)) (:events plan))))))
+
+
 (defn warehouse
   {:malli/schema [:=> [:cat :string :string [:maybe :string]] :map]}
   [type id name]

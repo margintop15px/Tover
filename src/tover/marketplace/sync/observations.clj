@@ -506,7 +506,7 @@
       (case domain
         "warehouses"
         (for [[id row] (sort rows)
-              :when    (and (not= "fbo" (:warehouse-type row)) (not (false? (:active row))) (unseen? (:last-observed-at row)))]
+              :when    (and (not (#{"fbo" "ozon-cluster"} (:warehouse-type row))) (not (false? (:active row))) (unseen? (:last-observed-at row)))]
           {:type ::sync/external-warehouse-expired :data {:external-warehouse-id id :active false}})
 
         ("products" "sku-aliases")
