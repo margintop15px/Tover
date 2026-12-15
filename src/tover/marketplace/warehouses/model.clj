@@ -129,8 +129,3 @@
              (records/all-records context ::sync/external-warehouses :external-warehouse-id))
     []))
 
-
-(defn fbo?
-  {:malli/schema [:=> [:cat [:maybe :string]] :boolean]}
-  [warehouse-type]
-  (= "fbo" warehouse-type))

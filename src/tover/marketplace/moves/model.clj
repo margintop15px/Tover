@@ -2,9 +2,10 @@
   "Board chapter 45 slices b and c · Stock differences and the detected moves they propose. Ozon reports no moves
   between its own warehouses, so they are found by comparing a finished `stock-by-warehouse` snapshot with Tover: plain arithmetic, no inference.
 
-  Per stock item with a confirmed product mapping and FBO warehouse with a confirmed warehouse mapping, difference =
-  Ozon's `present` − Tover's balance at the snapshot's observation time. Seller warehouses are not compared. An item
-  is compared only when every FBO warehouse holding it (by Ozon's figures or Tover's balance) is matched. An item
+  Per stock item with a confirmed product mapping and Ozon cluster with a confirmed warehouse mapping (board 45 ·
+  Compare stock per Ozon cluster), difference = Ozon's `present` summed over the cluster's warehouses − Tover's
+  balance at the snapshot's observation time. Seller warehouses and single Ozon warehouses are not compared. An
+  item is compared only when every Ozon warehouse holding it lies in a linked cluster. An item
   with an undecided operation of the connection is `waiting for operations`; `set aside` and `no effect` count as
   decided. So does an accepted operation whose source changed
   until its correction is decided: pending or still to be proposed, it waits; one that can never be proposed does
@@ -24,14 +25,14 @@
     [tover.inventory.entries.model :as entries]
     [tover.inventory.valuation :as valuation]
     [tover.marketplace.connections.model :as connections]
+    [tover.marketplace.moves.cluster-stock :as cluster-stock]
     [tover.marketplace.operations.corrections :as corrections]
     [tover.marketplace.operations.model :as operations]
     [tover.marketplace.operations.proposals :as proposals]
     [tover.marketplace.operations.steps :as steps]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
-    [tover.marketplace.sync.observations :as observations]
-    [tover.marketplace.warehouses.model :as warehouses])
+    [tover.marketplace.sync.observations :as observations])
   (:import
     [java.time Instant OffsetDateTime]
     [java.time.temporal ChronoUnit]))
@@ -59,21 +60,22 @@
 
 (def Facts
   "What the comparison reads of one connection. `passes` are the finished stock-by-warehouse passes, newest first
-  (`sync/finished-passes`); `figures` the warehouse stock figures they kept; `mappings` and `warehouse-mappings`
+  (`sync/finished-passes`); `cluster-figures` the rule's sums of their FBO figures per cluster warehouse
+  (`cluster-stock/rows`); `mappings` and `warehouse-mappings`
   the connection's product and warehouse mappings; `history` the accepted records and lines; `undecided` the stock
   items with an undecided operation; `balances`, optional, Tover's
   balances by run id ({run-id {[item warehouse] quantity}}), else read from `history` at each snapshot;
-  `figure-index`, optional, the figures by [run-id listing] (`indexed`)."
+  `cluster-index`, optional, the cluster figures by [run-id listing] (`indexed`)."
   [:map
    [:connection-id Ref]
    [:passes [:sequential :map]]
-   [:figures [:sequential :map]]
+   [:cluster-figures [:sequential cluster-stock/Row]]
    [:mappings [:map-of :string :map]]
    [:warehouse-mappings [:map-of :string :map]]
    [:history {:optional true} [:maybe [:map [:records [:sequential :map]] [:lines [:sequential :map]]]]]
    [:undecided {:optional true} [:set :string]]
    [:balances {:optional true} [:map-of :string :map]]
-   [:figure-index {:optional true} :map]])
+   [:cluster-index {:optional true} :map]])
 
 
 ;; Instants
@@ -156,31 +158,30 @@
   (or (get balances run-id) (balance-at history observed-at)))
 
 
+(declare indexed)
+
+
 (defn- item-rows
-  "The item's differences in one finished pass, by warehouse; nil when the item is not compared there."
+  "The item's differences in one finished pass, by cluster warehouse; nil when the item is not compared there. Ozon's
+  quantity is the rule's sum over the cluster's warehouses (`cluster-stock`); stock in an Ozon warehouse no linked
+  cluster holds keeps the item from being compared."
   {:malli/schema [:=> [:cat :map :map :string] [:maybe [:vector Difference]]]}
-  [{:keys [connection-id mappings warehouse-mappings figures] :as facts} {:keys [run-id asked] :as pass} item]
-  (let [listings (set (keep (fn [[id m]] (when (= item (:stock-item-id m)) id)) (confirmed mappings connection-id)))
-        places   (into {} (keep (fn [[id m]] (when (warehouses/fbo? (:warehouse-type m)) [id (:warehouse-id m)])))
-                       (confirmed warehouse-mappings connection-id))
-        stated   (filter #(= "fbo" (:fulfilment-type %))
-                         (if-let [index (:figure-index facts)]
-                           (mapcat #(get index [run-id %]) listings)
-                           (filter #(and (= run-id (:run-id %)) (listings (:external-product-id %))) figures)))
+  [{:keys [connection-id mappings warehouse-mappings] :as facts} {:keys [run-id asked] :as pass} item]
+  (let [listings (filterv asked (keep (fn [[id m]] (when (= item (:stock-item-id m)) id)) (confirmed mappings connection-id)))
+        index    (or (:cluster-index facts) (:cluster-index (indexed facts)))
+        stated   (mapcat #(get index [run-id %]) listings)
+        ozon     (reduce (fn [sums {:keys [warehouse-id present]}] (update sums warehouse-id (fnil + 0) present)) {} stated)
         tover    (tover-at facts pass)
-        held     (set (keep #(when (pos? (:present %)) (:external-warehouse-id %)) stated))
-        homes    (vec (sort (distinct (vals places))))
-        compared (filterv #(or (not (zero? (get tover [item %] 0)))
-                               (some (fn [[ext w]] (and (= w %) (held ext))) places))
-                          homes)]
-    (when (and (some asked listings)
-               (every? places held)
+        homes    (vec (sort (distinct (keep (fn [[_ m]] (when (= "ozon-cluster" (:warehouse-type m)) (:warehouse-id m)))
+                                            (confirmed warehouse-mappings connection-id)))))
+        compared (filterv #(or (not (zero? (get tover [item %] 0))) (pos? (get ozon % 0))) homes)]
+    (when (and (seq listings)
+               (not (pos? (get ozon nil 0)))
                (seq compared))
       (mapv (fn [warehouse]
-              (let [externals (keep (fn [[ext w]] (when (= w warehouse) ext)) places)
-                    ozon      (reduce + 0 (for [l listings e externals] (or (sync/stated-present pass stated l e) 0)))
-                    balance   (get tover [item warehouse] 0)]
-                {:stock-item-id item :warehouse-id warehouse :ozon ozon :tover balance :difference (- ozon balance)}))
+              (let [balance (get tover [item warehouse] 0)]
+                {:stock-item-id item :warehouse-id warehouse :ozon (get ozon warehouse 0) :tover balance
+                 :difference    (- (get ozon warehouse 0) balance)}))
             compared))))
 
 
@@ -245,10 +246,10 @@
 
 
 (defn indexed
-  "The facts with their figures indexed by run and listing, so each comparison reads only its own."
+  "The facts with the rule's rows indexed by run and listing, so each comparison reads only its own."
   {:malli/schema [:=> [:cat Facts] Facts]}
   [facts]
-  (assoc facts :figure-index (group-by (juxt :run-id :external-product-id) (:figures facts))))
+  (assoc facts :cluster-index (group-by (juxt :run-id :external-product-id) (:cluster-figures facts))))
 
 
 ;; Facts
@@ -313,7 +314,7 @@
                          :connection         (:connection operation-facts)
                          :pending            (:entries operation-facts)
                          :passes             passes
-                         :figures            (into [] (mapcat #(sync/stock-figures context connection-id (:run-id %))) passes)
+                         :cluster-figures    (cluster-stock/rows context connection-id (mapv :run-id passes))
                          :mappings           (:mappings operation-facts)
                          :warehouse-mappings (:warehouse-mappings operation-facts)
                          :undecided          (into (undecided operation-facts)

@@ -136,12 +136,8 @@
   ([repo base]
    (let [{:keys [ctx] :as setup} (base repo)]
      (seed-all! ctx (concat [[:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id "ozon-8" :name "Ozon 8" :status "active" :revision 1}]
-                             [:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id "ozon-9" :name "Ozon 9" :status "active" :revision 1}]
-                             ;; Stock is compared per mapped FBO warehouse until it is compared per cluster.
-                             [::warehouses/external-warehouse-mapped (warehouse-mapped hub-7 "fbo" "ozon-7")]
-                             [::warehouses/external-warehouse-mapped (warehouse-mapped hub-8 "fbo" "ozon-8")]
-                             [::warehouses/external-warehouse-mapped (warehouse-mapped hub-9 "fbo" "ozon-9")]]
-                            ;; Operations place FBO stock in its cluster: hubs 8 and 9 each lie in their own.
+                             [:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id "ozon-9" :name "Ozon 9" :status "active" :revision 1}]]
+                            ;; Board 45: FBO stock lives in its cluster; hubs 8 and 9 each lie in their own.
                             (for [[hub n] [[hub-8 "8"] [hub-9 "9"]]
                                   :let    [cluster (str c ":ozon-cluster:" n)]
                                   event   [[::sync/external-warehouse-observed (@#'operations-test/external-warehouse hub "fbo" (str "Hub " n))]
@@ -284,6 +280,48 @@
           (is (nil? (item (differences) "blue"))))))))
 
 
+(deftest a-move-inside-a-cluster-proposes-nothing
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx pass! differences]} (setup! repo)
+            hub-10 (str c ":fbo:10")]
+        (seed-all! ctx [[::sync/external-warehouse-observed (@#'operations-test/external-warehouse hub-10 "fbo" "Hub 10")]
+                        [::sync/external-warehouse-clustered {:external-warehouse-id hub-10 :cluster-id operations-test/hub-cluster}]])
+        (testing "Given Ozon moves 6 red from hub 7 to hub 10, both in cluster 7"
+          (pass! "D1" (day 21) equal)
+          (pass! "D2" (day 22) (assoc equal ["100" hub-7] 4 ["100" hub-10] 6))
+          (testing "then Ozon 7 still holds 10 and nothing moved"
+            (let [red (item (differences) "red")]
+              (is (= [["ozon-7" 10 10 0] ["ozon-8" 10 10 0]] (rows red)))
+              (is (= "equal" (:state red))))))))))
+
+
+(deftest stock-in-no-linked-cluster-blocks-the-item
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx pass! differences]} (setup! repo)
+            stray (str c ":fbo:4040")]
+        (testing "Given Ozon holds 2 red in a warehouse of cluster 4039, which is not linked"
+          (seed-all! ctx [[::sync/external-warehouse-observed (@#'operations-test/external-warehouse stray "fbo" "Hub 4040")]
+                          [::sync/external-warehouse-clustered {:external-warehouse-id stray :cluster-id (str c ":ozon-cluster:4039")}]])
+          (pass! "D1" (day 21) (assoc equal ["100" stray] 2))
+          (is (nil? (item (differences) "red")) "red is not compared"))))))
+
+
+(deftest an-individual-ozon-warehouse-is-not-compared
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx pass! differences]} (setup! repo)]
+        (testing "Given Tover warehouse Ozon 9 is linked only to Ozon warehouse 99, not to a cluster"
+          (seed-all! ctx [[::warehouses/warehouse-mapping-changed
+                           (assoc (warehouse-mapped (str c ":ozon-cluster:9") "ozon-cluster" "ozon-9")
+                                  :mapping-revision-id (warehouses/revision-id (str c ":ozon-cluster:9") 2) :mapping-revision 2
+                                  :change "changed" :state "removed" :previous-warehouse-id "ozon-9")]
+                          [::warehouses/external-warehouse-mapped (warehouse-mapped (str c ":fbo:99") "fbo" "ozon-9")]])
+          (pass! "D1" (day 21) equal)
+          (is (= ["ozon-7" "ozon-8"] (map :warehouse-id (:rows (item (differences) "red"))))))))))
+
+
 (deftest seller-warehouses-not-compared
   (support/with-store
     (fn [repo _]
@@ -421,7 +459,7 @@
                 (is (contains? kept ["other" "O1" "warehouse-stock"]) "another connection")
                 (is (every? #(contains? kept [c % "warehouse-stock"]) (conj passes "N")) "the retained passes")))
             (testing "and the comparison reads only the retained passes' figures"
-              (is (= (set (conj passes "N")) (set (map :run-id (:figures (moves/load-facts ctx c)))))))))))))
+              (is (= (set (conj passes "N")) (set (map :run-id (:cluster-figures (moves/load-facts ctx c)))))))))))))
 
 
 ;; Accepted operations whose source changed (plan 5 task 1)
