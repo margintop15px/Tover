@@ -137,8 +137,18 @@
    (let [{:keys [ctx] :as setup} (base repo)]
      (seed-all! ctx (concat [[:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id "ozon-8" :name "Ozon 8" :status "active" :revision 1}]
                              [:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id "ozon-9" :name "Ozon 9" :status "active" :revision 1}]
+                             ;; Stock is compared per mapped FBO warehouse until it is compared per cluster.
+                             [::warehouses/external-warehouse-mapped (warehouse-mapped hub-7 "fbo" "ozon-7")]
                              [::warehouses/external-warehouse-mapped (warehouse-mapped hub-8 "fbo" "ozon-8")]
                              [::warehouses/external-warehouse-mapped (warehouse-mapped hub-9 "fbo" "ozon-9")]]
+                            ;; Operations place FBO stock in its cluster: hubs 8 and 9 each lie in their own.
+                            (for [[hub n] [[hub-8 "8"] [hub-9 "9"]]
+                                  :let    [cluster (str c ":ozon-cluster:" n)]
+                                  event   [[::sync/external-warehouse-observed (@#'operations-test/external-warehouse hub "fbo" (str "Hub " n))]
+                                           [::sync/external-warehouse-observed (@#'operations-test/external-warehouse cluster "ozon-cluster" (str "Cluster " n))]
+                                           [::sync/external-warehouse-clustered {:external-warehouse-id hub :cluster-id cluster}]
+                                           [::warehouses/external-warehouse-mapped (warehouse-mapped cluster "ozon-cluster" (str "ozon-" n))]]]
+                              event)
                             (opening "red" "ozon-8")))
      (assoc setup
             :pass! (fn [run-id at stated] (seed-all! ctx (pass-events c run-id at stated)))

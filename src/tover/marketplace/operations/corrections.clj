@@ -173,7 +173,7 @@
                      (at (provenance/reflected-revision row)))
         related    (sync/load-rows context ::sync/source-operations
                                    (vec (distinct (keep :related-operation [operation accepted discarded]))))
-        resolving  (-> (select-keys shared [:products :currency])
+        resolving  (-> (select-keys shared [:products :currency :external-warehouses])
                        (assoc :mappings (merge (:mappings shared) (when acceptance (accepted-mappings context acceptance)))
                               :warehouse-mappings (warehouses-at shared (instant (:accepted-at acceptance)))
                               :operations related))]

@@ -212,17 +212,18 @@
       (let [related     (sync/load-rows context ::sync/source-operations (vec (keep :related-operation operations)))
             connection? (set (map :connection-id operations))
             listings    (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %})) (sort connection?))
-            facts       {:products listings :operations (merge related (by-source operations))}
+            externals   (into {} (mapcat #(external-warehouses context {:connection-id %})) (sort connection?))
+            facts       {:products listings :operations (merge related (by-source operations)) :external-warehouses externals}
             lines       (into {} (for [{:keys [source-operation-id] :as operation} operations
                                        [line-key link] (proposals/line-links facts operation)]
                                    [(str source-operation-id "/" line-key) link]))
             moves       (into {} (for [{:keys [source-operation-id from-warehouse to-warehouse]} operations]
                                    [(provenance/import-entry-id source-operation-id)
-                                    (into {} (remove (comp nil? val)) {:from from-warehouse :to to-warehouse})]))
+                                    (into {} (remove (comp nil? val)) {:from (proposals/cluster-of facts from-warehouse)
+                                                                       :to   (proposals/cluster-of facts to-warehouse)})]))
             used        (set (keep :external-product-id (vals lines)))
             definitions (filterv (comp connection? :connection-id)
-                                 (records/all-records context ::sync/field-definitions :field-definition-id))
-            externals   (vec (distinct (concat (keep :external-warehouse-id (vals lines)) (mapcat vals (vals moves)))))]
+                                 (records/all-records context ::sync/field-definitions :field-definition-id))]
         {:lines               lines
          :entries             moves
          :listings            (into {} (for [{:keys [external-product-id connection-id revision] :as listing} listings
@@ -232,7 +233,7 @@
                                            :basis         (candidates/identity-basis
                                                             listing (filterv #(= connection-id (:connection-id %)) definitions) nil)}]))
          :product-mappings    (sync/load-rows context ::products/product-mappings (vec used))
-         :external-warehouses (sync/load-rows context ::sync/external-warehouses externals)
+         :external-warehouses externals
          :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context {})}))))
 
 

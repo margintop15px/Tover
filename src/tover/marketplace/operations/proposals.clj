@@ -174,21 +174,33 @@
 
 
 (defn- warehouse-name
-  "The Ozon warehouse's name, else its source id."
+  "The Ozon warehouse's name, else its source id; a cluster's is `Ozon · <name>`."
   {:malli/schema [:=> [:cat :map :string] :string]}
   [facts external-id]
-  (let [observed (get-in facts [:external-warehouses external-id])]
-    (or (some-> (:name observed) str/trim not-empty)
-        (some-> (:source-id observed) str not-empty)
-        (some-> (get-in facts [:warehouse-mappings external-id :name]) str/trim not-empty)
-        (last (str/split external-id #":")))))
+  (let [observed (get-in facts [:external-warehouses external-id])
+        name     (or (some-> (:name observed) str/trim not-empty)
+                     (some-> (:source-id observed) str not-empty)
+                     (some-> (get-in facts [:warehouse-mappings external-id :name]) str/trim not-empty)
+                     (last (str/split external-id #":")))]
+    (if (str/includes? external-id ":ozon-cluster:") (str "Ozon · " name) name)))
+
+
+(defn cluster-of
+  "Board 45 · Place Ozon operations in clusters: Ozon FBO stock lives in its cluster. An `fbo` warehouse's cluster
+  (nil when no cluster lists it); any other external warehouse is itself."
+  {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :string]]}
+  [facts external-id]
+  (if (and external-id (str/includes? external-id ":fbo:"))
+    (get-in facts [:external-warehouses external-id :cluster-id])
+    external-id))
 
 
 (defn- warehouse
-  "`{:warehouse-id}` for a confirmed external warehouse, else `{:warehouse-name}`; nil without one."
+  "`{:warehouse-id}` for a confirmed external warehouse, else `{:warehouse-name}`; nil without one. An FBO warehouse
+  is its cluster."
   {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
   [facts external-id]
-  (when external-id
+  (when-let [external-id (cluster-of facts external-id)]
     (if-let [id (confirmed-warehouse facts external-id)]
       {:warehouse-id id}
       {:warehouse-name (warehouse-name facts external-id)})))
@@ -352,8 +364,12 @@
                   item       (or mapped (candidate facts listing))
                   warehouse  (line-warehouse facts operation line)
                   price      (when (#{"sale" "customer-return"} kind) (unit-price facts line))
-                  findings   (when mapped (guard-findings facts listing mapping))]
+                  findings   (when mapped (guard-findings facts listing mapping))
+                  stated     (or (:warehouse line) (:from-warehouse operation))]
               (cond-> (merge {:line-key line-key} warehouse)
+                (and (nil? warehouse) stated (str/includes? stated ":fbo:")
+                     (not (#{"return" "rfbs-return" "supply" "supply-shortage" "removal"} (:kind operation))))
+                (assoc :unclustered true)
                 listing-id (assoc :external-product-id listing-id)
                 mapping (assoc :mapping mapping)
                 item (assoc :stock-item-id item)
@@ -369,12 +385,13 @@
   entry's), an rFBS return, or an FBO return received by the seller; a disposal's is the removal's warehouse."
   {:malli/schema [:=> [:cat :map :map :map] [:maybe :string]]}
   [facts {:keys [kind return-schema related-operation from-warehouse] :as operation} line]
-  (case kind
-    "return" (when-not (and (= "fbo" return-schema) (received-by-seller? operation))
-               (get-in facts [:operations related-operation :from-warehouse]))
-    ("rfbs-return" "supply") nil
-    "removal" (when (:disposed operation) from-warehouse)
-    (or (:warehouse line) from-warehouse)))
+  (cluster-of facts
+              (case kind
+                "return" (when-not (and (= "fbo" return-schema) (received-by-seller? operation))
+                           (get-in facts [:operations related-operation :from-warehouse]))
+                ("rfbs-return" "supply") nil
+                "removal" (when (:disposed operation) from-warehouse)
+                (or (:warehouse line) from-warehouse))))
 
 
 (defn line-links
@@ -402,7 +419,9 @@
     (vec (distinct (cond->> (concat stated (when (some (comp nil? :quantity) lines) ["line quantity"]))
                      (and returned (every? placed? lines)) (remove #{"receiving warehouse"})
                      (and returned (not-every? placed? lines) (not (some #{"receiving warehouse"} stated)))
-                     (#(concat % ["receiving warehouse"])))))))
+                     (#(concat % ["receiving warehouse"]))
+                     ;; Board 45: an FBO warehouse no cluster lists places nothing.
+                     (and (not returned) (some :unclustered lines)) (#(concat % ["warehouse"])))))))
 
 
 (def ^:private line-keys

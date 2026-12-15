@@ -364,6 +364,11 @@
          (assoc line :external external :target warehouse-id))))
 
 
+(def ^:private exclusive?
+  "Board 43/45: a Tover warehouse an Ozon warehouse or cluster is linked to is linked to no other."
+  #{"fbo" "ozon-cluster"})
+
+
 (defn- fbo-taken
   "Chapter 43's rule: a Tover warehouse mapped from an FBO warehouse is mapped from no other external warehouse.
   Each line whose new link would break it, over the confirmed mappings of every connection and the selection."
@@ -380,7 +385,7 @@
     (for [{:keys [entry-id line-id external target]} fresh
           :let [id (:external-warehouse-id external)
                 others (remove #(= id (:external-warehouse-id %)) (get users target))]
-          :when (and (seq others) (or (= "fbo" (:warehouse-type external)) (some #(= "fbo" (:warehouse-type %)) others)))]
+          :when (and (seq others) (or (exclusive? (:warehouse-type external)) (some (comp exclusive? :warehouse-type) others)))]
       {:entry-id entry-id :line-id line-id :code :fbo-warehouse-taken :warehouse-id target})))
 
 

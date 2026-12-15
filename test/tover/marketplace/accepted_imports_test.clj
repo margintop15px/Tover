@@ -433,26 +433,37 @@
           (is (= 2 (count (filter #(= item (:stock-item-id %)) lines))) "both lines name the one item"))))))
 
 
-(deftest two-rows-one-warehouse-one-warehouse
+(defn- spb!
+  "Cluster 4007 `name` and Ozon warehouse 8 in it, observed."
+  {:malli/schema [:=> [:cat :map :string] :string]}
+  [ctx name]
+  (let [cluster (str c ":ozon-cluster:4007")]
+    (seed! ctx ::sync/external-warehouse-observed (external-warehouse "ozon-cluster" "4007" name))
+    (seed! ctx ::sync/external-warehouse-observed (external-warehouse "fbo" "8" "СПБ_ШУШАРЫ_РФЦ"))
+    (seed! ctx ::sync/external-warehouse-clustered {:external-warehouse-id (str c ":fbo:8") :cluster-id cluster})
+    cluster))
+
+
+(deftest accepting-a-supply-creates-the-cluster-warehouse
   (support/with-store
     (fn [repo _]
       (let [{:keys [ctx intake!]} (setup! repo)
-            fbo                   (str c ":fbo:8")
+            cluster               (spb! ctx "Санкт-Петербург и СЗО")
             sold                  (str c ":fbo-posting:F1")
             moved                 (str c ":supply:S1")]
-        (testing "Given an FBO sale from Ozon 8 and a supply from the seller warehouse to Ozon 8, both unmapped"
-          (seed! ctx ::sync/external-warehouse-observed (external-warehouse "fbo" "8" "Ozon 8"))
-          (seed! ctx ::sync/source-operation-observed (op "fbo-posting" "F1" :from-warehouse fbo :lines (@#'ot/lines "100" "1")))
-          (seed! ctx ::sync/source-operation-observed (op "supply" "S1" :status "completed" :from-warehouse (str c ":fbs:3") :to-warehouse fbo
+        (testing "Given an FBO sale from Ozon 8 and a supply from the seller warehouse to its cluster, both unmapped"
+          (seed! ctx ::sync/source-operation-observed (op "fbo-posting" "F1" :from-warehouse (str c ":fbo:8") :lines (@#'ot/lines "100" "1")))
+          (seed! ctx ::sync/source-operation-observed (op "supply" "S1" :status "completed" :from-warehouse (str c ":fbs:3") :to-warehouse cluster
                                                           :occurred-at "2026-11-09T09:00:00Z" :lines (@#'ot/lines "100" "2")))
           (intake!)
-          (is (= "Ozon 8" (:warehouse-name (pending-line ctx sold))))
-          (is (= "Ozon 8" (:to-warehouse-name (pending-entry ctx moved)))))
-        (let [events (accept! ctx "acc-ozon-8" sold moved)
+          (is (= "Ozon · Санкт-Петербург и СЗО" (:warehouse-name (pending-line ctx sold))))
+          (is (= "Ozon · Санкт-Петербург и СЗО" (:to-warehouse-name (pending-entry ctx moved)))))
+        (let [events (accept! ctx "acc-spb" sold moved)
               store  (str "warehouse:" sold "/1")]
-          (testing "accepting both registers one warehouse and maps Ozon 8 once"
-            (is (= [store] (map (comp :warehouse-id :data) (of-type events :tover.catalogues.warehouses.model/warehouse-registered))))
-            (is (= [[fbo store "fbo"]]
+          (testing "accepting both registers one warehouse and maps the cluster once, no Ozon warehouse"
+            (is (= [["Ozon · Санкт-Петербург и СЗО" store]]
+                   (map (comp (juxt :name :warehouse-id) :data) (of-type events :tover.catalogues.warehouses.model/warehouse-registered))))
+            (is (= [[cluster store "ozon-cluster"]]
                    (map (comp (juxt :external-warehouse-id :warehouse-id :warehouse-type) :data)
                         (of-type events :tover.marketplace.warehouses.model/external-warehouse-mapped))))))))))
 
@@ -470,20 +481,20 @@
           (is (empty? registrations) "no duplicate product or item"))))))
 
 
-(deftest fbo-warehouse-taken
+(deftest two-clusters-cannot-share-a-tover-warehouse
   (support/with-store
     (fn [repo _]
       (let [{:keys [ctx intake!]} (setup! repo)
             sold                  (str c ":fbo-posting:F1")]
-        (testing "Given FBO warehouse 8 named like Ozon 7, which FBO warehouse 7 is mapped to"
-          (seed! ctx ::sync/external-warehouse-observed (external-warehouse "fbo" "8" "Ozon 7"))
+        (testing "Given cluster 4007 named like Ozon 7's cluster, whose Tover warehouse is `Ozon · 7`"
+          (seed! ctx :tover.catalogues.warehouses.model/warehouse-updated {:warehouse-id "ozon-7" :name "Ozon · 7" :status "active" :revision 2})
+          (spb! ctx "7")
           (seed! ctx ::sync/source-operation-observed (op "fbo-posting" "F1" :from-warehouse (str c ":fbo:8") :lines (@#'ot/lines "100" "1")))
           (intake!))
-        (testing "the review refuses to map a second FBO warehouse to it"
+        (testing "the review refuses to map a second cluster to it"
           (is (= [{:entry-id (provenance/import-entry-id sold) :line-id (str sold "/1") :code :fbo-warehouse-taken :warehouse-id "ozon-7"}]
                  (filterv #(= :fbo-warehouse-taken (:code %)) (:problems (review-of ctx sold)))))
           (is (= [:validation "Already used for another Ozon warehouse."] (acceptance/rejection :fbo-warehouse-taken))))))))
-
 
 
 (deftest disposal-from-a-mapped-warehouse-keeps-its-mapping

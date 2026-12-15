@@ -8,6 +8,7 @@
     [bel.core-test :as bel-test]
     [bel.runtime :as runtime]
     [bel.store :as store]
+    [clojure.string :as str]
     [clojure.test :refer [deftest is testing use-fixtures]]
     [tover.catalogues.categories.model]
     [tover.catalogues.products.model]
@@ -53,6 +54,7 @@
 (def at "2026-11-20T10:00:00Z")
 (def seller (str c ":fbs:3"))
 (def hub (str c ":fbo:7"))
+(def hub-cluster (str c ":ozon-cluster:7"))
 
 
 (defn- seed-all!
@@ -120,6 +122,14 @@
   [external type warehouse]
   {:external-warehouse-id external :mapping-revision-id (warehouses/revision-id external 1) :connection-id c :warehouse-type type
    :mapping-revision      1        :changed-by          (str member) :changed-at at :change "mapped" :warehouse-id warehouse :state "confirmed"})
+
+
+(defn- external-warehouse
+  {:malli/schema [:=> [:cat :string :string :string] :map]}
+  [id type name]
+  {:external-warehouse-id id :entity-id id :connection-id c :source-id (last (str/split id #":")) :revision 1
+   :payload-hash          (apply str (repeat 64 "e")) :adapter-version "test" :observed-at    at   :last-observed-at at
+   :source-revision-id    (str id "#1")               :name            name   :warehouse-type type :active           true :facts (observations/write-json {})})
 
 
 (defn- opening
@@ -223,7 +233,11 @@
                         :source-revision-id    (str seller "#1")            :name            "Seller 3" :warehouse-type "fbs" :active           true
                         :facts                 (observations/write-json {})}]
                       [::warehouses/external-warehouse-mapped (warehouse-mapped seller "fbs" "home")]
-                      [::warehouses/external-warehouse-mapped (warehouse-mapped hub "fbo" "ozon-7")]]
+                      ;; Board 45: FBO stock lives in its cluster; the hub lies in cluster 7, which is Ozon 7.
+                      [::sync/external-warehouse-observed (external-warehouse hub "fbo" "Hub 7")]
+                      [::sync/external-warehouse-observed (external-warehouse hub-cluster "ozon-cluster" "Cluster 7")]
+                      [::sync/external-warehouse-clustered {:external-warehouse-id hub :cluster-id hub-cluster}]
+                      [::warehouses/external-warehouse-mapped (warehouse-mapped hub-cluster "ozon-cluster" "ozon-7")]]
                      (opening "red" "home") (opening "blue" "home") (opening "red" "ozon-7")))
     (map-listing! ctx (str c ":100") "red")
     (map-listing! ctx (str c ":200") "blue")
@@ -594,19 +608,36 @@
             (is (= 2 (:revision (pending id))))))))))
 
 
+(deftest a-pending-sale-is-re-proposed-with-its-cluster
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! pending entry-of]} (setup! repo)
+            id (entry-of "P1")
+            store (str c ":fbo:9")
+            cluster (str c ":ozon-cluster:4007")]
+        (seed! ctx ::sync/external-warehouse-observed (external-warehouse store "fbo" "ХОРУГВИНО_РФЦ"))
+        (observe! (operation "P1" 1 :from-warehouse store))
+        (is (= 1 (intake!)))
+        (is (= [nil] (map :warehouse-name (:lines (pending id)))) "no cluster lists it yet")
+        (seed-all! ctx [[::sync/external-warehouse-observed (external-warehouse cluster "ozon-cluster" "Москва, МО и Дальние регионы")]
+                        [::sync/external-warehouse-clustered {:external-warehouse-id store :cluster-id cluster}]])
+        (is (= 1 (intake!)))
+        (is (= ["Ozon · Москва, МО и Дальние регионы"] (map :warehouse-name (:lines (pending id)))))))))
+
+
 (deftest warehouse-observed-later-renames-the-unedited-entry
   (support/with-store
     (fn [repo _]
       (let [{:keys [ctx observe! intake! pending entry-of]} (setup! repo)
             id (entry-of "P1")
-            store (str c ":fbo:9")]
+            store (str c ":fbs:9")]
         (observe! (operation "P1" 1 :from-warehouse store))
         (is (= 1 (intake!)))
         (is (= ["9"] (map :warehouse-name (:lines (pending id)))) "the source id first")
         (seed! ctx ::sync/external-warehouse-observed
                {:external-warehouse-id store :entity-id store :connection-id c :source-id "9" :revision 1
                 :payload-hash          (apply str (repeat 64 "c"))  :adapter-version "test"      :observed-at    at    :last-observed-at at
-                :source-revision-id    (str store "#1")             :name            "Хоругвино" :warehouse-type "fbo" :active           true
+                :source-revision-id    (str store "#1")             :name            "Хоругвино" :warehouse-type "fbs" :active           true
                 :facts                 (observations/write-json {})})
         (is (= 1 (intake!)))
         (is (= ["Хоругвино"] (map :warehouse-name (:lines (pending id)))))

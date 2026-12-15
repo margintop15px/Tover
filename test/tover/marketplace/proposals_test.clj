@@ -34,7 +34,7 @@
 
 (def warehouse-mappings
   {"c1:fbs:3"           {:external-warehouse-id "c1:fbs:3" :connection-id connection :warehouse-type "fbs" :warehouse-id "home" :state "confirmed"}
-   "c1:fbo:7"           {:external-warehouse-id "c1:fbo:7" :connection-id connection :warehouse-type "fbo" :warehouse-id "ozon-7" :state "confirmed"}
+   "c1:ozon-cluster:7"  {:external-warehouse-id "c1:ozon-cluster:7" :connection-id connection :warehouse-type "ozon-cluster" :warehouse-id "ozon-7" :state "confirmed"}
    "c1:supply-origin:9" {:external-warehouse-id "c1:supply-origin:9" :connection-id connection :warehouse-type "supply-origin" :warehouse-id "home" :state "confirmed"}})
 
 
@@ -56,12 +56,15 @@
 
 
 (def facts
-  {:connection         {:connection-id connection}
-   :products           listings
-   :mappings           mappings
-   :warehouse-mappings warehouse-mappings
-   :operations         operations
-   :currency           "RUB"})
+  {:connection          {:connection-id connection}
+   :products            listings
+   :mappings            mappings
+   :warehouse-mappings  warehouse-mappings
+   ;; Ozon FBO warehouse 7 lies in cluster 7, which Tover holds as ozon-7.
+   :external-warehouses {"c1:fbo:7" {:external-warehouse-id "c1:fbo:7"          :connection-id connection :source-id "7" :warehouse-type "fbo"
+                                     :cluster-id            "c1:ozon-cluster:7"}}
+   :operations          operations
+   :currency            "RUB"})
 
 
 (defn- proposal
@@ -372,9 +375,9 @@
 
 
 (deftest unmapped-warehouse-proposes-name
-  (let [facts (assoc facts :external-warehouses {"c1:fbo:9" {:external-warehouse-id "c1:fbo:9"  :connection-id  connection :source-id "9"
-                                                             :name                  "Хоругвино" :warehouse-type "fbo"}})
-        op    (assoc fbo-posting :from-warehouse "c1:fbo:9")]
+  (let [facts (assoc facts :external-warehouses {"c1:fbs:9" {:external-warehouse-id "c1:fbs:9"  :connection-id  connection :source-id "9"
+                                                             :name                  "Хоругвино" :warehouse-type "fbs"}})
+        op    (assoc fbo-posting :from-warehouse "c1:fbs:9")]
     (is (= [{:line-id "c1:fbo-posting:F1/1" :stock-item-id "red" :quantity 1 :warehouse-name "Хоругвино"}]
            (get-in (proposal facts op) [:entry :lines])))))
 
@@ -506,3 +509,45 @@
     (is (nil? (proposals/shortage-operation (assoc supply :lines (supply-lines [["100" 25 26]])))) "a surplus: none")
     (is (nil? (proposals/shortage-operation (assoc short-supply :status "IN_TRANSIT"))) "not completed: none")
     (is (= ["c1:supply:S1" "c1:supply:S1/shortage"] (sort (keys (proposals/with-shortages {"c1:supply:S1" short-supply})))))))
+
+
+;; Board 45 · Place Ozon operations in clusters
+
+
+(def spb-externals
+  {"c1:ozon-cluster:4007" {:external-warehouse-id "c1:ozon-cluster:4007"  :connection-id  connection     :source-id "4007"
+                           :name                  "Санкт-Петербург и СЗО" :warehouse-type "ozon-cluster"}
+   "c1:fbo:1020001"       {:external-warehouse-id "c1:fbo:1020001" :connection-id  connection :source-id  "1020001"
+                           :name                  "СПБ_ШУШАРЫ_РФЦ" :warehouse-type "fbo"      :cluster-id "c1:ozon-cluster:4007"}})
+
+
+(def spb-sale (assoc fbo-posting :from-warehouse "c1:fbo:1020001"))
+
+
+(deftest an-fbo-sale-leaves-from-its-cluster
+  (let [facts (-> facts
+                  (update :external-warehouses merge spb-externals)
+                  (assoc-in [:warehouse-mappings "c1:ozon-cluster:4007"]
+                            {:external-warehouse-id "c1:ozon-cluster:4007" :connection-id connection  :warehouse-type "ozon-cluster"
+                             :warehouse-id          "w-spb"                :state         "confirmed"}))]
+    (is (= "c1:ozon-cluster:4007" (proposals/cluster-of facts "c1:fbo:1020001")))
+    (is (= [{:line-id "c1:fbo-posting:F1/1" :stock-item-id "red" :quantity 1 :warehouse-id "w-spb"}]
+           (get-in (proposal facts spb-sale) [:entry :lines])))
+    (is (= {"1" {:external-product-id "c1:mug-red" :external-warehouse-id "c1:ozon-cluster:4007"}}
+           (proposals/line-links facts spb-sale))
+        "acceptance links the cluster, never the warehouse")))
+
+
+(deftest an-fbo-warehouse-in-no-cluster-is-missing
+  (let [facts                   (update facts :external-warehouses merge (update spb-externals "c1:fbo:1020001" dissoc :cluster-id))
+        {:keys [entry missing]} (proposal facts spb-sale)]
+    (is (= [{:line-id "c1:fbo-posting:F1/1" :stock-item-id "red" :quantity 1}] (:lines entry)))
+    (is (some #{"warehouse"} missing))))
+
+
+(deftest an-unmapped-cluster-suggests-a-new-ozon-warehouse
+  (let [facts (update facts :external-warehouses merge spb-externals)]
+    (is (= "Ozon · Санкт-Петербург и СЗО"
+           (:to-warehouse-name (:entry (proposal facts (assoc supply :to-warehouse "c1:ozon-cluster:4007"))))))
+    (is (= [{:line-id "c1:fbo-posting:F1/1" :stock-item-id "red" :quantity 1 :warehouse-name "Ozon · Санкт-Петербург и СЗО"}]
+           (get-in (proposal facts spb-sale) [:entry :lines])))))
