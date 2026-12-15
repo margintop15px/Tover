@@ -91,6 +91,27 @@ ROLES
   stop) "${compose[@]}" stop --timeout 30 ;;
   status) "${compose[@]}" ps ;;
   logs) "${compose[@]}" logs --tail=100 "${@:2}" ;;
+  cluster-migration)
+    # One-off move of accepted Ozon stock into cluster warehouses (deployment/README.md).
+    action=${2:-} workspace=${3:-} member=${4:-} connection=${5:-}
+    uuid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+    [[ "$action" =~ ^(plan|migrate)$ && "$workspace" =~ $uuid && "$member" =~ $uuid && -n "$connection" ]] || {
+      printf 'Usage: %s cluster-migration plan|migrate WORKSPACE-ID MEMBER-ID CONNECTION-ID\n' "$0" >&2; exit 2;
+    }
+    check
+    # The app's own role confirms a membership only for a live web session; the operator's role reads it directly.
+    membership=$("${compose[@]}" exec -T db psql -X -At -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+      "SELECT status FROM public.memberships WHERE workspace_id = '$workspace' AND user_id = '$member'")
+    [[ "$membership" = active ]] || { printf 'The member is not active in this workspace.\n' >&2; exit 1; }
+    # The inventory store admits one process: the app stays down while the migration holds it.
+    trap '"${compose[@]}" start --wait --wait-timeout 240 app >/dev/null' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    "${compose[@]}" stop --timeout 30 app
+    runtime_compose run --rm --no-deps -T --entrypoint sh app -c \
+      'exec java --enable-native-access=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED -cp "$(cat /app/classpath)" clojure.main -m tover.ops.cluster-migration "$@"' \
+      cluster-migration "$action" "$workspace" "$member" "$connection"
+    ;;
   backup)
     destination=${2:?Usage: production.sh backup /absolute/new-backup-directory}
     [[ "$destination" = /* && ! -e "$destination" ]] || { printf 'Backup needs a new absolute directory.\n' >&2; exit 1; }
@@ -198,5 +219,5 @@ VERIFY
     runtime_compose run --rm --no-deps --user 0 --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint sh app -c 'chown -R 10001:10001 /var/lib/tover'
     printf 'Restored into new project %s; services remain stopped. Configure its origin/SMTP before starting it.\n' "$target"
     ;;
-  *) printf 'Usage: %s init|check|load-images|build|install-fresh|install|migrate|up|stop|status|logs|backup DIR|restore-new DIR PROJECT\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s init|check|load-images|build|install-fresh|install|migrate|up|stop|status|logs|cluster-migration ACTION WORKSPACE MEMBER CONNECTION|backup DIR|restore-new DIR PROJECT\n' "$0" >&2; exit 2 ;;
 esac

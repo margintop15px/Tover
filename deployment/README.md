@@ -78,13 +78,16 @@ The `v0.2.0` deployment skipped an additional pre-deploy backup at the user's re
 Ozon FBO stock now lives in cluster warehouses. Stock accepted earlier sits in warehouses mapped from single Ozon warehouses; `tover.marketplace.warehouses.clusters-migration` moves it once per connection. It never rewrites accepted records.
 
 1. Deploy, then let one sync finish. Check that the connection's `fbo` external warehouses carry `cluster-id`.
-2. In a REPL attached to the release's stores, as a member of the workspace (`ctx` = `{:bel/system system :workspace-id <uuid> :user-id <member uuid>}`), print the dry run and review it with the workspace:
-   ```clojure
-   (require '[tover.marketplace.warehouses.clusters-migration :as m])
-   (m/migration-plan (m/load-facts ctx "<connection-id>"))
+2. On the server, print the dry run and review it with the workspace. The app is down while the command holds the store, about a minute:
+   ```sh
+   export TOVER_ENV_FILE=/etc/tover/app-v3.env
+   cd /srv/tover
+   deployment/production/production.sh cluster-migration plan WORKSPACE-ID MEMBER-ID CONNECTION-ID
    ```
    `:keep` names the warehouse each cluster keeps (`:name` when it is renamed, `:link` when it is linked); `:transfers` empty the others into it; `:skipped` lists warehouses in no cluster or two and negative balances, which stay where they are.
-3. After the workspace agrees: `(m/migrate! ctx "<connection-id>")`. The Transfers are accepted by that member, with the note «Перенос в кластер». A second run does nothing.
+3. After the workspace agrees, take a backup and run the same command with `migrate` instead of `plan`. `MEMBER-ID` must be the active member who approved the plan: the Transfers are accepted in their name, with the note «Перенос в кластер». A second run does nothing.
+
+The command has no web session, so `production.sh` checks the membership with the database's operator role instead.
 
 ## Translation changes
 

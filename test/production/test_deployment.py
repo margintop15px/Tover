@@ -109,6 +109,8 @@ if 'pg_dump' in args and os.environ.get('BLOCKING_DUMP_MARKER'):
     with open(os.environ['BLOCKING_DUMP_MARKER'], 'w') as marker: marker.write('ready')
     while True: time.sleep(1)
 if 'start' in args and os.environ.get('FAILING_START'): sys.exit(1)
+if 'psql' in args and '-At' in args: print(os.environ.get('MEMBERSHIP', ''))
+if 'run' in args and os.environ.get('FAILING_RUN'): sys.exit(1)
 """)
         executable.chmod(0o755)
         return {**os.environ, "PATH": str(self.directory) + os.pathsep + os.environ["PATH"],
@@ -353,6 +355,43 @@ if sys.argv[1] == 'check' and os.environ.get('MISSING_BUNDLE_IMAGE'):
         commands = [call[call.index("-f") + 2:] for call in calls if "-f" in call]
         self.assertEqual(commands[-1], ["start", "--wait", "--wait-timeout", "240",
                                         "db", "auth", "rest", "app", "proxy"])
+
+    WORKSPACE = "00000000-0000-0000-0000-000000000001"
+    MEMBER = "00000000-0000-0000-0000-0000000000b1"
+
+    def cluster_migration(self, *arguments, **extra):
+        calls = self.directory / "calls"
+        calls.unlink(missing_ok=True)
+        result = subprocess.run([str(PROFILE / "production.sh"), "cluster-migration", *arguments],
+                                env={**self.docker_stub(), **extra}, capture_output=True)
+        lines = calls.read_text().splitlines() if calls.exists() else []
+        calls = [json.loads(line) for line in lines]
+        return result, [call[call.index("-f") + 2:] for call in calls if "-f" in call]
+
+    def test_cluster_migration_runs_alone_on_the_store_and_restarts_the_app(self):
+        result, commands = self.cluster_migration("plan", self.WORKSPACE, self.MEMBER, "c1", MEMBERSHIP="active")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = [command[0] for command in commands if command[0] in ("stop", "run", "start")]
+        self.assertEqual(names, ["stop", "run", "start"])
+        run = next(command for command in commands if command[0] == "run")
+        self.assertEqual(run[-4:], ["plan", self.WORKSPACE, self.MEMBER, "c1"])
+
+    def test_cluster_migration_restarts_the_app_after_a_failure(self):
+        result, commands = self.cluster_migration("migrate", self.WORKSPACE, self.MEMBER, "c1",
+                                                  MEMBERSHIP="active", FAILING_RUN="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(commands[-1], ["start", "--wait", "--wait-timeout", "240", "app"])
+
+    def test_cluster_migration_refuses_before_stopping_the_app(self):
+        for arguments, membership in ((("plan", self.WORKSPACE, self.MEMBER, "c1"), ""),
+                                      (("plan", self.WORKSPACE, self.MEMBER, "c1"), "suspended"),
+                                      (("drop", self.WORKSPACE, self.MEMBER, "c1"), "active"),
+                                      (("plan", "x' OR 1=1", self.MEMBER, "c1"), "active"),
+                                      (("plan", self.WORKSPACE, self.MEMBER), "active")):
+            with self.subTest(arguments=arguments, membership=membership):
+                result, commands = self.cluster_migration(*arguments, MEMBERSHIP=membership)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse([command for command in commands if command[0] in ("stop", "run")])
 
     def test_global_compose_project_cannot_redirect_helper(self):
         environment = self.docker_stub()

@@ -103,6 +103,14 @@
      :balances            (update-vals (:balances (valuation/replay records lines)) #(long (:quantity % 0)))}))
 
 
+(defn- id
+  "A short deterministic id for a migration step (`cluster-migration:<uuid>`): command ids hold at most 100
+  characters, and the same step names the same id, so a rerun takes over what a failed run left."
+  {:malli/schema [:=> [:cat [:* :any]] :string]}
+  [& parts]
+  (str "cluster-migration:" (java.util.UUID/nameUUIDFromBytes (.getBytes (pr-str (vec parts)) "UTF-8"))))
+
+
 (defn- execute!
   {:malli/schema [:=> [:cat :map :qualified-keyword :string :map] :any]}
   [context id command-id input]
@@ -112,8 +120,8 @@
 (defn migrate!
   "Carries out `migration-plan` for the connection as the member of `context` who reviewed it, dated `at` (default
   now): renames and links each kept warehouse (`Update Warehouse`, `Link Warehouse To Cluster`), then saves the
-  Transfers and accepts them together (`Accept Reviewed Inventory Changes`). An operator entry point run once at
-  deploy from the REPL, so it executes the commands itself: no action or route starts it. A second run finds
+  Transfers and accepts them together (`Accept Reviewed Inventory Changes`). Run once at
+  deploy by `tover.ops.cluster-migration`, so it executes the commands itself: no action or route starts it. A second run finds
   nothing to do."
   {:malli/schema [:function [:=> [:cat :map :string] :map] [:=> [:cat :map :string :map] :map]]}
   ([context connection-id] (migrate! context connection-id {}))
@@ -125,18 +133,18 @@
          stamp (str connection-id "@" at)]
      (doseq [{:keys [warehouse name]} keep :when name
              :let [{:keys [revision]} (get-in facts [:warehouses warehouse])]]
-       (execute! context ::catalogue-warehouses/update-warehouse (str "cluster-migration:rename:" warehouse "#" revision)
+       (execute! context ::catalogue-warehouses/update-warehouse (id "rename" warehouse revision)
                  {:warehouse-id warehouse :revision revision :name name}))
      (doseq [{:keys [cluster warehouse link]} keep :when link]
-       (execute! context ::warehouses/link-warehouse-to-cluster (str "cluster-migration:link:" cluster)
+       (execute! context ::warehouses/link-warehouse-to-cluster (id "link" cluster)
                  {:connection-id connection-id :external-warehouse-id cluster :warehouse-id warehouse}))
      (when (seq transfers)
        ;; Ids name the move, not the run: a rerun after a failed acceptance takes over the drafts it left.
        (let [pending (into {} (map (juxt :entry-id :revision)) (runtime/coeffect ::entries/pending context {}))
              ids     (vec (for [{:keys [from to lines]} transfers
-                                :let                    [entry-id (str "cluster-migration:" connection-id ":" from "->" to)
+                                :let                    [entry-id (id "transfer" connection-id from to)
                                                          revision (pending entry-id)]]
-                            (do (execute! context ::entries/save-shared-inventory-entry (str "save-" entry-id "#" (or revision 0) "@" at)
+                            (do (execute! context ::entries/save-shared-inventory-entry (id "save" entry-id (or revision 0) at)
                                           (cond-> {:workspace-id workspace-id :entry-id  entry-id :kind            "transfer" :occurred-at at
                                                    :reason       note :from-warehouse-id from     :to-warehouse-id to
                                                    :lines        (vec (map-indexed (fn [i l] (assoc l :line-id (str entry-id "/" i))) lines))}
@@ -145,8 +153,8 @@
              pending (into {} (map (juxt :entry-id :revision)) (runtime/coeffect ::entries/pending context {}))
              input   {:selection (mapv #(hash-map :entry-id % :revision (pending %)) ids) :order ids}
              review  (runtime/read-model context ::acceptance/inventory-review input)]
-         (execute! context ::acceptance/accept-reviewed-inventory-changes (str "accept-cluster-migration:" stamp)
-                   (merge input {:workspace-id workspace-id          :acceptance-id (str "cluster-migration:" stamp)
+         (execute! context ::acceptance/accept-reviewed-inventory-changes (id "accept" stamp ids)
+                   (merge input {:workspace-id workspace-id          :acceptance-id (id "acceptance" stamp ids)
                                  :fingerprint  (:fingerprint review)}))))
      {:renamed   (count (filter :name keep))
       :linked    (count (filter :link keep))

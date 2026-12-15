@@ -106,6 +106,10 @@
 ;; Against a store: hubs 20 (Хоругвино, 7 red) and 21 (Десеновское, 3 red) of the Moscow cluster 4039, unlinked
 
 
+(def khor "0b6f6a4e-3c39-4f43-9a37-6d3f2a6b0a01")
+(def desen "0b6f6a4e-3c39-4f43-9a37-6d3f2a6b0a02")
+
+
 (defn- legacy!
   "The two Moscow hubs as earlier sync and acceptance left them; the setup's hubs 7–9 are already in linked clusters."
   {:malli/schema [:=> [:cat :map] :nil]}
@@ -114,15 +118,15 @@
         hub     #(str ot/c ":fbo:" %)
         opening (fn [w q] (@#'moves-test/accepted (str "opening-" w) "opening" "2026-11-01T00:00:00Z" [["red" w q]]))]
     (@#'ot/seed-all! ctx
-                     (concat [[:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id "khor" :name "ХОРУГВИНО_РФЦ" :status "active" :revision 1}]
-                              [:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id "desen" :name "ДЕСЕНОВСКОЕ" :status "active" :revision 1}]
+                     (concat [[:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id khor :name "ХОРУГВИНО_РФЦ" :status "active" :revision 1}]
+                              [:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id desen :name "ДЕСЕНОВСКОЕ" :status "active" :revision 1}]
                               [::sync/external-warehouse-observed (@#'ot/external-warehouse cluster "ozon-cluster" "Москва, МО и Дальние регионы")]]
-                             (for [[n w] [["20" "khor"] ["21" "desen"]]
+                             (for [[n w] [["20" khor] ["21" desen]]
                                    event [[::sync/external-warehouse-observed (@#'ot/external-warehouse (hub n) "fbo" w)]
                                           [::sync/external-warehouse-clustered {:external-warehouse-id (hub n) :cluster-id cluster}]
                                           [::warehouses/external-warehouse-mapped (@#'ot/warehouse-mapped (hub n) "fbo" w)]]]
                                event)
-                             (opening "khor" 7) (opening "desen" 3)))
+                             (opening khor 7) (opening desen 3)))
     nil))
 
 
@@ -133,8 +137,8 @@
             cluster (str ot/c ":ozon-cluster:4039")]
         (legacy! ctx)
         (testing "the dry run names what will happen"
-          (is (= {:keep      [{:cluster cluster :warehouse "khor" :name "Ozon · Москва, МО и Дальние регионы" :link true}]
-                  :transfers [{:from "desen" :to "khor" :lines [{:stock-item-id "red" :quantity 3}]}]
+          (is (= {:keep      [{:cluster cluster :warehouse khor :name "Ozon · Москва, МО и Дальние регионы" :link true}]
+                  :transfers [{:from desen :to khor :lines [{:stock-item-id "red" :quantity 3}]}]
                   :skipped   []}
                  (update (migration/migration-plan (migration/load-facts ctx ot/c)) :keep #(filterv (comp #{cluster} :cluster) %)))))
         (testing "a run that fails before accepting leaves drafts the next run takes over"
@@ -143,9 +147,9 @@
         (testing "the rerun finds Хоругвино renamed and linked and moves Десеновское's 3 red into it"
           (is (= {:renamed 0 :linked 0 :transfers 1} (select-keys (migration/migrate! ctx ot/c {:at "2026-11-20T12:00:00Z"}) [:renamed :linked :transfers])))
           (is (= "Ozon · Москва, МО и Дальние регионы"
-                 (:name (some #(when (= "khor" (:warehouse-id %)) %) (records/all-records ctx :tover.catalogues.warehouses.model/warehouses :warehouse-id)))))
-          (is (= ["khor" "confirmed"] ((juxt :warehouse-id :state) (get (runtime/coeffect ::warehouses/mappings ctx {}) cluster))))
-          (is (= [10 0] [(balance "red" "khor") (balance "red" "desen")]))
+                 (:name (some #(when (= khor (:warehouse-id %)) %) (records/all-records ctx :tover.catalogues.warehouses.model/warehouses :warehouse-id)))))
+          (is (= [khor "confirmed"] ((juxt :warehouse-id :state) (get (runtime/coeffect ::warehouses/mappings ctx {}) cluster))))
+          (is (= [10 0] [(balance "red" khor) (balance "red" desen)]))
           (is (= ["Перенос в кластер"]
                  (keep #(when (= "transfer" (:kind %)) (:reason %)) (:records (runtime/coeffect ::acceptance/history ctx {}))))))
         (testing "and no migration draft is left behind"
@@ -158,9 +162,9 @@
                                      :from-warehouse (str ot/c ":fbo:21")))
           (intake!)
           (is (= 1 (accept-imports!)))
-          (is (= 7 (balance "red" "khor"))))
+          (is (= 7 (balance "red" khor))))
         (testing "move detection finds the cluster equal"
           (pass! "D1" "2026-11-25T06:00:00Z" {["100" ot/hub]               10 ["100" (str ot/c ":fbo:8")]  10
                                               ["100" (str ot/c ":fbo:20")] 4  ["100" (str ot/c ":fbo:21")] 3})
           (let [red (some #(when (= "red" (:stock-item-id %)) %) (:items (differences)))]
-            (is (= ["khor" 7 7 0] (some #(when (= "khor" (first %)) %) (map (juxt :warehouse-id :ozon :tover :difference) (:rows red)))))))))))
+            (is (= [khor 7 7 0] (some #(when (= khor (first %)) %) (map (juxt :warehouse-id :ozon :tover :difference) (:rows red)))))))))))
