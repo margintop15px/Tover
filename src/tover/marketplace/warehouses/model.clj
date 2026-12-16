@@ -131,6 +131,19 @@
     []))
 
 
+(defn linked-externals
+  "The external warehouses of every connection that `mappings` links to a Tover warehouse, by external id: what tells
+  whether a warehouse already in use is the same Ozon cluster (`provenance/sharing?`)."
+  {:malli/schema [:=> [:cat :map [:map-of :string :map]] [:map-of :string :map]]}
+  [context mappings]
+  (records/rows-by-id context ::sync/external-warehouses (into [] (keep (fn [[id m]] (when (= "confirmed" (:state m)) id))) mappings)))
+
+
+(defmethod runtime/coeffect ::linked-externals
+  [_ context _]
+  (linked-externals context (runtime/coeffect ::mappings context {})))
+
+
 
 ;; Board 45 · Link a warehouse to its cluster (the cluster migration)
 
@@ -145,10 +158,11 @@
   {:input  LinkWarehouseToCluster
    :policy ::records/workspace-member
    :cofx   [[:mappings ::mappings (constantly {})]
-            [:externals ::external-warehouses (fn [_ input] (select-keys input [:connection-id]))]]
+            [:externals ::external-warehouses (fn [_ input] (select-keys input [:connection-id]))]
+            [:linked ::linked-externals (constantly {})]]
    :emits  #{::external-warehouse-mapped}}
-  [{:keys [actor now mappings externals]} {:keys [connection-id external-warehouse-id warehouse-id]}]
-  (let [by-id   (into {} (map (juxt :external-warehouse-id identity)) externals)
+  [{:keys [actor now mappings externals linked]} {:keys [connection-id external-warehouse-id warehouse-id]}]
+  (let [by-id   (into (or linked {}) (map (juxt :external-warehouse-id identity)) externals)
         cluster (get by-id external-warehouse-id)
         mapping (get mappings external-warehouse-id)]
     (when-not (= "ozon-cluster" (:warehouse-type cluster))

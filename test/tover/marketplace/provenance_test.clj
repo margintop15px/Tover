@@ -158,3 +158,14 @@
 
 (deftest pure-rules
   (is (= [[::sync/mark-dirty {:connection-id "a"}] [::sync/mark-dirty {:connection-id "b"}]] (provenance/dirty-fx ["b" "a" "b" nil]))))
+
+
+(deftest a-cluster-is-one-place-for-every-store
+  (let [cluster (fn [connection id] {:external-warehouse-id (str connection ":ozon-cluster:" id) :warehouse-type "ozon-cluster"})
+        member  {:external-warehouse-id "a:fbo:1" :warehouse-type "fbo" :cluster-id "a:ozon-cluster:4007"}]
+    (is (provenance/sharing? (cluster "a" "4007") (cluster "b" "4007")))
+    (is (provenance/sharing? member (cluster "b" "4007")) "a member warehouse linked before clusters existed")
+    (is (not (provenance/sharing? (cluster "a" "4007") (cluster "b" "4039"))))
+    (is (not (provenance/sharing? member (assoc member :external-warehouse-id "b:fbo:2"))) "two single warehouses")
+    (is (not (provenance/sharing? {:external-warehouse-id "a:fbs:1" :warehouse-type "fbs"} (cluster "b" "4007"))))
+    (is (not (provenance/sharing? nil nil)))))

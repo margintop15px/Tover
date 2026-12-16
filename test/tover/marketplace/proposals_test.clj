@@ -538,6 +538,23 @@
         "acceptance links the cluster, never the warehouse")))
 
 
+(deftest an-unlinked-cluster-takes-the-warehouse-of-another-store
+  (let [facts (-> facts (update :external-warehouses merge spb-externals) (assoc :cluster-warehouses {"4007" "w-msk"}))
+        lines #(map (juxt :warehouse-id :warehouse-name) (get-in (proposal % spb-sale) [:entry :lines]))
+        link  (fn [id type warehouse]
+                {:external-warehouse-id id :connection-id connection :warehouse-type type :warehouse-id warehouse :state "confirmed"})]
+    (is (= [["w-msk" nil]] (lines facts)))
+    (is (= [["w-own" nil]] (lines (assoc-in facts [:warehouse-mappings "c1:ozon-cluster:4007"] (link "c1:ozon-cluster:4007" "ozon-cluster" "w-own"))))
+        "the store's own link wins")
+    (is (= [["w-old" nil]] (lines (assoc-in facts [:warehouse-mappings "c1:fbo:1020001"] (link "c1:fbo:1020001" "fbo" "w-old"))))
+        "so does its own link from before clusters existed")
+    (is (= {"4007" "w-a" "7" "w-c"}
+           (proposals/cluster-warehouses [(link "c2:ozon-cluster:4007" "ozon-cluster" "w-b") (link "c3:ozon-cluster:4007" "ozon-cluster" "w-a")
+                                          (assoc (link "c4:ozon-cluster:4007" "ozon-cluster" "w-0") :state "removed")
+                                          (link "c2:ozon-cluster:7" "ozon-cluster" "w-c") (link "c2:fbo:8" "fbo" "w-d")]))
+        "confirmed cluster links only, the least warehouse of several")))
+
+
 (deftest an-fbo-warehouse-in-no-cluster-is-missing
   (let [facts                   (update facts :external-warehouses merge (update spb-externals "c1:fbo:1020001" dissoc :cluster-id))
         {:keys [entry missing]} (proposal facts spb-sale)]

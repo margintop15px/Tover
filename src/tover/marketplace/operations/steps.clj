@@ -20,6 +20,7 @@
    [:mappings {:optional true} [:map-of :string :map]]
    [:guard-facts {:optional true} [:maybe :map]]
    [:warehouse-mappings {:optional true} [:map-of :string :map]]
+   [:cluster-warehouses {:optional true} [:map-of :string :string]]
    [:imports {:optional true} [:map-of :string :map]]
    [:acceptances {:optional true} [:map-of :string :map]]
    [:aside {:optional true} [:map-of :string :map]]

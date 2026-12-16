@@ -369,13 +369,23 @@
   #{"fbo" "ozon-cluster"})
 
 
+(defn cluster-key
+  "The Ozon id of the cluster an external warehouse or its mapping is (`macrolocal_cluster_id`), or the one an `fbo`
+  warehouse lies in; nil otherwise. Ozon numbers clusters the same for every seller account."
+  {:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
+  [{:keys [external-warehouse-id cluster-id]}]
+  (some #(second (re-find #":ozon-cluster:(.+)$" (or % ""))) [external-warehouse-id cluster-id]))
+
+
 (defn sharing?
-  "Whether `a` and `b` (external warehouse rows) may share a Tover warehouse despite the exclusive rule: a cluster
-  and one of its own Ozon warehouses, whose old link the cluster migration keeps."
+  "Whether `a` and `b` (external warehouse rows) may share a Tover warehouse despite the exclusive rule: they are the
+  same Ozon cluster, in one store or in two, or the cluster and one of its Ozon warehouses, whose old link the cluster
+  migration keeps."
   {:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] :boolean]}
   [a b]
-  (boolean (or (and (:cluster-id a) (= (:cluster-id a) (:external-warehouse-id b)))
-               (and (:cluster-id b) (= (:cluster-id b) (:external-warehouse-id a))))))
+  (boolean (and (some #(= "ozon-cluster" (:warehouse-type %)) [a b])
+                (some? (cluster-key a))
+                (= (cluster-key a) (cluster-key b)))))
 
 
 (defn- fbo-taken

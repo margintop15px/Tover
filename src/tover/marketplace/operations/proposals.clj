@@ -11,6 +11,7 @@
     [clojure.string :as str]
     [tover.marketplace.products.candidates :as candidates]
     [tover.marketplace.products.guard :as guard]
+    [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.observations :as observations]
     [tover.marketplace.sync.ozon :as ozon]))
 
@@ -28,6 +29,8 @@
    [:products {:optional true} [:sequential :map]]
    [:mappings {:optional true} [:map-of :string :map]]
    [:warehouse-mappings {:optional true} [:map-of :string :map]]
+   ;; By Ozon cluster id, over every connection's links (`cluster-warehouses`).
+   [:cluster-warehouses {:optional true} [:map-of :string :string]]
    [:external-warehouses {:optional true} [:map-of :string :map]]
    [:guard-facts {:optional true} [:maybe :map]]
    [:operations {:optional true} [:map-of :string :map]]
@@ -180,6 +183,17 @@
     (when (= "confirmed" (:state mapping)) (:warehouse-id mapping))))
 
 
+(defn cluster-warehouses
+  "The Tover warehouse each Ozon cluster is linked to in any store, by `provenance/cluster-key`, from `mappings` (rows
+  of every connection); of several, the least id. One Ozon cluster is one warehouse of the workspace."
+  {:malli/schema [:=> [:cat [:maybe [:sequential :map]]] [:map-of :string :string]]}
+  [mappings]
+  (reduce (fn [found {:keys [warehouse-id] :as mapping}]
+            (update found (provenance/cluster-key mapping) #(if (and % (neg? (compare % warehouse-id))) % warehouse-id)))
+          {}
+          (filter #(and (= "confirmed" (:state %)) (= "ozon-cluster" (:warehouse-type %))) mappings)))
+
+
 (defn- seller-warehouse
   "The connection's only confirmed seller warehouse (FBS or rFBS), else nil."
   {:malli/schema [:=> [:cat :map :string] [:maybe :string]]}
@@ -220,11 +234,12 @@
 
 (defn- warehouse
   "`{:warehouse-id}` for a confirmed external warehouse, else `{:warehouse-name}`; nil without one. An FBO warehouse
-  is its cluster."
+  is its cluster, and a cluster this store has not linked takes the warehouse another store linked it to."
   {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
   [facts external-id]
   (when-let [external-id (cluster-of facts external-id)]
-    (if-let [id (confirmed-warehouse facts external-id)]
+    (if-let [id (or (confirmed-warehouse facts external-id)
+                    (get (:cluster-warehouses facts) (provenance/cluster-key {:external-warehouse-id external-id})))]
       {:warehouse-id id}
       {:warehouse-name (warehouse-name facts external-id)})))
 

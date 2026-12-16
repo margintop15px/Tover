@@ -282,6 +282,23 @@
                                     (if (next ids) found (first found))))}))
 
 
+(defn connect-store!
+  "Connects a second Ozon account `conn` to the workspace of `setup!`: its listing 100 is also red, and its Ozon
+  warehouse 7 lies in cluster 7, observed and linked to nothing."
+  {:malli/schema [:=> [:cat :map :string] :nil]}
+  [ctx conn]
+  (let [external (fn [id type name] (assoc (external-warehouse (str conn ":" id) type name) :connection-id conn))]
+    (seed-all! ctx [[::connections/marketplace-account-connected
+                     {:connection-id     conn       :workspace-id     (str workspace) :provider         "ozon"     :provider-account-id "456"    :account-label "Shop 2"
+                      :secret-ref        "secret-2" :account-currency "RUB"           :readable-domains "products" :sync-state          "active"
+                      :credentials-state "valid"    :connected-by     (str member)    :connected-at     at}]
+                    [::sync/external-product-observed (listing-of conn "100" "Mug red")]
+                    [::sync/external-warehouse-observed (external "fbo:7" "fbo" "Hub 7")]
+                    [::sync/external-warehouse-observed (external "ozon-cluster:7" "ozon-cluster" "Cluster 7")]
+                    [::sync/external-warehouse-clustered {:external-warehouse-id (str conn ":fbo:7") :cluster-id (str conn ":ozon-cluster:7")}]])
+    (map-listing! ctx (str conn ":100") "red")))
+
+
 (defn- save!
   "A member's save of the import entry."
   {:malli/schema [:=> [:cat :map :string :int :map] :any]}

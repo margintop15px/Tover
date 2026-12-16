@@ -497,6 +497,95 @@
           (is (= [:validation "Already used for another Ozon warehouse."] (acceptance/rejection :fbo-warehouse-taken))))))))
 
 
+(def ^:private c2 "00000000-0000-0000-0000-00000000c046")
+
+
+(defn- op2
+  "An FBO sale of 3 red mugs from Ozon warehouse `warehouse` of the second store."
+  {:malli/schema [:=> [:cat :string :string] :map]}
+  [source-id warehouse]
+  (let [id (str c2 ":fbo-posting:" source-id)]
+    (assoc (op "fbo-posting" source-id :from-warehouse (str c2 ":fbo:" warehouse))
+           :source-operation-id id :entity-id id :source-revision-id (str id "#1") :connection-id c2 :occurred-at "2026-11-10T10:00:00Z")))
+
+
+(deftest a-second-store-lands-in-the-same-warehouse
+  (doseq [linked? [true false]]
+    (support/with-store
+      (fn [repo _]
+        (let [{:keys [ctx intake!]} (setup! repo)
+              cluster               (str c ":ozon-cluster:4007")
+              own                   (str c ":fbo-posting:F1")
+              sold                  (str c2 ":fbo-posting:F2")
+              cluster2              (str c2 ":ozon-cluster:4007")
+              mapped                #(map (comp (juxt :external-warehouse-id :warehouse-id) :data)
+                                          (of-type % :tover.marketplace.warehouses.model/external-warehouse-mapped))]
+          (ot/connect-store! ctx c2)
+          (spb! ctx "Санкт-Петербург и СЗО")
+          (doseq [[type id name] [["ozon-cluster" "4007" "Санкт-Петербург и СЗО"] ["fbo" "8" "СПБ_ШУШАРЫ_РФЦ"]]
+                  :let           [row (external-warehouse type id name) id (str c2 ":" type ":" id)]]
+            (seed! ctx ::sync/external-warehouse-observed (assoc row :external-warehouse-id id :entity-id id :connection-id c2 :source-revision-id (str id "#1"))))
+          (seed! ctx ::sync/external-warehouse-clustered {:external-warehouse-id (str c2 ":fbo:8") :cluster-id cluster2})
+          (seed! ctx ::sync/source-operation-observed (op "fbo-posting" "F1" :from-warehouse (str c ":fbo:8")))
+          (if linked?
+            (testing "the first store's cluster is linked and its warehouse renamed by a member"
+              (intake!)
+              (accept! ctx "acc-1" own)
+              (seed! ctx :tover.catalogues.warehouses.model/warehouse-updated
+                     {:warehouse-id (str "warehouse:" own "/1") :name "Питер" :status "active" :revision 2})
+              (seed! ctx ::sync/source-operation-observed (op2 "F2" "8"))
+              (intake!)
+              (is (= (str "warehouse:" own "/1") (:warehouse-id (pending-line ctx sold))))
+              (let [events (accept! ctx "acc-2" sold)]
+                (is (empty? (of-type events :tover.catalogues.warehouses.model/warehouse-registered)))
+                (is (= [[cluster2 (str "warehouse:" own "/1")]] (mapped events)))))
+            (testing "both stores' first sales accepted together register one warehouse"
+              (seed! ctx ::sync/source-operation-observed (op2 "F2" "8"))
+              (intake!)
+              (let [events (accept! ctx "acc-1" own sold)
+                    ids    (map (comp :warehouse-id :data) (of-type events :tover.catalogues.warehouses.model/warehouse-registered))]
+                (is (= 1 (count ids)))
+                (is (= #{[cluster (first ids)] [cluster2 (first ids)]} (set (mapped events))))))))))))
+
+
+(deftest the-migration-links-a-second-store-to-the-same-warehouse
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx]} (setup! repo)
+            link!         (fn [cluster]
+                            (runtime/execute! ctx :tover.marketplace.warehouses.model/link-warehouse-to-cluster
+                                              {:command-id (str "link-" cluster)
+                                               :input      {:connection-id c2 :external-warehouse-id (str c2 ":ozon-cluster:" cluster) :warehouse-id "ozon-7"}}))
+            id            (str c2 ":ozon-cluster:4039")]
+        (ot/connect-store! ctx c2)
+        (seed! ctx ::sync/external-warehouse-observed
+               (assoc (external-warehouse "ozon-cluster" "4039" "Москва") :external-warehouse-id id :entity-id id :connection-id c2))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Already used for another Ozon warehouse" (link! "4039")))
+        (link! "7")
+        (is (= "ozon-7" (get-in (runtime/coeffect :tover.marketplace.warehouses.model/mappings ctx {}) [(str c2 ":ozon-cluster:7") :warehouse-id])))))))
+
+
+(deftest another-cluster-is-still-refused
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx intake!]} (setup! repo)
+            sold                  (str c2 ":fbo-posting:F2")
+            entry                 (provenance/import-entry-id sold)]
+        (ot/connect-store! ctx c2)
+        (seed! ctx ::sync/external-warehouse-observed
+               (let [id (str c2 ":ozon-cluster:4039")]
+                 (assoc (external-warehouse "ozon-cluster" "4039" "Москва") :external-warehouse-id id :entity-id id :connection-id c2)))
+        (seed! ctx ::sync/external-warehouse-clustered {:external-warehouse-id (str c2 ":fbo:7") :cluster-id (str c2 ":ozon-cluster:4039")})
+        (seed! ctx ::sync/source-operation-observed (op2 "F2" "7"))
+        (intake!)
+        (testing "a member picks the first store's warehouse of cluster 7 for the second store's cluster 4039"
+          (save! ctx entry 1 (-> (select-keys (pending-entry ctx sold) [:kind])
+                                 (assoc :occurred-at "2026-11-10T09:00:00Z"
+                                        :lines (mapv #(-> % (dissoc :warehouse-name) (assoc :warehouse-id "ozon-7" :quantity "3"))
+                                                     (:lines (pending-entry ctx sold))))))
+          (is (= [:fbo-warehouse-taken] (filterv #{:fbo-warehouse-taken} (map :code (:problems (review-of ctx sold)))))))))))
+
+
 (deftest disposal-from-a-mapped-warehouse-keeps-its-mapping
   (support/with-store
     (fn [repo _]

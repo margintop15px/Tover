@@ -66,6 +66,15 @@
   (into {} (map (juxt :external-warehouse-id identity)) (runtime/coeffect ::warehouses/external-warehouses context input)))
 
 
+(defn- warehouse-links
+  "The connection's warehouse mappings, and the Tover warehouse of each Ozon cluster over every connection's."
+  {:malli/schema [:=> [:cat :map :string] [:map [:warehouse-mappings [:map-of :string :map]] [:cluster-warehouses [:map-of :string :string]]]]}
+  [context connection-id]
+  (let [mappings (runtime/coeffect ::warehouses/mappings context {})]
+    {:warehouse-mappings (into {} (filter #(= connection-id (:connection-id (val %)))) mappings)
+     :cluster-warehouses (proposals/cluster-warehouses (vals mappings))}))
+
+
 (defn- load-operations
   "Source operations by id, loaded by id; a supply's shortage id (`proposals/shortage-suffix`) is derived from its
   supply."
@@ -105,7 +114,6 @@
                  :products            (runtime/coeffect ::products/listings context input)
                  :mappings            (runtime/coeffect ::products/mappings context input)
                  :guard-facts         (runtime/coeffect ::products/catalogue context input)
-                 :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context input)
                  :external-warehouses (external-warehouses context input)
                  :imports             (by-source (records/all-records context ::provenance/imports :source-operation-id))
                  :acceptances         (by-source (records/all-records context ::provenance/source-acceptances :source-operation-id))
@@ -117,7 +125,7 @@
                  :history             (runtime/coeffect ::acceptance/history context {})
                  :entries             (runtime/coeffect ::entries/pending context {})
                  :currency            (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})]
-    (assoc facts
+    (assoc (merge facts (warehouse-links context connection-id))
            :supply-origin (proposals/supply-origin (:acceptances facts) (:records (:history facts)) connection-id)
            :default-warehouse-id (default-warehouse context))))
 
@@ -150,28 +158,29 @@
           changes  (when (= "pending" (:status stored)) (runtime/coeffect ::entries/changes context {:entry-id entry-id}))
           own      (fn [rows] (into {} (filter #(= connection-id (:connection-id (val %)))) rows))
           history  (runtime/coeffect ::acceptance/history context {})]
-      {:connection           (runtime/coeffect ::sync/connection context input)
-       :products             (runtime/coeffect ::products/listings context input)
-       :mappings             (runtime/coeffect ::products/mappings context input)
-       :guard-facts          (runtime/coeffect ::products/catalogue context input)
-       :warehouse-mappings   (runtime/coeffect ::warehouses/mappings context input)
-       :external-warehouses  (external-warehouses context input)
-       :imports              (sync/load-rows context ::provenance/imports ids)
-       :acceptances          (sync/load-rows context ::provenance/source-acceptances ids)
-       :aside                (sync/load-rows context ::provenance/asides ids)
-       :operations           (cond-> (own (sync/load-rows context ::sync/source-operations ids))
-                               (= "supply-shortage" kind)
-                               (into (own (by-source (filter proposals/supply-removal?
-                                                             (records/all-records context ::sync/source-operations :source-operation-id))))))
-       :catalogue            (runtime/coeffect ::entries/catalogue context {})
-       :history              history
-       :supply-origin        (origin context history connection-id)
-       :default-warehouse-id (default-warehouse context)
-       :entries              (if (= "pending" (:status stored))
-                               [(cond-> (assoc stored :lines (runtime/coeffect ::entries/lines context {:entry-id entry-id}))
-                                  (seq changes) (assoc :changes changes))]
-                               [])
-       :currency             (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))})))
+      (merge
+        (warehouse-links context connection-id)
+        {:connection           (runtime/coeffect ::sync/connection context input)
+         :products             (runtime/coeffect ::products/listings context input)
+         :mappings             (runtime/coeffect ::products/mappings context input)
+         :guard-facts          (runtime/coeffect ::products/catalogue context input)
+         :external-warehouses  (external-warehouses context input)
+         :imports              (sync/load-rows context ::provenance/imports ids)
+         :acceptances          (sync/load-rows context ::provenance/source-acceptances ids)
+         :aside                (sync/load-rows context ::provenance/asides ids)
+         :operations           (cond-> (own (sync/load-rows context ::sync/source-operations ids))
+                                 (= "supply-shortage" kind)
+                                 (into (own (by-source (filter proposals/supply-removal?
+                                                               (records/all-records context ::sync/source-operations :source-operation-id))))))
+         :catalogue            (runtime/coeffect ::entries/catalogue context {})
+         :history              history
+         :supply-origin        (origin context history connection-id)
+         :default-warehouse-id (default-warehouse context)
+         :entries              (if (= "pending" (:status stored))
+                                 [(cond-> (assoc stored :lines (runtime/coeffect ::entries/lines context {:entry-id entry-id}))
+                                    (seq changes) (assoc :changes changes))]
+                                 [])
+         :currency             (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))}))))
 
 
 (defn import-listings
@@ -217,6 +226,7 @@
             connection? (set (map :connection-id operations))
             listings    (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %})) (sort connection?))
             externals   (into {} (mapcat #(external-warehouses context {:connection-id %})) (sort connection?))
+            mappings    (runtime/coeffect ::warehouses/mappings context {})
             facts       {:products listings :operations (merge related (by-source operations)) :external-warehouses externals}
             lines       (into {} (for [{:keys [source-operation-id] :as operation} operations
                                        [line-key link] (proposals/line-links facts operation)]
@@ -237,8 +247,8 @@
                                            :basis         (candidates/identity-basis
                                                             listing (filterv #(= connection-id (:connection-id %)) definitions) nil)}]))
          :product-mappings    (sync/load-rows context ::products/product-mappings (vec used))
-         :external-warehouses externals
-         :warehouse-mappings  (runtime/coeffect ::warehouses/mappings context {})}))))
+         :external-warehouses (merge (warehouses/linked-externals context mappings) externals)
+         :warehouse-mappings  mappings}))))
 
 
 (defmethod runtime/coeffect ::command-facts
