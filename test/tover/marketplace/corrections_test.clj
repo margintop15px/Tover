@@ -15,6 +15,7 @@
     [tover.marketplace.guard-test :as guard-test]
     [tover.marketplace.operations-test :as operations-test]
     [tover.marketplace.operations.corrections :as corrections]
+    [tover.marketplace.operations.proposals :as proposals]
     [tover.marketplace.products.model]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
@@ -589,3 +590,24 @@
           lines     (comp observations/read-json :lines)]
       (is (= (dissoc row :last-observed-at :lines) (dissoc read-back :lines)))
       (is (= (lines row) (lines read-back))))))
+
+
+(deftest an-accepted-disposal-from-a-supply-is-left-alone
+  ;; Accepted under the rule that still proposed it; nothing cancels it once the rule is gone.
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [observe! intake! accept-imports! corrections! corrections]} (setup! repo)
+            id (str c ":removal:from-supply/7/B1/100")
+            kind proposals/entry-kind
+            disposal {:kind           "operation" :operation-kind      "removal" :source-id "from-supply/7/B1/100" :status  "completed"   :terminal true
+                      :occurred-at    "2026-11-24T00:00:00Z" :disposed true      :complete  false                  :missing ["warehouse"]
+                      :from-warehouse {:type "fbs" :id "3"}
+                      :lines          [{:line-key "1" :identifiers [{:type "sku" :value "100"}] :quantity "1"}]}]
+        (observe! disposal)
+        (with-redefs [proposals/entry-kind (fn [op] (if (= id (:source-operation-id op)) "write-off" (kind op)))]
+          (intake!)
+          (is (= 1 (accept-imports!))))
+        (is (= 0 (corrections!)))
+        (observe! (assoc-in disposal [:lines 0 :quantity] "2"))
+        (is (= 0 (corrections!)))
+        (is (empty? (corrections)))))))

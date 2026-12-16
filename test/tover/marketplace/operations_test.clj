@@ -1087,3 +1087,29 @@
         (intake!)
         (is (= [nil nil] [(pending entry) (import id)]))
         (is (= 0 (intake!)))))))
+
+
+(deftest a-disposal-from-a-supply-proposed-earlier
+  ;; As the release before this rule proposed it: a write-off beside the supply's shortage.
+  (doseq [edited? [false true]]
+    (support/with-store
+      (fn [repo _]
+        (let [{:keys [ctx observe! intake! pending import]} (setup! repo)
+              {id :source-operation-id :as disposed}        (assoc (supply-return-of "B1" 1) :disposed true)
+              entry (provenance/import-entry-id id)
+              kind proposals/entry-kind]
+          (observe! disposed)
+          (with-redefs [proposals/entry-kind (fn [op] (if (= id (:source-operation-id op)) "write-off" (kind op)))]
+            (intake!))
+          (is (= "write-off" (:kind (pending entry))))
+          (when edited?
+            (execute! ctx ::entries/save-shared-inventory-entry "edit"
+                      (-> (select-keys (pending entry) [:kind :reason])
+                          (assoc :workspace-id workspace :entry-id entry :expected-revision 1 :occurred-at "2026-11-24T00:00:00Z"
+                                 :lines (mapv #(assoc % :quantity "2") (:lines (pending entry))))))
+            (observe! (assoc (supply-return-of "B1" 2) :disposed true)))
+          (intake!)
+          (if edited?
+            (is (= [[2] true] [(mapv :quantity (:lines (pending entry))) (:source-conflict (import id))]) "a member's edit is kept, as a conflict")
+            (is (= [nil nil] [(pending entry) (import id)]) "an unedited one is withdrawn"))
+          (is (= 0 (intake!))))))))

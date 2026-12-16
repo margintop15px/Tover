@@ -731,11 +731,11 @@
 
 (defn- finding-label
   "A proposal finding, translated: what follows the prefix of `Ozon listing changed` (the Mapping Guard's reason) or
-  `Ozon returned units from supplies` (the count) is kept."
+  `Ozon returned units from supplies` and `Ozon disposed of units from supplies` (the count) is kept."
   {:malli/schema [:=> [:cat :string] :string]}
   [finding]
   (if-let [prefix (some #(when (str/starts-with? finding (str % ":")) %)
-                        [proposals/listing-changed-finding proposals/supply-returns-finding])]
+                        [proposals/listing-changed-finding proposals/supply-returns-finding proposals/supply-disposals-finding])]
     (str (i18n/t prefix) (subs finding (count prefix)))
     (i18n/t finding)))
 

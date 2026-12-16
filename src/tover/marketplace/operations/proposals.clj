@@ -105,6 +105,11 @@
   "Ozon returned units from supplies")
 
 
+(def supply-disposals-finding
+  "On a supply's shortage, followed by `: <units>`: units of its products Ozon disposed of out of supplies since."
+  "Ozon disposed of units from supplies")
+
+
 (defn- json
   "Stored JSON text, or the value itself when already read."
   {:malli/schema [:=> [:cat :any] :any]}
@@ -146,12 +151,12 @@
            (or (contains? received-statuses s) compensated terminal)))))
 
 
-(defn supply-return?
-  "Whether a removal is of units Ozon gave back out of a supply instead of accepting them. They never entered Ozon
-  stock, so the supply's transfer never moved them."
+(defn supply-removal?
+  "Whether a removal is of units Ozon gave back or disposed of out of a supply instead of accepting them. They never
+  entered Ozon stock: the supply's transfer never moved them, and its shortage already writes them off."
   {:malli/schema [:=> [:cat :map] :boolean]}
-  [{:keys [kind source-operation-id disposed]}]
-  (and (= "removal" kind) (not disposed) (str/includes? source-operation-id ":removal:from-supply/")))
+  [{:keys [kind source-operation-id]}]
+  (and (= "removal" kind) (str/includes? source-operation-id ":removal:from-supply/")))
 
 
 (defn entry-kind
@@ -163,7 +168,7 @@
     ("return" "rfbs-return") (when (return-counts? operation) "customer-return")
     "supply" (when (= "completed" (status operation)) "transfer")
     "supply-shortage" (when (= "completed" (status operation)) "write-off")
-    "removal" (when (and (= "completed" (status operation)) (not (supply-return? operation))) (if disposed "write-off" "transfer"))
+    "removal" (when (and (= "completed" (status operation)) (not (supply-removal? operation))) (if disposed "write-off" "transfer"))
     nil))
 
 
@@ -483,18 +488,19 @@
   (into (or operations {}) (keep #(some-> (shortage-operation %) ((juxt :source-operation-id identity)))) (vals operations)))
 
 
-(defn- supply-returns
-  "Board 45: units of the shortage's SKUs Ozon gave back out of supplies since its supply's day, 0 for any other
-  operation. Ozon does not say which supply a unit came from, so the member decides what to write off."
-  {:malli/schema [:=> [:cat Facts Operation] :int]}
-  [facts {:keys [connection-id kind occurred-at lines]}]
+(defn- supply-removals
+  "Board 45: units of the shortage's SKUs Ozon gave back (`disposed` false) or disposed of (true) out of supplies
+  since its supply's day, 0 for any other operation. Ozon does not say which supply a unit came from, so the member
+  decides what to write off."
+  {:malli/schema [:=> [:cat Facts Operation :boolean] :int]}
+  [facts {:keys [connection-id kind occurred-at lines]} disposed]
   (if-not (and (= "supply-shortage" kind) occurred-at)
     0
     (let [day  #(subs % 0 10)
           skus (fn [line] (into #{} (keep #(when (= "sku" (:type %)) (:value %))) (:identifiers line)))
           own  (into #{} (mapcat skus) (json lines))]
       (reduce + 0 (for [op    (vals (:operations facts))
-                        :when (and (supply-return? op) (= connection-id (:connection-id op)) (= "completed" (status op))
+                        :when (and (supply-removal? op) (= disposed (boolean (:disposed op))) (= connection-id (:connection-id op)) (= "completed" (status op))
                                    (:occurred-at op) (not (neg? (compare (day (:occurred-at op)) (day occurred-at)))))
                         line  (json (:lines op))
                         :when (some own (skus line))]
@@ -537,7 +543,8 @@
                                    (and prefill shortage?) {"warehouse" {:origin source :warehouse-id prefill}}
                                    defaulted {"warehouse" {:origin "default" :warehouse-id defaulted}})
             lines            (cond->> lines shortage? (map #(merge % origin)))
-            returned         (supply-returns facts operation)
+            returned         (supply-removals facts operation false)
+            disposed         (supply-removals facts operation true)
             from             (when transfer? origin)
             to               (when transfer? (warehouse facts to-warehouse))]
         (cond-> {:entry    (cond-> {:kind  kind
@@ -555,5 +562,6 @@
                              (-> (concat ["warehouse"]) distinct vec))
                  :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
                                                   (when (pos? returned) [(str supply-returns-finding ": " returned)])
+                                                  (when (pos? disposed) [(str supply-disposals-finding ": " disposed)])
                                                   (mapcat :findings lines))))}
           prefilled (assoc :prefilled prefilled))))))

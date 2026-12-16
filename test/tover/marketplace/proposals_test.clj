@@ -590,8 +590,9 @@
   (is (nil? (proposal (supply-return "a" "100" "1" "2026-11-24")))
       "Ozon never accepted the units, so they never left the seller's warehouse")
   (is (= "transfer" (get-in (proposal removal-given-out) [:entry :kind])) "a return from Ozon stock still moves")
-  (is (= "write-off" (get-in (proposal (assoc (supply-return "a" "100" "1" "2026-11-24") :disposed true)) [:entry :kind]))
-      "a disposal stays a write-off"))
+  (is (nil? (proposal (assoc (supply-return "a" "100" "1" "2026-11-24") :disposed true)))
+      "the supply's shortage already writes the unit off")
+  (is (= "write-off" (get-in (proposal (assoc removal-given-out :disposed true)) [:entry :kind])) "a disposal from Ozon stock stays"))
 
 
 (deftest a-shortage-notes-units-returned-from-supplies
@@ -603,11 +604,15 @@
     (is (= ["Ozon returned units from supplies: 3"]
            (findings (supply-return "a" "100" "1" "2026-11-20") (supply-return "b" "100" "2" "2026-11-24")))
         "every unit returned since the supply's day")
+    (is (= ["Ozon returned units from supplies: 2" "Ozon disposed of units from supplies: 1"]
+           (findings (supply-return "a" "100" "2" "2026-11-20")
+                     (assoc (supply-return "b" "100" "1" "2026-11-24") :disposed true)))
+        "returned and disposed units are two notes")
     (testing "not counted"
       (are [op] (= [] (findings op))
         (supply-return "a" "100" "1" "2026-11-19")
         (supply-return "a" "200" "1" "2026-11-24")
-        (assoc (supply-return "a" "100" "1" "2026-11-24") :disposed true)
+        (assoc removal-given-out :disposed true)
         (assoc (supply-return "a" "100" "1" "2026-11-24") :status "requested" :occurred-at nil)
         (assoc (supply-return "a" "100" "1" "2026-11-24") :connection-id "c2")
         removal-given-out))
