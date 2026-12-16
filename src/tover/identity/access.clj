@@ -13,12 +13,14 @@
   - :workspace      :authenticated plus a selected workspace that is a current active membership
   - :manager        :workspace with role owner or admin"
   (:require
+    [bel.handler :as html]
     [bel.validation :as validation]
     [com.brunobonacci.mulog :as mu]
     [ring.util.codec :as codec]
     [tover.identity.provider :as provider]
     [tover.identity.session :as session]
-    [tover.shared.i18n :as i18n])
+    [tover.shared.i18n :as i18n]
+    [tover.shared.ui.core :as ui])
   (:import
     [clojure.lang ExceptionInfo]
     [java.time Instant]))
@@ -146,6 +148,28 @@
     "/account/profile"))
 
 
+(defn- forbidden-page
+  "A screen this person's role does not open, with a way on: another tab may have changed the workspace."
+  {:malli/schema [:=> [:cat :map :string] :string]}
+  [identity message]
+  (html/render-html
+    [:html {:lang i18n/*locale*}
+     [:head [:meta {:charset "utf-8"}]
+      (i18n/catalog-meta)
+      [:script {:type "module" :src "/i18n.js"}]
+      [:meta {:name "viewport" :content "width=device-width,initial-scale=1"}]
+      [:meta {:name "tover-context" :content (str (:auth-version identity))}]
+      (ui/workspace-meta identity)
+      [:title "Tover"]
+      [:link {:rel "stylesheet" :href "/app.css"}]
+      [:script {:src "/theme.js?v=2"}]
+      [:script {:src "/identity.js?v=5" :defer true}]]
+     [:body.identity-document
+      [:main.identity
+       [:p {:role "alert"} message]
+       [:p [:a {:href "/workspace"} (i18n/t "Back to workspace choices")]]]]]))
+
+
 (defn- response
   {:malli/schema [:=> [:cat :map :int :keyword :string] :map]} [request status code message]
   (let [location (case code
@@ -194,7 +218,9 @@
     (when (and (contains? #{:workspace :manager} policy) (nil? (:workspace-id identity)))
       (failure 409 :workspace-required "Create or select a workspace first."))
     (when (and (= policy :manager) (not (contains? #{:owner :admin} (:role identity))))
-      (failure 403 :forbidden "Workspace administration requires an owner or admin."))
+      (throw (ex-info "Workspace administration requires an owner or admin."
+                      {:type   :identity     :status   403      :code :forbidden
+                       :locale i18n/*locale* :identity identity})))
     nil))
 
 
@@ -227,8 +253,14 @@
           (if status
             (if (and (= status 401) (= policy :optional))
               ((i18n/wrap-locale handler) (assoc request :tover/identity nil :bel/context nil))
-              (assoc-in (response request status (or code :identity-error) (i18n/error-message error))
-                        [:headers "x-tover-language"] (or (:locale (ex-data error)) i18n/*locale*)))
+              (let [message (i18n/error-message error)
+                    locale  (or (:locale (ex-data error)) i18n/*locale*)]
+                (cond-> (assoc-in (response request status (or code :identity-error) message)
+                                  [:headers "x-tover-language"] locale)
+                  (and (= code :forbidden) (= :get (:request-method request)) (not (datastar-request? request)))
+                  (-> (assoc-in [:headers "content-type"] "text/html; charset=utf-8")
+                      (assoc :body (binding [i18n/*locale* locale]
+                                     (forbidden-page (:identity (ex-data error)) message)))))))
             (throw error)))))))
 
 

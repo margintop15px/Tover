@@ -130,7 +130,42 @@ for (const locale of ['en', 'ru']) {
     await login(page, 'member@example.test', locale);
     await open(page, 'Development workspace', t);
     expect((await page.goto('/team')).status()).toBe(403);
-    await expect(page.locator('body')).toHaveText(t('Workspace administration requires an owner or admin.'));
+    await expect(page.getByRole('alert')).toHaveText(t('Workspace administration requires an owner or admin.'));
+    await page.getByRole('link', { name: t('Back to workspace choices'), exact: true }).click();
+    await expect(page).toHaveURL(/\/workspace$/);
+  });
+
+  // Board 07: the other tab follows the selection, so it says which workspace its forms now belong to.
+  test(`${locale}: a tab says when another tab changed the workspace`, async ({ page, context }) => {
+    const changed = page.locator('#bel-navigation-notice');
+    const text = name => t('The workspace was changed in another tab. “{workspace}” is open now. Unfinished input was not sent.').replace('{workspace}', name);
+    await login(page, 'owner@example.test', locale);
+    await open(page, 'Development workspace', t);
+    await page.goto('/operations');
+    await expect(changed).toHaveCount(0);
+    const other = await context.newPage();
+    await open(other, 'Other workspace', t);
+    await expect(changed).toContainText(text('Other workspace'));
+    await expect(other.locator('#bel-navigation-notice')).toHaveCount(0);
+    await changed.getByRole('button', { name: t('Dismiss'), exact: true }).click();
+    await expect(changed).toHaveCount(0);
+    await page.reload();
+    await expect(page.locator('[data-workspace-id]').first()).toHaveText('Other workspace');
+    await expect(changed).toHaveCount(0);
+
+    // An invitation typed for one workspace never reaches the other, where this person is only a member.
+    await open(page, 'Development workspace', t);
+    await page.goto('/team');
+    const invite = formFor(page, 'tover.invitations.issue.web/invite');
+    await reveal(invite);
+    const email = `switched-${randomUUID()}@example.test`;
+    await invite.locator('[name=email]').fill(email);
+    await open(other, 'Other workspace', t);
+    await expect(page.getByRole('main').getByRole('alert')).toHaveText(t('Workspace administration requires an owner or admin.'));
+    await expect(changed).toContainText(text('Other workspace'));
+    await open(page, 'Development workspace', t);
+    await page.goto('/team');
+    await expect(rowFor(page, email)).toHaveCount(0);
   });
 
   test(`${locale}: disclosures retain blank invalid and uncertain input, then collapse on confirmed success`, async ({ page }) => {

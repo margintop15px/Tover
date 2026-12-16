@@ -112,7 +112,9 @@
   (support/with-application
     (fn [{:keys [browser] :as services}]
       (support/sign-in! services browser "member@example.test" {:workspace-id fixtures/workspace-id :uri "/team"})
-      (is (= 403 (:status ((:request! browser) :get "/team")))))))
+      (let [response ((:request! browser) :get "/team")]
+        (is (= 403 (:status response)))
+        (is (str/includes? (page response) "href=\"/workspace\"") "the refusal offers a way on")))))
 
 
 (deftest issue-and-show-the-invitation-immediately

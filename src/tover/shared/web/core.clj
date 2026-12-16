@@ -20,9 +20,10 @@
     [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
     [:meta {:name "csrf-token" :content (force (:anti-forgery-token request))}]
     [:meta {:name "tover-context" :content (str (get-in request [:tover/identity :auth-version]))}]
+    (ui/workspace-meta (:tover/identity request))
     [:title title]
     [:script {:src "/theme.js?v=2"}]
-    [:script {:src "/identity.js?v=4" :defer true}]
+    [:script {:src "/identity.js?v=5" :defer true}]
     [:link {:rel "stylesheet" :href "/app.css"}]
     [:link {:rel "stylesheet" :href "/stock.css?v=operations-3"}]
     [:link {:rel "stylesheet" :href "/inventory.css?v=workflow-2"}]

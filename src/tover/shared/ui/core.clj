@@ -45,6 +45,20 @@
         text])]))
 
 
+(defn- current-workspace
+  {:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]}
+  [{:keys [workspace-id memberships]}]
+  (some #(when (= workspace-id (:workspace-id %)) %) memberships))
+
+
+(defn workspace-meta
+  "The workspace this document belongs to; identity.js names it when another tab changed the selection."
+  {:malli/schema [:=> [:cat [:maybe :map]] [:maybe schema/Hiccup]]}
+  [identity]
+  (when-let [{:keys [workspace-id name]} (current-workspace identity)]
+    [:meta {:name "tover-workspace" :content (str workspace-id) :data-name name}]))
+
+
 (defn app-shell
   {:malli/schema [:=> [:cat :map [:* :any]] schema/Hiccup]}
   [{:keys [identity path error request]} & children]
@@ -59,7 +73,7 @@
                             :aria-current (when active? "page")}) label]))]
     [:div.app-nav-tools
      ;; The selected workspace is named wherever its data is shown.
-     (when-let [current (some #(when (= (:workspace-id identity) (:workspace-id %)) %) (:memberships identity))]
+     (when-let [current (current-workspace identity)]
        [:span.management-secondary {:data-workspace-id (str (:workspace-id current))} (:name current)])
      [:a.nav-icon (nav/link "/workspace" {:aria-label   (i18n/t "Workspaces")               :title (i18n/t "Workspaces")
                                           :aria-current (when (= path "/workspace") "page")})
