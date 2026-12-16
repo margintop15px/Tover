@@ -112,8 +112,8 @@ test('ticking an unknown row shows will-be-created badges', async ({ page }) => 
   await expect(box(page, unknown)).toBeChecked();
   await expect(cell(page, grater, 'product')).toHaveText('Grater (Ozon)');
   await expect(cell(page, peeler, 'product')).toHaveText('Peeler (Ozon)');
-  await expect(cell(page, grater, 'warehouse')).toHaveText('Pushkino');
-  await expect(cell(page, peeler, 'warehouse')).toHaveText('Pushkino');
+  await expect(cell(page, grater, 'warehouse')).toHaveText('Ozon · Pushkino');
+  await expect(cell(page, peeler, 'warehouse')).toHaveText('Ozon · Pushkino');
   // Marked by a corner, not by text in the cell.
   for (const [row, key] of [[grater, 'product'], [peeler, 'product'], [grater, 'warehouse']]) {
     await expect(cell(page, row, key)).toHaveClass(/operations-will-create/);
@@ -142,7 +142,7 @@ test('pick an existing product for an unrecognised row', async ({ page }) => {
   await expect(cell(page, peeler, 'product')).not.toHaveClass(/operations-will-create/);
   // The other line and the warehouse still name what Submit will create; a reload keeps the pick.
   await expect(cell(page, line(unknown, '1'), 'product')).toHaveText('Grater (Ozon)');
-  await expect(cell(page, peeler, 'warehouse')).toHaveText('Pushkino');
+  await expect(cell(page, peeler, 'warehouse')).toHaveText('Ozon · Pushkino');
   await preview(page, [unknown]);
   await expect(cell(page, peeler, 'product')).toHaveText('Teapot');
   expect(errors).toEqual([]);
@@ -161,13 +161,13 @@ test('submit creates warehouse and product and links them', async ({ page }) => 
   await page.goto('/catalogues');
   await expect(page.locator('.catalogue-grid')).toContainText('Grater (Ozon)');
   await page.goto('/catalogues/warehouses');
-  await expect(page.locator('.catalogue-grid')).toContainText('Pushkino');
+  await expect(page.locator('.catalogue-grid')).toContainText('Ozon · Pushkino');
 
   // A later sync reports U2, another peeler from Pushkino: both are linked now, so it names Teapot and Pushkino.
   await preview(page, [resold]);
   await expect(box(page, resold)).not.toBeChecked();
   await expect(cell(page, line(resold), 'product')).toHaveText('Teapot');
-  await expect(cell(page, line(resold), 'warehouse')).toHaveText('Pushkino');
+  await expect(cell(page, line(resold), 'warehouse')).toHaveText('Ozon · Pushkino');
   expect(errors).toEqual([]);
 });
 

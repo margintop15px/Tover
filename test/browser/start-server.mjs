@@ -114,6 +114,7 @@ const program = `
   (defn put [type data] (store/with-store ctx :catalogue :serializable #(runtime/apply-event! % {:type type :data data})))
   (defn hash-of [c] (apply str (repeat 64 c)))
   (defn fbo [source-id] (observations/warehouse-id "browser-ozon" "fbo" source-id))
+  (defn cluster [source-id] (observations/warehouse-id "browser-ozon" "ozon-cluster" source-id))
   (defn listing [sku name]
     (let [id (str "browser-ozon:" sku)]
       {:external-product-id id :entity-id id :connection-id "browser-ozon" :source-id sku :revision 1
@@ -155,20 +156,23 @@ const program = `
     (put :tover.inventory.stock-items.model/stock-item-registered
          {:stock-item-id (str "browser-item-" n) :product-id (str "browser-product-" n) :unit "pcs" :condition "regular" :status "active"
           :revision 1}))
-  ;; Ozon's FBO warehouses: four linked to Tover's, and Pushkino, which Tover does not know.
+  ;; Ozon's FBO warehouses, each in a cluster of its own: FBO stock lives in clusters, so those are linked. Four are
+  ;; linked to Tover's warehouses, and Pushkino's is not known to Tover.
   (doseq [[source-id warehouse name] [["201" "browser-khorugvino" "Khorugvino"] ["202" "browser-tver" "Tver"]
-                                      ["205" "browser-hub-a" "Hub A"] ["206" "browser-hub-b" "Hub B"] ["208" nil "Pushkino"]]
-          :let [id (fbo source-id)]]
-    (put ::sync/external-warehouse-observed
-         {:external-warehouse-id id :entity-id id :connection-id "browser-ozon" :source-id source-id :revision 1
-          :payload-hash (hash-of "b") :adapter-version "test" :observed-at at :last-observed-at at
-          :source-revision-id (str id "#1") :name name :warehouse-type "fbo" :active true :facts (observations/write-json {:name name})})
+                                      ["205" "browser-hub-a" "Hub A"] ["206" "browser-hub-b" "Hub B"] ["208" nil "Pushkino"]]]
+    (doseq [[id type] [[(fbo source-id) "fbo"] [(cluster source-id) "ozon-cluster"]]]
+      (put ::sync/external-warehouse-observed
+           {:external-warehouse-id id :entity-id id :connection-id "browser-ozon" :source-id source-id :revision 1
+            :payload-hash (hash-of "b") :adapter-version "test" :observed-at at :last-observed-at at
+            :source-revision-id (str id "#1") :name name :warehouse-type type :active true
+            :facts (observations/write-json {:name name})}))
+    (put ::sync/external-warehouse-clustered {:external-warehouse-id (fbo source-id) :cluster-id (cluster source-id)})
     (when warehouse
       (put :tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id warehouse :name name :status "active" :revision 1})
       (put :tover.marketplace.warehouses.model/external-warehouse-mapped
-           {:external-warehouse-id id :mapping-revision-id (str id "#1") :connection-id "browser-ozon" :warehouse-type "fbo"
-            :mapping-revision 1 :changed-by (str fixtures/owner-id) :changed-at at :change "mapped" :warehouse-id warehouse
-            :state "confirmed"})))
+           {:external-warehouse-id (cluster source-id) :mapping-revision-id (str (cluster source-id) "#1")
+            :connection-id "browser-ozon" :warehouse-type "ozon-cluster" :mapping-revision 1
+            :changed-by (str fixtures/owner-id) :changed-at at :change "mapped" :warehouse-id warehouse :state "confirmed"})))
   ;; Ozon's listings: Kettle and Sieve linked to Tover's items; Grater and Peeler unknown.
   (doseq [[sku name item] [["101" "Kettle (Ozon)" "browser-item-1"] ["107" "Sieve (Ozon)" "browser-item-7"]
                            ["109" "Grater (Ozon)" nil] ["110" "Peeler (Ozon)" nil]]]
