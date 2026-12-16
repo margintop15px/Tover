@@ -411,6 +411,34 @@
                                     (provenance/review-facts (:provenance facts) lines chosen)])))))
 
 
+(defn- pair
+  {:malli/schema [:=> [:cat :map] [:tuple :any :any]]}
+  [{:keys [stock-item-id warehouse-id]}]
+  [stock-item-id warehouse-id])
+
+
+(defn- pending-openings
+  "Board 17 § Select the opening a sale needs · the id of the opening among the `unselected` entries, by pair of the
+  selection's resolved `lines`. Everything is resolved together, so new names meet new names; ids proposed for new
+  records depend on the batch, hence each line's pair here is matched with its pair there."
+  {:malli/schema [:=> [:cat :map [:sequential :map] [:sequential :map]] [:map-of :any :string]]}
+  [facts lines unselected]
+  (let [openings (filter #(and (= "opening" (:kind %)) (not (:cancel %))) unselected)]
+    (if (empty? openings)
+      {}
+      (let [source        (group-by :entry-id lines)
+            unresolved    (fn [line] (cond-> (dissoc line :entry :entry-id)
+                                       (:new-item? line) (dissoc :stock-item-id)
+                                       (:new-product? line) (dissoc :product-id)
+                                       (:new-warehouse? line) (dissoc :warehouse-id)))
+            picked        (for [id (distinct (map :entry-id lines))] (assoc (:entry (first (source id))) :lines (mapv unresolved (source id))))
+            together      (resolve-lines facts (concat picked openings))
+            [ours theirs] (split-at (count lines) together)
+            offered       (into {} (map (juxt pair :entry-id)) theirs)]
+        (into {} (keep (fn [[mine joint]] (when-let [id (offered (pair joint))] [(pair mine) id])))
+              (map vector (mapcat source (distinct (map :entry-id lines))) ours))))))
+
+
 (defn review
   "The exact effects of accepting `selection` in `order` now: before/after per affected pair, required registrations,
   blocking problems, non-blocking warnings and the fingerprint acceptance must match (nil when `facts` say `:fingerprint? false`, for a caller
@@ -465,7 +493,7 @@
         proposed (tentative (if (seq blocked) [] sellers) usable order now)
         before   (valuation/replay (:records history) (:lines history))
         after    (valuation/replay (into (:records history) (:records proposed)) (into (:lines history) (:lines proposed)))
-        pairs    (distinct (map (juxt :stock-item-id :warehouse-id) (concat usable (when (empty? blocked) replaced))))
+        pairs    (distinct (map pair (concat usable (when (empty? blocked) replaced))))
         problems (vec (distinct (concat changed blocked future
                                         (opening-problems standing usable)
                                         (provenance/acceptance-problems (:provenance facts) usable picked)
@@ -475,25 +503,30 @@
                                         (units-required facts usable changes)
                                         (when-not ordered? (ties usable))
                                         (changes/problems facts usable changes after))))
-        ;; A balance below zero never blocks acceptance; the member is told about it, on the selected line that
-        ;; takes it there (else one on that stock, else the first entry). Only stock the selection touches counts:
+        ;; A balance below zero never blocks acceptance; the member is told about each, on the selected line that
+        ;; takes it there (else one on that stock, else the first entry), with the pending opening left unselected. Only stock the selection touches counts:
         ;; accepted history already below zero elsewhere is not this submit's warning.
         touched  (set pairs)
-        step     (some #(when (and (neg? (:balance-after % 0)) (touched [(:stock-item-id %) (:warehouse-id %)])) %) (:steps after))
-        warnings (vec (when step
-                        (let [{:keys [stock-item-id warehouse-id]} step
-                              occurred-at (some #(when (= (:record-revision-id step) (:record-revision-id %)) (:occurred-at %))
-                                                (concat (:records proposed) (:records history)))
-                              record (some #(when (= (:record-revision-id step) (:record-revision-id %)) %) (:records proposed))
+        below    (vals (reduce (fn [found {:keys [balance-after] :as step}]
+                                 (let [p (pair step)]
+                                   (cond-> found (and (neg? (or balance-after 0)) (touched p) (not (contains? found p))) (assoc p step))))
+                               (array-map) (:steps after)))
+        opening  (if (seq below) (pending-openings facts usable (remove (comp (set (map :entry-id selection)) :entry-id) (vals pending))) {})
+        warnings (vec (for [{:keys [record-revision-id position] :as step} below]
+                        (let [of-step? (comp #{record-revision-id} :record-revision-id)
+                              record   (some #(when (of-step? %) %) (:records proposed))
                               entry-id (some #(when (= (:record-id record) (get-in % [:target :record-id] (:entry-id %))) (:entry-id %)) picked)
-                              pair? #(= [stock-item-id warehouse-id] [(:stock-item-id %) (:warehouse-id %)])
+                              pair?    #(= (pair step) (pair %))
                               ;; `tentative` numbers a record's lines in the order of the entry's expanded lines; a
                               ;; line that does not hold the pair is not trusted, and the warning marks the entry.
-                              line (if entry-id
-                                     (some-> (nth (filter #(= entry-id (:entry-id %)) usable) (:position step) nil) (#(when (pair? %) %)))
-                                     (some #(when (pair? %) %) usable))]
-                          [{:entry-id      (or entry-id (:entry-id line) (first order)) :line-id (:line-id line) :code :negative-balance
-                            :stock-item-id stock-item-id :warehouse-id warehouse-id :occurred-at occurred-at}])))]
+                              line     (if entry-id
+                                         (some-> (nth (filter #(= entry-id (:entry-id %)) usable) position nil) (#(when (pair? %) %)))
+                                         (some #(when (pair? %) %) usable))
+                              needed   (opening (pair step))]
+                          (cond-> {:entry-id      (or entry-id (:entry-id line) (first order)) :line-id (:line-id line)      :code :negative-balance
+                                   :stock-item-id (:stock-item-id step) :warehouse-id                   (:warehouse-id step)
+                                   :occurred-at   (some #(when (of-step? %) (:occurred-at %)) (concat (:records proposed) (:records history)))}
+                            needed (assoc :opening-entry-id needed)))))]
     {:valid?        (and (empty? problems) (seq selection) (= (set order) (set (map :entry-id selection))))
      :effects       (vec (for [[item warehouse :as pair] pairs
                                :let [b (get-in before [:balances pair]) a (get-in after [:balances pair])]]

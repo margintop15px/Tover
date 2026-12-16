@@ -22,7 +22,8 @@
                           'tover.catalogues.stores.model 'tover.catalogues.categories.model
                           'tover.catalogues.products.model 'tover.inventory.stock-items.model
                           'tover.inventory.entries.model 'tover.marketplace.provenance 'tover.inventory.acceptance.model
-                          'tover.workspaces.currency.model 'tover.inventory.stock.model])
+                          'tover.workspaces.currency.model 'tover.inventory.stock.model
+                          'tover.marketplace.sync.model 'tover.marketplace.products.model])
     (f))
   (fn [f]
     (with-redefs [runtime/with-authority (fn [context _touched _isolation read]

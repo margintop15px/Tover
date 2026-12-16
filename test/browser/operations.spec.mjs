@@ -795,3 +795,61 @@ test('an opening takes its date and cost, and a second one leads to the first', 
   await discardAll(page, [second.group.slice(0, -1)]);
   expect(errors).toEqual([]);
 });
+
+// Board chapter 17 § Select the opening a sale needs.
+test('a sale below zero offers the pending opening', async ({ page }) => {
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  page.on('dialog', dialog => dialog.accept());
+  await signIn(page);
+  const suffix = Date.now();
+  await registerCatalogueRecord(page, '/catalogues/warehouses', `Loft ${suffix}`);
+  await page.goto('/operations');
+  const grid = page.locator('#operations-grid');
+  await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
+  const fill = async (line, quantity) => {
+    const input = await editor(grid, line, 'item', '.inventory-goods-editor input, .inventory-cell-editor > input');
+    await input.fill(`Vase ${suffix}`); await input.press('Enter');
+    await idle(page, 'operations-workbench');
+    await choose(page, line, 'warehouse', `Loft ${suffix}`);
+    await type(page, line, 'quantity', quantity);
+  };
+  const purchase = await addOperation(page, 'purchase');
+  const supplier = await editor(grid, purchase.group, 'supplier', '.inventory-cell-editor > input');
+  await supplier.fill(`Kiln ${suffix}`); await supplier.press('Enter');
+  await idle(page, 'operations-workbench');
+  await fill(purchase.line, '1');
+  await type(page, purchase.line, 'price', '10');
+  const only = async (...groups) => {
+    for (const box of await grid.locator('input[data-review-entry]:checked').all()) await box.uncheck();
+    for (const group of groups) await grid.locator(`input[data-review-entry="${group.slice(0, -1)}"]`).check();
+  };
+  await only(purchase.group);
+  await page.locator('.stock-submit').click();
+  await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
+  await idle(page, 'operations-workbench');
+
+  const item = async line => {
+    const choices = await editor(grid, line, 'item', '.inventory-goods-choice');
+    const option = choices.locator('option').filter({ hasText: new RegExp(`^Vase ${suffix}$`) });
+    await expect(option).toHaveCount(1);
+    await choices.selectOption(await option.getAttribute('value'));
+    await idle(page, 'operations-workbench');
+  };
+  const opening = await addOperation(page, 'opening');
+  await item(opening.line);
+  await choose(page, opening.line, 'warehouse', `Loft ${suffix}`);
+  await type(page, opening.line, 'quantity', '15');
+  const sale = await addOperation(page, 'sale');
+  await item(sale.line);
+  await choose(page, sale.line, 'warehouse', `Loft ${suffix}`);
+  await type(page, sale.line, 'quantity', '7');
+  await only(sale.group);
+  const quantity = grid.locator(`tr[data-row-id="${sale.line}"] td[data-column-key="quantity"]`);
+  await expect(quantity).toHaveAttribute('title', /There is an opening that is not accepted yet\./);
+  await shot(page, 'operations-7-sale-needs-opening');
+  await quantity.getByRole('button', { name: 'Select it too' }).click();
+  await expect(grid.locator(`input[data-review-entry="${opening.group.slice(0, -1)}"]`)).toBeChecked();
+  await expect(quantity).not.toHaveClass(/stock-finding/);
+  await discardAll(page, [opening.group.slice(0, -1), sale.group.slice(0, -1)]);
+  expect(errors).toEqual([]);
+});

@@ -15,7 +15,7 @@ export const reviewMarks = review => {
   const add = (item, level) => {
     if (!item['entry-id']) return;
     marks.set(item['entry-id'], [...(marks.get(item['entry-id']) ?? []),
-      { level, code: item.code, line: item['line-id'] ?? null, field: item.field ?? null, message: item.message ?? '' }]);
+      { level, code: item.code, line: item['line-id'] ?? null, field: item.field ?? null, message: item.message ?? '', opening: item['opening-entry-id'] ?? null }]);
   };
   for (const problem of review?.problems ?? []) if (!['order-required', 'entry-changed'].includes(problem.code)) add(problem, 'error');
   for (const warning of review?.warnings ?? []) add(warning, 'warning');
@@ -321,7 +321,9 @@ export class InventoryWorkbench extends HTMLElement {
     const ties = review.problems.filter(problem => problem.code === 'order-required');
     if (ties.length && ties.length === review.problems.length) { this.chooseOrder(response, ties); return; }
     if (!review['valid?']) { this.showCheck(reviewMarks(review)); this.setStatus('Failed', review.problems.map(problem => problem.message).join(' ')); return; }
-    const warnings = (review.warnings ?? []).map(warning => warning.message).join(' ');
+    // The first warning in full; the rows showed the others before Submit.
+    const [first, ...rest] = review.warnings ?? [];
+    const warnings = first ? first.message + (rest.length ? ` ${t('And {count} more.', { count: rest.length })}` : '') : '';
     this.pending = { kind: 'accept', commandId: crypto.randomUUID(), warnings };
     this.setStatus('Saving', warnings);
     this.emit('stock-accept', { workspaceId: this.workspaceId, selection: response.selection, order: response.order, ordered: response.ordered, fingerprint: review.fingerprint, commandId: this.pending.commandId });

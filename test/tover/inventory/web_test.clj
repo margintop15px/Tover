@@ -599,6 +599,12 @@
     (is (nil? (:default-date (input {:occurredAt "2026-11-01T00:00:00Z"}))))))
 
 
+(deftest a-warning-tells-of-the-pending-opening
+  (let [message #(web/problem-message (merge {:code :negative-balance :stock-item-id "tee-m" :warehouse-id "main" :occurred-at "2026-12-10T10:00:00Z"} %) {})]
+    (is (re-find #"2026-12-10 10:00 UTC\. There is an opening that is not accepted yet\.$" (message {:opening-entry-id "o"})))
+    (is (not (re-find #"opening" (message {}))))))
+
+
 (deftest an-amendment-keeps-its-target
   (is (= "o#1" (:amends (web/entry-input {:products [] :stock-items [{:stock-item-id "tee-m"}] :warehouses [{:warehouse-id "main"}]}
                                          workspace "x" 1 {"stock-item-id" "tee-m" "warehouse-id" "main" "quantity" "6" "amends" "o#1"} nil)))))

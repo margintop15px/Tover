@@ -452,6 +452,36 @@
     (is (= ["tee-m" "main" (day 19)] ((juxt :stock-item-id :warehouse-id :occurred-at) (first (:warnings result)))))))
 
 
+(defn- below-zero
+  {:malli/schema [:=> [:cat :map] [:sequential :any]]}
+  [result]
+  (map #(select-keys % [:entry-id :opening-entry-id]) (filter (comp #{:negative-balance} :code) (:warnings result))))
+
+
+(deftest a-sale-names-the-opening-it-needs
+  (let [opening (assoc (entry "o" {:stock-item-id "tee-m" :quantity 15}) :occurred-at (day 1))
+        sale    (operation "sale" "s" {} {:stock-item-id "tee-m" :quantity 7})
+        f       (fn [& entries] (facts entries suppliers))]
+    (is (= [{:entry-id "s" :opening-entry-id "o"}] (below-zero (review (f opening sale) "s"))))
+    (is (true? (:valid? (review (f opening sale) "s"))) "a warning never blocks")
+    (is (= [] (below-zero (review (f opening sale) "o" "s"))))
+    (is (= [{:entry-id "s"}] (below-zero (review (f sale) "s"))) "no opening")
+    (is (= [{:entry-id "s"}] (below-zero (review (f (assoc-in opening [:lines 0 :warehouse-id] "old") sale) "s"))) "another warehouse")))
+
+
+(deftest an-unmapped-opening-is-found-too
+  (let [line {:stock-item-id nil :product-name "Cap" :article "C-1" :warehouse-id nil :warehouse-name "Ozon Moscow"}
+        f    (facts [(assoc (entry "o" (assoc line :quantity 15)) :occurred-at (day 1)) (operation "sale" "s" {} (assoc line :quantity 7))] suppliers)]
+    (is (= [{:entry-id "s" :opening-entry-id "o"}] (below-zero (review f "s"))))))
+
+
+(deftest every-pair-below-zero-warns
+  (let [more (update suppliers :stock-items (fnil conj (:stock-items catalogue))
+                     {:stock-item-id "mug-1" :product-id "mug" :variant-label "1" :unit "pcs" :condition "regular" :status "active" :revision 1})
+        f    (facts [(operation "sale" "s" {} {:stock-item-id "tee-m" :quantity 1}) (operation "sale" "r" {} {:stock-item-id "mug-1" :quantity 1})] more)]
+    (is (= #{["s" "tee-m"] ["r" "mug-1"]} (set (map (juxt :entry-id :stock-item-id) (:warnings (review f "s" "r"))))))))
+
+
 (deftest the-negative-warning-names-its-entry-and-line
   (testing "Marketplace 7 · the selection check marks the row that goes below zero, not the first one reviewed"
     (let [result (review (facts [(operation "purchase" "p" {:supplier-id "tex"} {:stock-item-id "tee-m" :warehouse-id "back" :unit-cost "1.00"})

@@ -688,7 +688,8 @@
       (str (i18n/t "Stock would go below zero.") " "
            (i18n/t "{p0} in {p1} would go below zero on {p2}."
                    {:p0 (get (:item names) (:stock-item-id p) (:stock-item-id p))     :p1 (get (:warehouse names) (:warehouse-id p) (:warehouse-id p))
-                    :p2 (str (str/replace (subs (str negative) 0 16) "T" " ") " UTC")}))
+                    :p2 (str (str/replace (subs (str negative) 0 16) "T" " ") " UTC")})
+           (when (:opening-entry-id p) (str " " (i18n/t "There is an opening that is not accepted yet."))))
       (let [text (i18n/t (or (problem-text (:cause p)) (problem-text code) (second (acceptance/rejection code)) "Check this value."))]
         (cond
           ;; The rule names the Tover warehouse another Ozon warehouse already maps to.

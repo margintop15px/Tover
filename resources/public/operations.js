@@ -84,6 +84,14 @@ class OperationsWorkbench extends InventoryWorkbench {
       this.showSubmit();
       this.scheduleCheck();
     });
+    // Board 17: the pending opening a sale needs joins the selection, and the check runs again.
+    this.addEventListener('opening-select', ({ detail }) => {
+      for (const entry of this.model.pending) if (entry['entry-id'] === detail.entry) this.choices.set(entry.rowId, true);
+      this.selected = this.chosen(this.model);
+      this.grid.selectedEntries = this.selected;
+      this.showSubmit();
+      this.scheduleCheck();
+    });
     // Board 45 slice 5: the Imported filter.
     this.sourceMenu = this.querySelector('.operations-source');
     this.sourceMenu?.addEventListener('change', () => {
@@ -227,6 +235,8 @@ class OperationsWorkbench extends InventoryWorkbench {
         const level = marks.some(mark => mark.level === 'error') ? 'error' : 'warning';
         cells[x] = { ...cells[x], className: [cells[x].className, `stock-finding stock-finding-${level}`].filter(Boolean).join(' '),
           title: [...new Set([...(cells[x].title ?? '').split('\n'), ...marks.map(mark => mark.message)])].filter(Boolean).join('\n') };
+        const opening = marks.find(mark => mark.opening)?.opening, label = t('Select it too');
+        if (opening) cells[x].actions = [...(cells[x].actions ?? []), { type: 'opening-select', id: row.id, entry: opening, label, icon: label, className: 'operations-existing' }];
       }
       return { ...row, cells };
     }) };
