@@ -5,7 +5,10 @@
   Per stock item with a confirmed product mapping and Ozon cluster with a confirmed warehouse mapping (board 45 ·
   Compare stock per Ozon cluster), difference = Ozon's `present` summed over the cluster's warehouses − Tover's
   balance at the snapshot's observation time. Seller warehouses and single Ozon warehouses are not compared. An
-  item is compared only when every Ozon warehouse holding it lies in a linked cluster. An item
+  item is compared only when every Ozon warehouse holding it lies in a linked cluster. When stores of several
+  connections share a cluster's Tover warehouse (board 45 · Share a cluster warehouse between stores), their Ozon
+  quantities are summed: each other store's newest snapshot by then plus its own operations accepted since. The item
+  waits for the operations of them all, and one store proposes its moves. An item
   with an undecided operation of the connection is `waiting for operations`; `set aside` and `no effect` count as
   decided. So does an accepted operation whose source changed
   until its correction is decided: pending or still to be proposed, it waits; one that can never be proposed does
@@ -32,7 +35,8 @@
     [tover.marketplace.operations.steps :as steps]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
-    [tover.marketplace.sync.observations :as observations])
+    [tover.marketplace.sync.observations :as observations]
+    [tover.marketplace.warehouses.model :as warehouses])
   (:import
     [java.time Instant OffsetDateTime]
     [java.time.temporal ChronoUnit]))
@@ -58,6 +62,25 @@
   [:map [:run-id Ref] [:observed-at At]])
 
 
+(def Step
+  "One quantity change of a store's accepted operation."
+  [:map [:stock-item-id Ref] [:warehouse-id Ref] [:quantity-change :int] [:occurred-at inst?]])
+
+
+(def Store
+  "What the comparison reads of another store: as in `Facts`, `active` whether its connection is, and `steps` the
+  changes its own accepted operations made."
+  [:map
+   [:connection-id Ref]
+   [:active :boolean]
+   [:passes [:sequential :map]]
+   [:cluster-index :map]
+   [:mappings [:map-of :string :map]]
+   [:warehouse-mappings [:map-of :string :map]]
+   [:undecided [:set :string]]
+   [:steps [:sequential Step]]])
+
+
 (def Facts
   "What the comparison reads of one connection. `passes` are the finished stock-by-warehouse passes, newest first
   (`sync/finished-passes`); `cluster-figures` the rule's sums of their FBO figures per cluster warehouse
@@ -65,7 +88,8 @@
   the connection's product and warehouse mappings; `history` the accepted records and lines; `undecided` the stock
   items with an undecided operation; `balances`, optional, Tover's
   balances by run id ({run-id {[item warehouse] quantity}}), else read from `history` at each snapshot;
-  `cluster-index`, optional, the cluster figures by [run-id listing] (`indexed`)."
+  `cluster-index`, optional, the cluster figures by [run-id listing] (`indexed`). `others` are the stores that share
+  a cluster's Tover warehouse with this one (`Store`), in any state: a paused store's stock is still there."
   [:map
    [:connection-id Ref]
    [:passes [:sequential :map]]
@@ -75,7 +99,8 @@
    [:history {:optional true} [:maybe [:map [:records [:sequential :map]] [:lines [:sequential :map]]]]]
    [:undecided {:optional true} [:set :string]]
    [:balances {:optional true} [:map-of :string :map]]
-   [:cluster-index {:optional true} :map]])
+   [:cluster-index {:optional true} :map]
+   [:others {:optional true} [:sequential Store]]])
 
 
 ;; Instants
@@ -161,28 +186,71 @@
 (declare indexed)
 
 
+(defn- homes
+  "The Tover warehouses the store's linked clusters are."
+  {:malli/schema [:=> [:cat :map] [:set :string]]}
+  [{:keys [connection-id warehouse-mappings]}]
+  (into #{} (keep (fn [[_ m]] (when (= "ozon-cluster" (:warehouse-type m)) (:warehouse-id m)))) (confirmed warehouse-mappings connection-id)))
+
+
+(defn- stated
+  "Ozon's quantities of the item in one pass of a store, {warehouse quantity}, stock in no linked cluster under nil;
+  nil when the pass does not speak for the item."
+  {:malli/schema [:=> [:cat :map :map :string] [:maybe [:map-of [:maybe :string] :int]]]}
+  [{:keys [connection-id mappings cluster-index]} {:keys [run-id asked]} item]
+  (when-let [listings (seq (filter asked (keep (fn [[id m]] (when (= item (:stock-item-id m)) id)) (confirmed mappings connection-id))))]
+    (reduce (fn [sums {:keys [warehouse-id present]}] (update sums warehouse-id (fnil + 0) present))
+            {}
+            (mapcat #(get cluster-index [run-id %]) listings))))
+
+
+(defn store-stock-at
+  "Another store's Ozon stock of `item` at the instant `at`, {warehouse quantity}: its newest snapshot by then, and its
+  own operations accepted since that snapshot. Nil when it has no snapshot that old or that one does not speak for
+  the item."
+  {:malli/schema [:=> [:cat Store :string :any] [:maybe [:map-of [:maybe :string] :int]]]}
+  [{:keys [passes steps] :as store} item at]
+  (let [at     ^Instant (instant at)
+        pass   (some #(when-not (.isAfter ^Instant (instant (:observed-at %)) at) %) passes)
+        since  (some-> pass :observed-at instant)
+        places (homes store)]
+    (when-let [quantities (when pass (stated store pass item))]
+      (reduce (fn [sums {:keys [warehouse-id quantity-change]}] (update sums warehouse-id (fnil + 0) quantity-change))
+              quantities
+              (filter (fn [{:keys [stock-item-id warehouse-id occurred-at]}]
+                        (and (= item stock-item-id) (places warehouse-id)
+                             (.isAfter ^Instant occurred-at since) (not (.isAfter ^Instant occurred-at at))))
+                      steps)))))
+
+
+(defn- sellers
+  "The other stores that sell the item."
+  {:malli/schema [:=> [:cat Facts :string] [:sequential Store]]}
+  [{:keys [others]} item]
+  (filter (fn [{:keys [mappings connection-id]}] (some #(= item (:stock-item-id %)) (vals (confirmed mappings connection-id)))) others))
+
+
 (defn- item-rows
   "The item's differences in one finished pass, by cluster warehouse; nil when the item is not compared there. Ozon's
-  quantity is the rule's sum over the cluster's warehouses (`cluster-stock`); stock in an Ozon warehouse no linked
-  cluster holds keeps the item from being compared."
+  quantity is the rule's sum over the cluster's warehouses (`cluster-stock`) and over the stores that sell the item;
+  stock of any of them in an Ozon warehouse no linked cluster holds, or a store whose stock then is not known, keeps
+  the item from being compared."
   {:malli/schema [:=> [:cat :map :map :string] [:maybe [:vector Difference]]]}
-  [{:keys [connection-id mappings warehouse-mappings] :as facts} {:keys [run-id asked] :as pass} item]
-  (let [listings (filterv asked (keep (fn [[id m]] (when (= item (:stock-item-id m)) id)) (confirmed mappings connection-id)))
-        index    (or (:cluster-index facts) (:cluster-index (indexed facts)))
-        stated   (mapcat #(get index [run-id %]) listings)
-        ozon     (reduce (fn [sums {:keys [warehouse-id present]}] (update sums warehouse-id (fnil + 0) present)) {} stated)
-        tover    (tover-at facts pass)
-        homes    (vec (sort (distinct (keep (fn [[_ m]] (when (= "ozon-cluster" (:warehouse-type m)) (:warehouse-id m)))
-                                            (confirmed warehouse-mappings connection-id)))))
-        compared (filterv #(or (not (zero? (get tover [item %] 0))) (pos? (get ozon % 0))) homes)]
-    (when (and (seq listings)
-               (not (pos? (get ozon nil 0)))
-               (seq compared))
-      (mapv (fn [warehouse]
-              (let [balance (get tover [item warehouse] 0)]
-                {:stock-item-id item :warehouse-id warehouse :ozon (get ozon warehouse 0) :tover balance
-                 :difference    (- (get ozon warehouse 0) balance)}))
-            compared))))
+  [facts pass item]
+  (let [facts  (cond-> facts (not (:cluster-index facts)) indexed)
+        others (sellers facts item)
+        stocks (into [(stated facts pass item)] (map #(store-stock-at % item (:observed-at pass))) others)]
+    (when (and (every? some? stocks) (not-any? #(pos? (get % nil 0)) stocks))
+      (let [ozon     (apply merge-with + stocks)
+            tover    (tover-at facts pass)
+            compared (filterv #(or (not (zero? (get tover [item %] 0))) (pos? (get ozon % 0)))
+                              (sort (into (homes facts) (mapcat homes) others)))]
+        (when (seq compared)
+          (mapv (fn [warehouse]
+                  (let [balance (get tover [item warehouse] 0)]
+                    {:stock-item-id item :warehouse-id warehouse :ozon (get ozon warehouse 0) :tover balance
+                     :difference    (- (get ozon warehouse 0) balance)}))
+                compared))))))
 
 
 (defn differences
@@ -227,11 +295,18 @@
                  (conj moves {:from f :to t :quantity n})))))))
 
 
+(defn- undecided?
+  "Whether an operation of any store that sells the item is undecided."
+  {:malli/schema [:=> [:cat Facts :string] :boolean]}
+  [facts item]
+  (boolean (some #(contains? (:undecided %) item) (cons facts (sellers facts item)))))
+
+
 (defn- state
   {:malli/schema [:=> [:cat Facts :string [:sequential Difference] [:maybe Snapshot]] State]}
-  [{:keys [undecided]} item rows agreeing]
+  [facts item rows agreeing]
   (cond
-    (contains? undecided item) "waiting for operations"
+    (undecided? facts item) "waiting for operations"
     (agrees? rows) "equal"
     (and agreeing (zero? (reduce + 0 (map :difference rows)))) "moved"
     :else "unexplained"))
@@ -303,27 +378,69 @@
                item))))))
 
 
-(defn load-facts
-  "`Facts` of one connection: plan 4's operation facts once (mappings, operations and history), the
-  retained passes and figures, and Tover's balances at every pass from one replay of the mapped items' history."
-  {:malli/schema [:=> [:cat :map :string] Facts]}
+(defn- store-facts
+  "`Facts` of one connection without balances, others and steps, and `acceptances`, its accepted operations."
+  {:malli/schema [:=> [:cat :map :string] :map]}
   [context connection-id]
   (let [operation-facts (operations/load-facts context connection-id)
-        passes          (vec (take sync/retained-passes (sync/finished-passes context connection-id "stock-by-warehouse")))
-        facts           {:connection-id      connection-id
-                         :connection         (:connection operation-facts)
-                         :pending            (:entries operation-facts)
-                         :passes             passes
-                         :cluster-figures    (cluster-stock/rows context connection-id (mapv :run-id passes))
-                         :mappings           (:mappings operation-facts)
-                         :warehouse-mappings (:warehouse-mappings operation-facts)
-                         :undecided          (into (undecided operation-facts)
-                                                   (changed context operation-facts connection-id))}
-        history         (narrowed (:history operation-facts) (set (items facts)))
-        at              (balances-at history (map :observed-at passes))]
-    (assoc (indexed facts)
+        passes          (vec (take sync/retained-passes (sync/finished-passes context connection-id "stock-by-warehouse")))]
+    (indexed {:connection-id      connection-id
+              :connection         (:connection operation-facts)
+              :pending            (:entries operation-facts)
+              :history            (:history operation-facts)
+              :acceptances        (:acceptances operation-facts)
+              :passes             passes
+              :cluster-figures    (cluster-stock/rows context connection-id (mapv :run-id passes))
+              :mappings           (:mappings operation-facts)
+              :warehouse-mappings (:warehouse-mappings operation-facts)
+              :undecided          (into (undecided operation-facts)
+                                        (changed context operation-facts connection-id))})))
+
+
+(defn sharing-stores
+  "The other connections whose linked clusters share a Tover warehouse with `connection-id`'s, directly or through
+  another store, sorted; `mappings` are every connection's warehouse mappings."
+  {:malli/schema [:=> [:cat [:sequential :map] :string] [:vector :string]]}
+  [mappings connection-id]
+  (let [places (update-vals (group-by :connection-id mappings)
+                            (fn [rows] (homes {:connection-id      (:connection-id (first rows))
+                                               :warehouse-mappings (into {} (map (juxt :external-warehouse-id identity)) rows)})))]
+    (loop [found #{connection-id}]
+      (let [held (into #{} (mapcat places) found)
+            more (into found (keep (fn [[id own]] (when (some held own) id))) places)]
+        (if (= more found) (vec (sort (disj found connection-id))) (recur more))))))
+
+
+(defn load-facts
+  "`Facts` of one connection: plan 4's operation facts once (mappings, operations and history), the
+  retained passes and figures, and Tover's balances at every pass from one replay of the mapped items' history; and
+  the stores that share a cluster's warehouse with it."
+  {:malli/schema [:=> [:cat :map :string] Facts]}
+  [context connection-id]
+  (let [{:keys [passes] :as facts} (store-facts context connection-id)
+        history                    (narrowed (:history facts) (set (items facts)))
+        at (balances-at history (map :observed-at passes))
+        ;; ponytail: every sharing store's facts are read again for each of them; share them per round if workspaces
+        ;; with many stores in one cluster appear.
+        others (mapv #(store-facts context %)
+                     (sharing-stores (vec (vals (runtime/coeffect ::warehouses/mappings context {}))) connection-id))
+        occurred                   (into {} (map (juxt :record-revision-id (juxt :record-id (comp instant :occurred-at)))) (:records history))
+        changes                    (when (seq others)
+                                     (group-by :record-id (for [{:keys [record-revision-id] :as step} (:steps (valuation/replay (:records history) (:lines history)))
+                                                                :when (:quantity-change step)
+                                                                :let [[record-id at] (occurred record-revision-id)]]
+                                                            (assoc (select-keys step [:stock-item-id :warehouse-id :quantity-change]) :record-id record-id :occurred-at at))))]
+    (assoc (dissoc facts :acceptances)
            :history history
-           :balances (into {} (map (fn [{:keys [run-id observed-at]}] [run-id (get at (instant observed-at) {})])) passes))))
+           :balances (into {} (map (fn [{:keys [run-id observed-at]}] [run-id (get at (instant observed-at) {})])) passes)
+           :others (mapv (fn [{:keys [connection acceptances] :as store}]
+                           (assoc (select-keys store [:connection-id :passes :cluster-index :mappings :warehouse-mappings :undecided])
+                                  :active (= "active" (:sync-state connection))
+                                  :steps (into [] (mapcat #(get changes %))
+                                               (distinct (for [acceptance (vals acceptances)
+                                                               :when      (= (:connection-id store) (:connection-id acceptance))]
+                                                           (:record-id acceptance))))))
+                         others))))
 
 
 (defmethod runtime/coeffect ::facts
@@ -389,18 +506,32 @@
    [:waiting {:optional true} :boolean]])
 
 
+(defn- proposed-elsewhere?
+  "Whether another store proposes the item's moves: the least active connection id among the stores that sell it does,
+  and while a Transfer another store proposed is still pending, nobody else."
+  {:malli/schema [:=> [:cat :map :string] :boolean]}
+  [{:keys [connection-id pending] :as facts} item]
+  (let [others (sellers facts item)
+        ids    (into #{} (map :connection-id) others)]
+    (boolean (or (some #(and (:active %) (neg? (compare (:connection-id %) connection-id))) others)
+                 (some (fn [{:keys [entry-id lines]}]
+                         (and (provenance/move-entry-id? entry-id) (ids (provenance/move-connection entry-id))
+                              (some #(= item (:stock-item-id %)) lines)))
+                       pending)))))
+
+
 (defn evaluate
   "What the newest snapshot says of `item`: the moves from its last agreeing snapshot (empty unless `moved`); while
-  it waits for operations, no moves and `waiting`; else `{:refusal :stale}` when it is not compared or has no
+  it waits for operations or another store proposes them, no moves and `waiting`; else `{:refusal :stale}` when it is not compared or has no
   agreeing snapshot."
   {:malli/schema [:=> [:cat Facts :string] [:or Evaluation [:map [:refusal :keyword]]]]}
-  [{:keys [passes undecided] :as facts} item]
+  [{:keys [passes] :as facts} item]
   (let [pass     (first passes)
         rows     (when pass (item-rows facts pass item))
         agreeing (when rows (last-agreeing facts item))
         st       (when rows (state facts item rows agreeing))]
     (cond
-      (and pass (contains? undecided item))
+      (and pass (or (undecided? facts item) (proposed-elsewhere? facts item)))
       (cond-> {:stock-item-id item :current-run (:run-id pass) :moves [] :waiting true} agreeing (assoc :last-agreeing agreeing))
       (nil? agreeing) {:refusal :stale}
       :else {:stock-item-id item :current-run (:run-id pass) :last-agreeing agreeing

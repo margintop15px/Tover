@@ -919,3 +919,113 @@
       (is (false? (correcting? (assoc-in (assoc-in base [:new-proposal :entry :lines 0 :quantity] 2) [:latest :cancelled] true) now))))
     (testing "A change intake would propose does"
       (is (true? (correcting? (assoc-in base [:new-proposal :entry :lines 0 :quantity] 2) now))))))
+
+
+;; Board 45 · Share a cluster warehouse between stores
+
+
+(def ^:private c2 "00000000-0000-0000-0000-00000000c046")
+(def ^:private c2-hub-7 (str c2 ":fbo:7"))
+
+
+(defn- two-stores!
+  "`setup!` with a second store that also sells red and links cluster 7 to Ozon 7; 6 more red in Ozon 7, 16 in all."
+  {:malli/schema [:=> [:cat :any] :map]}
+  [repo]
+  (let [{:keys [ctx accept!] :as setup} (detection (setup! repo))
+        cluster (str c2 ":ozon-cluster:7")]
+    (operations-test/connect-store! ctx c2)
+    (seed-all! ctx [[::warehouses/external-warehouse-mapped (assoc (warehouse-mapped cluster "ozon-cluster" "ozon-7") :connection-id c2)]])
+    (accept! "stock-c2" "purchase" "2026-11-02T00:00:00Z" [["red" "ozon-7" 6]])
+    (assoc setup
+           :pass-2! (fn [run-id at stated] (seed-all! ctx (pass-events c2 run-id at stated)))
+           :accept-2! (fn [record kind at changes]
+                        (seed-all! ctx (conj (vec (accepted record kind at changes))
+                                             [::provenance/source-operation-accepted
+                                              {:source-operation-id (str c2 ":fbo-posting:" record) :connection-id c2    :revision    1 :record-id record
+                                               :accepted-by         (str member)                    :edited        false :accepted-at "2026-11-26T00:00:00Z"
+                                               :mappings-used       "[]" :reflected-revision 1}]))))))
+
+
+(deftest stores-of-one-cluster-are-summed
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [pass! pass-2! differences]} (two-stores! repo)]
+        (pass-2! "B1" "2026-11-21T05:00:00Z" {["100" c2-hub-7] 6})
+        (pass! "D1" (day 21) equal)
+        (let [red (item (differences) "red")]
+          (is (= [["ozon-7" 16 16 0] ["ozon-8" 10 10 0]] (rows red)))
+          (is (= "equal" (:state red))))))))
+
+
+(deftest a-sale-between-two-snapshots-is-no-difference
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [pass! pass-2! accept-2! accept! differences]} (two-stores! repo)]
+        (pass-2! "B1" "2026-11-21T12:00:00Z" {["100" c2-hub-7] 6})
+        (accept-2! "sale-c2" "sale" "2026-11-21T13:00:00Z" [["red" "ozon-7" -2]])
+        (pass! "D1" "2026-11-21T14:00:00Z" equal)
+        (is (= [["ozon-7" 14 14 0] ["ozon-8" 10 10 0]] (rows (item (differences) "red"))))
+        (testing "a sale before the other store's snapshot is already in it"
+          (accept-2! "older-c2" "sale" "2026-11-21T11:00:00Z" [["red" "ozon-7" -1]])
+          (is (= [["ozon-7" 14 13 1] ["ozon-8" 10 10 0]] (rows (item (differences) "red")))))
+        (testing "a record of no store explains nothing"
+          (accept! "manual" "write-off" "2026-11-21T13:30:00Z" [["red" "ozon-7" -1]])
+          (is (= [["ozon-7" 14 12 2] ["ozon-8" 10 10 0]] (rows (item (differences) "red")))))))))
+
+
+(deftest the-item-waits-for-every-store
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx pass! pass-2! accept! differences]} (two-stores! repo)]
+        (accept! "blue-7" "opening" "2026-11-01T00:00:00Z" [["blue" "ozon-7" 10]])
+        (pass-2! "B1" "2026-11-21T05:00:00Z" {["100" c2-hub-7] 6})
+        (pass! "D1" (day 21) (assoc equal ["200" hub-7] 10))
+        (seed-all! ctx [[::sync/source-operation-observed (@#'operations-test/operation-of c2 "P9" 1)]])
+        (is (= "waiting for operations" (:state (item (differences) "red"))))
+        (testing "an item only this store sells is compared alone"
+          (is (= "equal" (:state (item (differences) "blue")))))))))
+
+
+(deftest no-snapshot-of-the-other-store-yet
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [pass! pass-2! differences]} (two-stores! repo)]
+        (pass! "D1" (day 21) equal)
+        (is (nil? (item (differences) "red")))
+        (pass-2! "B1" (day 22) {["100" c2-hub-7] 6})
+        (is (nil? (item (differences) "red")) "its first snapshot is later than this one")
+        (pass! "D2" (day 23) equal)
+        (is (= "equal" (:state (item (differences) "red"))))))))
+
+
+(deftest stock-of-the-other-store-in-no-cluster-blocks-the-item
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [pass! pass-2! differences]} (two-stores! repo)]
+        (pass-2! "B1" "2026-11-21T05:00:00Z" {["100" c2-hub-7] 6 ["100" (str c2 ":fbo:404")] 1})
+        (pass! "D1" (day 21) equal)
+        (is (nil? (item (differences) "red")))))))
+
+
+(deftest one-store-proposes-a-shared-move
+  (doseq [paused? [false true]]
+    (support/with-store
+      (fn [repo _]
+        (let [{:keys [ctx pass! pass-2! detect! moved]} (two-stores! repo)
+              pause! (fn [] (seed-all! ctx [[::connections/marketplace-connection-paused
+                                             {:connection-id c :sync-state "paused" :reason "manager" :paused-by (str member) :paused-at (day 24)}]]))]
+          (pass! "D1" (day 21) equal)
+          (pass-2! "B1" "2026-11-21T07:00:00Z" {["100" c2-hub-7] 6})
+          (pass! "D2" (day 22) equal)
+          (pass! "D3" (day 23) moved-5)
+          (pass-2! "B2" "2026-11-23T07:00:00Z" {["100" c2-hub-7] 6})
+          (when paused? (pause!))
+          (detect!)
+          (is (= (if paused? [(str "move:" c2 "|red|B1|ozon-7|ozon-8")] [(str "move:" c "|red|D2|ozon-7|ozon-8")]) (moved)))
+          (is (= 0 (detect!)))
+          (when-not paused?
+            (testing "paused afterwards, its pending Transfer is not proposed again by the other store"
+              (pause!)
+              (is (= 0 (detect!)))
+              (is (= 1 (count (moved)))))))))))
