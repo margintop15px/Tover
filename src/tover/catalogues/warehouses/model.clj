@@ -76,7 +76,10 @@
         balances                (:balances (valuation/replay records lines))
         pending                 (runtime/coeffect :tover.inventory.entries.model/pending context {})]
     {:stock?        (boolean (some (fn [[[_ w] b]] (and (= w warehouse-id) (not (zero? (:quantity b))))) balances))
-     :pending-entry (some (fn [entry] (when (some #(= warehouse-id (:warehouse-id %)) (:lines entry)) (:entry-id entry))) pending)}))
+     ;; A transfer names its warehouses on the entry, every other kind on its lines.
+     :pending-entry (some (fn [{:keys [entry-id from-warehouse-id to-warehouse-id lines]}]
+                            (when (some #{warehouse-id} (into [from-warehouse-id to-warehouse-id] (map :warehouse-id) lines)) entry-id))
+                          pending)}))
 
 
 (def ^:private all

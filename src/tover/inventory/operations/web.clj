@@ -192,17 +192,25 @@
   (if value (valuation/display-amount value currency) ""))
 
 
+(defn- marked-name
+  {:malli/schema [:=> [:cat :map] :string]}
+  [row]
+  (cond-> (:name row) (not (active? row)) (str " " (i18n/t "(archived)"))))
+
+
 (defn- names
+  "Names by id, marked where the record is archived; `:item` joins the product name and the variant, unmarked."
   {:malli/schema [:=> [:cat :map] :map]}
   [{:keys [products stock-items warehouses suppliers stores]}]
-  (let [product (into {} (map (juxt :product-id :name)) products)]
+  (let [product (into {} (map (juxt :product-id :name)) products)
+        marked  (fn [k rows] (into {} (map (juxt k marked-name)) rows))]
     {:item      (into {} (map (fn [{:keys [stock-item-id product-id variant-label]}]
                                 [stock-item-id (str (product product-id) (when (not-empty variant-label) (str " / " variant-label)))]))
                       stock-items)
-     :product   product
-     :warehouse (into {} (map (juxt :warehouse-id :name)) warehouses)
-     :supplier  (into {} (map (juxt :supplier-id :name)) suppliers)
-     :store     (into {} (map (juxt :store-id :name)) stores)}))
+     :product   (marked :product-id products)
+     :warehouse (marked :warehouse-id warehouses)
+     :supplier  (marked :supplier-id suppliers)
+     :store     (marked :store-id stores)}))
 
 
 (defn- options
@@ -210,7 +218,7 @@
   [rows k current]
   (into [{:value "" :label ""}]
         (for [r (sort-by (comp records/name-key :name) rows) :when (or (active? r) (= current (k r)))]
-          {:value (k r) :label (cond-> (:name r) (not (active? r)) (str " " (i18n/t "(archived)")))})))
+          {:value (k r) :label (marked-name r)})))
 
 
 (defn- choice
@@ -280,9 +288,7 @@
           index         (or (get by-name kind) (acceptance/name-index rows id-key))
           id            (get index (acceptance/text-key name))]
       (if id
-        {:text    (cond-> (get-in label [kind id] name)
-                    (not (active? (some #(when (= id (get % id-key)) %) rows))) (str " " (i18n/t "(archived)")))
-         :create? false}
+        {:text (get-in label [kind id] name) :create? false}
         {:text name :create? true}))))
 
 

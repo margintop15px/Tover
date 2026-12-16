@@ -225,6 +225,11 @@
           (save "s2" {:entry-id "b" :lines [{:line-id "b-0" :stock-item-id "item:a-0" :warehouse-id "back"}]})
           (is (= [:pending-reference "b"]
                  ((juxt :type :entry) (rejection #(execute! ctx ::warehouses/archive-warehouse "x2" {:warehouse-id "back" :revision 1}))))))
+        (testing "so is one a pending transfer names as its source or destination"
+          (execute! ctx ::warehouses/register-warehouse "w3" {:warehouse-id "shop" :name "Shop"})
+          (save "s3" {:entry-id "t" :kind "transfer" :from-warehouse-id "main" :to-warehouse-id "shop" :lines [{:line-id "t-0" :stock-item-id "item:a-0" :quantity "1"}]})
+          (is (= [:pending-reference "t"]
+                 ((juxt :type :entry) (rejection #(execute! ctx ::warehouses/archive-warehouse "x5" {:warehouse-id "shop" :revision 1}))))))
         (testing "a product with an active stock item cannot be archived; one that had items cannot be deleted"
           (is (= :active-stock-items (:type (rejection #(execute! ctx ::products/archive-product "x3" {:product-id "tee" :revision 1})))))
           (is (= :had-stock-item (:type (rejection #(execute! ctx ::products/delete-product "x4" {:product-id "tee" :revision 1}))))))))))

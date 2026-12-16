@@ -252,6 +252,22 @@
                         ["options"]))))))
 
 
+(deftest operations-mark-archived-records
+  (testing "Boards 08-10, 12 · an operation keeps its archived supplier, store, product and warehouse, marked"
+    (let [gone   (-> catalogue
+                     (assoc-in [:suppliers 0 :status] "archived")
+                     (assoc-in [:stores 0 :status] "archived")
+                     (assoc-in [:products 0 :status] "archived")
+                     (assoc-in [:warehouses 0 :status] "archived"))
+          bought {:record-id "b" :record-revision-id "b#1" :kind "purchase" :occurred-at at :supplier-id "tex"
+                  :lines     [{:position 0 :stock-item-id "tee-m" :warehouse-id "main" :quantity-change 5 :unit-cost "200.00"}]}
+          marked (operations/operations-grid {:catalogue gone :pending [] :findings [] :accepted (conj accepted bought) :currency "RUB" :preview? false})
+          draft  (operations/operations-grid {:catalogue gone :pending [purchase] :findings [] :accepted [] :currency "RUB" :preview? true})]
+      (is (= ["Textiles LLC (archived)" "T-shirt (archived)" "Main (archived)"] (map #(column marked "b|0" %) ["supplier" "product" "warehouse"])))
+      (is (= "Web shop (archived)" (column marked "s|0" "store")))
+      (is (= ["Textiles LLC (archived)" "Main (archived)"] (map #(column draft "p|p-0" %) ["supplier" "warehouse"]))))))
+
+
 (deftest barcode-picks-the-item-and-no-default-stays-blank
   (let [with-code (assoc catalogue :barcodes [{:stock-item-id "tee-m" :barcode "4600000000017"}])]
     (is (= "tee-m" (:stock-item-id (first (:lines (operations/operation-input with-code stocked workspace "p" 2 {"field" "item" "line-id" "p-0" "value" "4600000000017"} purchase)))))))
