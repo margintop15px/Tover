@@ -183,21 +183,50 @@
          :currency             (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))}))))
 
 
+(defn- opening-line-ids
+  "The stored line ids of the calculated openings `entry-ids`, by entry id."
+  {:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string [:vector :string]]]}
+  [context entry-ids]
+  (if (empty? entry-ids)
+    {}
+    (update-vals (group-by :entry-id (filter (comp (set entry-ids) :entry-id) (records/all-records context ::entries/entry-lines :entry-line-id)))
+                 #(mapv :line-id %))))
+
+
+(defn- opening-listings
+  "The listing of each calculated opening's lines by line id: its own, or the first one linked to its stock item."
+  {:malli/schema [:=> [:cat :map [:sequential :string] [:map-of :string :map]] [:map-of :string :map]]}
+  [context entry-ids listings]
+  (let [linked (when (seq entry-ids)
+                 (into {} (comp (filter #(= "confirmed" (:state %))) (map (juxt (juxt :connection-id :stock-item-id) :external-product-id)))
+                       (sort-by :external-product-id #(compare %2 %1) (vals (runtime/coeffect ::products/mappings context {})))))]
+    (into {} (for [[entry-id line-ids] (opening-line-ids context entry-ids)
+                   :let                [connection-id (provenance/opening-connection entry-id)
+                                        item (subs (provenance/opening-item entry-id) (inc (count connection-id)))
+                                        listing (get listings (or (provenance/opening-listing entry-id) (get linked [connection-id item])))]
+                   :when               listing
+                   line-id             line-ids]
+               [line-id (proposals/listing-fields listing)]))))
+
+
 (defn import-listings
-  "Marketplace 7 · the Ozon listing each line of the import entries `entry-ids` names, as `proposals/listing-fields`,
-  by line id; lines naming no single listing are left out."
+  "Marketplace 7 · the Ozon listing each line of the import entries and calculated openings `entry-ids` names, as
+  `proposals/listing-fields`, by line id; lines naming no single listing are left out."
   {:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string :map]]}
   [context entry-ids]
-  (let [operations (vals (load-operations context (mapv provenance/import-source (filter provenance/import-entry-id? entry-ids))))
-        listings   (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %})) (sort (set (map :connection-id operations))))
+  (let [openings   (filterv provenance/opening-entry-id? entry-ids)
+        operations (vec (vals (load-operations context (mapv provenance/import-source (filter provenance/import-entry-id? entry-ids)))))
+        listings   (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %}))
+                         (sort (into (set (map :connection-id operations)) (map provenance/opening-connection) openings)))
         by-id      (into {} (map (juxt :external-product-id identity)) listings)
         facts      {:products listings :operations (by-source operations)}]
-    (into {} (for [{:keys [source-operation-id] :as operation} operations
-                   [line-key {:keys [external-product-id]}]    (proposals/line-links facts operation)
-                   :let [listing (get by-id external-product-id)]
-                   :when listing]
-               [(str source-operation-id "/" line-key)
-                (proposals/listing-fields listing)]))))
+    (into (opening-listings context openings by-id)
+          (for [{:keys [source-operation-id] :as operation} operations
+                [line-key {:keys [external-product-id]}]    (proposals/line-links facts operation)
+                :let [listing (get by-id external-product-id)]
+                :when listing]
+            [(str source-operation-id "/" line-key)
+             (proposals/listing-fields listing)]))))
 
 
 (defmethod runtime/coeffect ::import-listings
@@ -219,11 +248,12 @@
   ;; Marketplace 7: what acceptance needs to save the links of the selected import entries' lines, each row loaded by
   ;; id except the connections' listings, definitions and every connection's warehouse mappings (the FBO rule).
   [context entry-ids]
-  (let [operations (vals (load-operations context (mapv provenance/import-source entry-ids)))]
-    (if (empty? operations)
+  (let [openings   (filterv provenance/opening-entry-id? entry-ids)
+        operations (vec (vals (load-operations context (mapv provenance/import-source (filter provenance/import-entry-id? entry-ids)))))]
+    (if (and (empty? operations) (empty? openings))
       {}
       (let [related     (sync/load-rows context ::sync/source-operations (vec (keep :related-operation operations)))
-            connection? (set (map :connection-id operations))
+            connection? (into (set (map :connection-id operations)) (map provenance/opening-connection) openings)
             listings    (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %})) (sort connection?))
             externals   (into {} (mapcat #(external-warehouses context {:connection-id %})) (sort connection?))
             mappings    (runtime/coeffect ::warehouses/mappings context {})
@@ -231,6 +261,7 @@
             lines       (into {} (for [{:keys [source-operation-id] :as operation} operations
                                        [line-key link] (proposals/line-links facts operation)]
                                    [(str source-operation-id "/" line-key) link]))
+            lines       (into lines (mapcat (fn [[entry-id line-ids]] (provenance/opening-links entry-id line-ids))) (opening-line-ids context openings))
             moves       (into {} (for [{:keys [source-operation-id from-warehouse to-warehouse]} operations]
                                    [(provenance/import-entry-id source-operation-id)
                                     (into {} (remove (comp nil? val)) {:from (proposals/cluster-of facts from-warehouse)

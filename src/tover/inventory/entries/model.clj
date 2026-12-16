@@ -705,13 +705,14 @@
 
 
 (defn seller-costs-input
-  "The input of `:tover.marketplace.products.model/seller-costs` for `item-ids`. The products model reads marketplace
+  "The input of `:tover.marketplace.products.model/seller-costs` for `item-ids` and Ozon listings. The products model reads marketplace
   synchronization, which inventory does not require, so it is loaded when first needed."
-  {:malli/schema [:=> [:cat [:maybe [:sequential [:maybe :string]]]] [:map [:stock-item-ids [:vector :string]]]]}
-  [item-ids]
+  {:malli/schema [:=> [:cat [:maybe [:sequential [:maybe :string]]] [:? [:sequential :string]]]
+                  [:map [:stock-item-ids [:vector :string]] [:listing-ids [:vector :string]]]]}
+  [item-ids & [listing-ids]]
   (let [ids (vec (sort (distinct (remove str/blank? item-ids))))]
     (requiring-resolve 'tover.marketplace.products.model/item-costs)
-    {:stock-item-ids ids}))
+    {:stock-item-ids ids :listing-ids (vec (sort (distinct listing-ids)))}))
 
 
 (defn- fill-cost
@@ -897,11 +898,30 @@
   (into [] (comp (filter #(= "opening" (:kind %))) (mapcat :lines) (keep :stock-item-id) (distinct)) entries))
 
 
+(defn opening-listings
+  "Ozon listings the calculated openings among `entries` are for."
+  {:malli/schema [:=> [:cat [:maybe [:sequential :map]]] [:vector :string]]}
+  [entries]
+  (into [] (keep (comp provenance/opening-listing :entry-id)) entries))
+
+
+(defn opening-costs
+  "The known cost (`openings/costs`) of each stock item and each Ozon listing the openings among `entries` name."
+  {:malli/schema [:=> [:cat [:maybe :map] [:maybe [:sequential :map]] [:maybe [:map-of :string :string]]] [:map-of :string :map]]}
+  [history entries seller-costs]
+  (openings/costs history (into (opening-items entries) (opening-listings entries)) seller-costs))
+
+
 (defn status-index
-  "Catalogue status by kind and id and the known `costs` (`openings/costs`), as `blockers` takes them."
+  "Catalogue status by kind and id and the known `costs` (`opening-costs`), as `blockers` takes them; a calculated
+  opening among `entries` knows its listing's cost for each line."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [warehouses products stock-items suppliers stores costs]}]
-  {:costs       {:items (update-vals (or costs {}) :cost)}
+  [{:keys [warehouses products stock-items suppliers stores costs entries]}]
+  {:costs       {:items (update-vals (or costs {}) :cost)
+                 :lines (into {} (for [{:keys [entry-id lines]} entries
+                                       :let [cost (get-in costs [(provenance/opening-listing entry-id) :cost])]
+                                       :when                    cost line lines]
+                                   [(:line-id line) cost]))}
    :warehouses  (into {} (map (juxt :warehouse-id :status)) warehouses)
    :products    (into {} (map (juxt :product-id :status)) products)
    :stock-items (into {} (map (juxt :stock-item-id :status)) stock-items)
@@ -927,11 +947,11 @@
    :policy ::records/workspace-member
    :cofx   [[:pending ::pending (constantly {})] [:catalogue ::catalogue (constantly {})]
             [:history :tover.inventory.acceptance.model/history (constantly {})]
-            [:seller-costs :tover.marketplace.products.model/seller-costs (fn [{:keys [pending]} _] (seller-costs-input (opening-items pending)))]
+            [:seller-costs :tover.marketplace.products.model/seller-costs (fn [{:keys [pending]} _] (seller-costs-input (opening-items pending) (opening-listings pending)))]
             [:in-transit :tover.marketplace.transit.model/blocking (fn [{:keys [pending]} _] (in-transit-input pending))]]}
   [{:keys [pending catalogue history seller-costs in-transit]} _]
-  (let [costs    (openings/costs history (opening-items pending) seller-costs)
-        status   (status-index (assoc catalogue :costs costs))
+  (let [costs    (opening-costs history pending seller-costs)
+        status   (status-index (assoc catalogue :costs costs :entries pending))
         opened   (filterv #(= "opening" (:kind %)) pending)
         ;; A conflicting opening is marked at once, not only when it is submitted.
         conflict (group-by :entry-id (openings/problems (update history :records without-records (set (keep :amends opened))) opened))

@@ -259,8 +259,11 @@
                           ::sync/marketplace-sync-started)
         first-run (started connection "2026-12-16T10:00:00Z")]
     (is (= "2026-11-16T10:00:00Z" (:opening-start first-run)))
-    (is (nil? (:opening-start (started (assoc connection :run-id "R0" :run-state "failed" :opening-start "2026-11-16T10:00:00Z") "2026-12-18T10:00:00Z")))
-        "a later run never changes it")
+    (is (= "2026-11-16T10:00:00Z"
+           (:opening-start (started (assoc connection :run-id "R0" :run-state "completed" :last-completed-sync-at "2026-12-17T10:00:00Z"
+                                           :opening-start "2026-11-16T10:00:00Z")
+                                    "2026-12-18T10:00:00Z")))
+        "a later run restates it: an event without it would clear it")
     (is (nil? (:opening-start (started (assoc connection :run-id "R0" :run-state "completed" :last-completed-sync-at "2026-12-01T10:00:00Z")
                                        "2026-12-16T10:00:00Z")))
         "a store connected before this has none")))

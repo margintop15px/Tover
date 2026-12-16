@@ -812,12 +812,13 @@
 
 (defn- connector-source
   "Marketplace 7 · the connection a connector entry came from, read from its id: an `import:` or `correction:`
-  entry's source operation, a `move:` entry's connection. A detected move adds the snapshots it was found between
+  entry's source operation, the connection of a `move:` entry or of a calculated opening and its amendment. A detected move adds the snapshots it was found between
   (`moves` by entry id, from `Detected Move Proposed`); an import its `import-note` (`imports` by entry id)."
   {:malli/schema [:=> [:cat :map [:maybe :map]] [:maybe :map]]}
   [{:keys [sources moves imports]} {:keys [entry-id]}]
   (when-let [connection-id (cond (provenance/move-entry-id? entry-id) (provenance/move-connection entry-id)
                                  (provenance/import-entry-id? entry-id) (source-connection sources (provenance/import-source entry-id))
+                                 (or (provenance/opening-entry-id? entry-id) (provenance/opening-correction-id? entry-id)) (provenance/opening-connection entry-id)
                                  (provenance/correction-entry-id? entry-id) (source-connection sources (provenance/correction-source entry-id)))]
     (let [connection (or (some #(when (= connection-id (:connection-id %)) %) sources) {:account-label connection-id})
           {:keys [last-agreeing-run current-run last-agreeing-at current-at]} (get moves entry-id)]
@@ -884,7 +885,9 @@
         keys      (vec (concat heads (if ozon? (concat (pop line-columns) ozon-columns [(peek line-columns)]) line-columns)))
         shared    (count heads)
         badge     (fn [{:keys [gid entry]}]
-                    (or (connector-source ctx entry) (some-> (origin gid) (select-keys [:connection-id :connection-label]))))
+                    (or (connector-source ctx entry) (some-> (origin gid) (select-keys [:connection-id :connection-label]))
+                        ;; An accepted calculated opening keeps its entry id as its record id.
+                        (when (provenance/opening-entry-id? gid) (connector-source ctx {:entry-id gid}))))
         of-source (fn [b] (cond (nil? source) true
                                 (= "member" source) (nil? b)
                                 :else (boolean (and b (or (= "imported" source) (= source (:connection-id b)))))))
@@ -1025,7 +1028,7 @@
                       (when (seq ids) (:imports (web/read-or-nil context ::provenance/pending-imports {:entry-ids ids})))))
         ;; Unreadable, imported rows show blank Ozon columns.
         listings  (when (seq sources)
-                    (let [ids (filterv provenance/import-entry-id? (map :entry-id (:entries work)))]
+                    (let [ids (filterv (some-fn provenance/import-entry-id? provenance/opening-entry-id?) (map :entry-id (:entries work)))]
                       (when (seq ids) (:lines (web/read-or-nil context :tover.marketplace.operations.model/pending-import-listings {:entry-ids ids})))))
         ;; Unreadable, product cells show no picture.
         images    (when (seq sources)

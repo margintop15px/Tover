@@ -247,7 +247,7 @@
     external-id))
 
 
-(defn- warehouse
+(defn warehouse
   "`{:warehouse-id}` for a confirmed external warehouse, else `{:warehouse-name}`; nil without one. An FBO warehouse
   is its cluster, and a cluster this store has not linked takes the warehouse another store linked it to."
   {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}

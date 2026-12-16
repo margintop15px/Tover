@@ -204,7 +204,7 @@
 (defevent marketplace-sync-started
   {:schema [:map [:run-id Ref] [:connection-id Ref] [:trigger Trigger] [:triggered-by :string] [:domains :string]
             [:starting-positions Text] [:started-at At] [:run-state [:= "open"]]
-            ;; On the connection's first run only.
+            ;; The connection's: fixed by its first run, restated by each later one.
             [:opening-start {:optional true} At]]})
 
 
@@ -503,16 +503,15 @@
       ;; Board 45: the first run fixes where the connection's records begin. Until a run completes, what a failed one
       ;; left unread starts there too; a kind of data the key can read only later starts 30 days back.
       (let [domains (decode (str (:readable-domains connection) " clusters"))
-            start   (if (:run-id connection)
-                      (when-not (:last-completed-sync-at connection) (:opening-start connection))
-                      (str (.minus ^Instant now ^Duration ozon/first-run-days)))]
+            opening (if (:run-id connection) (:opening-start connection) (str (.minus ^Instant now ^Duration ozon/first-run-days)))
+            start   (when-not (:last-completed-sync-at connection) opening)]
         {:events [{:type ::marketplace-sync-started
                    :data (cond-> {:run-id             run-id :connection-id connection-id :trigger trigger
                                   :triggered-by       (if (= "schedule" trigger) (str "connector:" connection-id) (str actor))
                                   :domains            (encode domains)
                                   :starting-positions (observations/write-json (starting-positions domains positions now start))
                                   :started-at         (str now) :run-state  "open"}
-                           (nil? (:run-id connection)) (assoc :opening-start start))}]}))))
+                           opening (assoc :opening-start opening))}]}))))
 
 
 (def RecordSourceObservations
@@ -917,7 +916,7 @@
 ;; Stock passes and their figures
 
 
-(defn- rows-where
+(defn rows-where
   "Rows of `model-id` whose fields hold these texts."
   {:malli/schema [:=> [:cat :map :qualified-keyword :keyword [:map-of :keyword :string]] [:vector :map]]}
   [context model-id id-key wanted]
@@ -1028,7 +1027,7 @@
 
 (def consumers
   "Who re-evaluates marked connections; each drains its own marks, so none takes another's."
-  [:marketplace-operation-intake :source-correction-intake :move-detection])
+  [:marketplace-operation-intake :source-correction-intake :move-detection :opening-stock-intake])
 
 
 (defmethod runtime/effect! ::mark-dirty

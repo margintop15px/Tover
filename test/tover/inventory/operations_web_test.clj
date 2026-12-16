@@ -12,6 +12,7 @@
     [tover.inventory.operations.web :as operations]
     [tover.inventory.web :as web]
     [tover.marketplace.operations.proposals :as proposals]
+    [tover.marketplace.provenance :as provenance]
     [tover.shared.i18n :as i18n])
   (:import
     [java.time Instant]))
@@ -924,6 +925,16 @@
 (deftest member-filter-and-type-title
   (is (= ["p" "s"] (distinct (map :groupId (:rows (connected {:source "member" :preview? true :editing ["s"]}))))))
   (is (= "Type" (some #(when (= "kind" (:key %)) (:label %)) (:columns (connected {}))))))
+
+
+(deftest calculated-openings-carry-their-connection
+  (testing "pending, its amendment and the accepted record"
+    (let [id    (provenance/opening-entry-id "c" "tee-m")
+          entry {:entry-id id :revision 1 :kind "opening" :occurred-at at :status "pending" :lines [{:line-id (str id "|:ozon-cluster:7") :stock-item-id "tee-m" :warehouse-id "main" :quantity 15}]}
+          label #(column %1 %2 "source")]
+      (is (= "Ozon · Shop" (label (connected {:pending [entry] :preview? true}) (str id "|" id "|:ozon-cluster:7"))))
+      (is (= [id] (distinct (map :groupId (:rows (connected {:pending [purchase entry] :preview? true :source "c"}))))))
+      (is (= {:connection-id "c" :connection-label "Ozon · Shop"} (#'operations/connector-source {:sources sources} {:entry-id (provenance/opening-correction-id id 1)}))))))
 
 
 (deftest normal-mode-lists-accepted-only

@@ -262,11 +262,13 @@
 
 
 (defmethod runtime/coeffect ::seller-costs
-  [_ context {:keys [stock-item-ids]}]
+  ;; By stock item, and by listing for those of `listing-ids`: an opening may name a listing no item is linked to.
+  [_ context {:keys [stock-item-ids listing-ids]}]
   (let [mappings (when (seq stock-item-ids) (runtime/coeffect ::mappings context {}))
-        wanted   (into {} (filter (comp (set stock-item-ids) :stock-item-id val)) mappings)]
-    (if (empty? wanted)
+        wanted   (into {} (filter (comp (set stock-item-ids) :stock-item-id val)) mappings)
+        itself   (into {} (map (fn [id] [id {:external-product-id id :stock-item-id id :state "confirmed"}])) listing-ids)]
+    (if (and (empty? wanted) (empty? itself))
       {}
-      (item-costs wanted (sync/load-rows context ::sync/external-products (vec (keys wanted)))
-                  (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))
-                  stock-item-ids))))
+      (let [listings (sync/load-rows context ::sync/external-products (vec (into (set (keys wanted)) listing-ids)))
+            currency (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))]
+        (merge (item-costs itself listings currency (vec listing-ids)) (item-costs wanted listings currency (vec stock-item-ids)))))))

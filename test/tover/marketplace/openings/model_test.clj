@@ -1,0 +1,495 @@
+(ns tover.marketplace.openings.model-test
+  "Board chapter 45 · Propose Ozon opening stock: through a store, from a connection's first completed load to one
+  pending opening per item, once, beside other openings and other stores, and its acceptance."
+  (:require
+    [bel.core :as bel]
+    [bel.core-test :as bel-test]
+    [bel.runtime :as runtime]
+    [clojure.string :as str]
+    [clojure.test :refer [deftest is testing use-fixtures]]
+    [tover.catalogues.records :as records]
+    [tover.inventory.acceptance.model :as acceptance]
+    [tover.inventory.entries.model :as entries]
+    [tover.marketplace.connections.model :as connections]
+    [tover.marketplace.guard-test :as guard-test]
+    [tover.marketplace.openings.model :as openings]
+    [tover.marketplace.operations-test :as ot]
+    [tover.marketplace.operations.model :as operations]
+    [tover.marketplace.provenance :as provenance]
+    [tover.marketplace.sync.model :as sync]
+    [tover.marketplace.sync.observations :as observations]
+    [tover.support :as support]
+    [tover.workspaces.currency.model :as currency]))
+
+
+(use-fixtures :each bel-test/isolated-registry
+  (fn [f]
+    (bel/build-registry! ['tover.catalogues.products.model 'tover.catalogues.stores.model 'tover.catalogues.warehouses.model
+                          'tover.catalogues.suppliers.model 'tover.catalogues.categories.model
+                          'tover.inventory.stock-items.model 'tover.inventory.entries.model 'tover.inventory.acceptance.model
+                          'tover.marketplace.connections.model 'tover.marketplace.sync.model 'tover.marketplace.products.model
+                          'tover.marketplace.products.guard 'tover.marketplace.warehouses.model 'tover.marketplace.provenance
+                          'tover.marketplace.operations.model 'tover.marketplace.openings.model 'tover.workspaces.currency.model])
+    (f))
+  guard-test/unit-authority)
+
+
+(def c ot/c)
+(def c2 "00000000-0000-0000-0000-00000000c046")
+(def start "2026-10-21T10:00:00Z")
+(def snapshot "2026-11-20T10:20:00Z")
+(def ^{:malli/schema (:malli/schema (meta #'ot/seed!))} seed! @#'ot/seed!)
+(def ^{:malli/schema (:malli/schema (meta #'ot/operation-of))} operation-of @#'ot/operation-of)
+(def ^{:malli/schema (:malli/schema (meta #'ot/lines))} lines @#'ot/lines)
+
+
+(defn- seed-all!
+  "Applies the events in one transaction, a finished domain after the batch that finished it."
+  {:malli/schema [:=> [:cat :map [:sequential :any]] :nil]}
+  [ctx events]
+  (@#'ot/seed-all! ctx (mapcat (fn [[type {:keys [position-id connection-id domain run-id traversed-at]} :as event]]
+                                 (if (= ::sync/source-domain-traversed type)
+                                   [[::sync/source-batch-recorded {:position-id position-id  :connection-id connection-id :domain         domain :run-id           run-id :cursor           "{}" :batch-key ""
+                                                                   :refetch-ids "[]"         :finished      true          :found-listings 0      :found-warehouses 0      :found-operations 0
+                                                                   :recorded-at traversed-at}]
+                                    event]
+                                   [event]))
+                               events)))
+
+
+(defn- place
+  {:malli/schema [:=> [:cat :string :string] :string]}
+  [conn id]
+  (str conn ":" id))
+
+
+(defn- opening-id
+  {:malli/schema [:function [:=> [:cat :string] :string] [:=> [:cat :string :string] :string]]}
+  ([item] (opening-id c item))
+  ([conn item] (provenance/opening-entry-id conn item)))
+
+
+(defn- sale
+  "A delivered FBO posting of `quantity` of `sku` from Ozon warehouse `from` (by default 7) of the connection."
+  {:malli/schema [:=> [:cat :string :string :string [:* :any]] [:tuple :qualified-keyword :map]]}
+  [id sku quantity & {:keys [conn from] :or {conn c from "fbo:7"} :as fields}]
+  (let [operation-id (str conn ":fbo-posting:" id)]
+    [::sync/source-operation-observed
+     (merge (operation-of conn id 1) {:source-operation-id operation-id      :entity-id operation-id         :source-revision-id (str operation-id "#1") :kind "fbo-posting"
+                                      :from-warehouse      (place conn from) :lines     (lines sku quantity)}
+            (dissoc fields :conn :from))]))
+
+
+(defn- warehouse
+  {:malli/schema [:=> [:cat :string :string :string :string] [:tuple :qualified-keyword :map]]}
+  [conn id type name]
+  (let [external (place conn id)]
+    [::sync/external-warehouse-observed
+     {:external-warehouse-id external                    :entity-id       external :connection-id  conn  :source-id        (last (str/split id #":")) :revision 1
+      :payload-hash          (apply str (repeat 64 "e")) :adapter-version "test"   :observed-at    ot/at :last-observed-at ot/at
+      :source-revision-id    (str external "#1")         :name            name     :warehouse-type type  :active           true :facts "{}"}]))
+
+
+(defn- geography
+  "Cluster 4007 with Ozon warehouse 8, linked to nothing, and Ozon warehouse 9 in no cluster."
+  {:malli/schema [:=> [:cat :string] [:vector :any]]}
+  [conn]
+  [(warehouse conn "ozon-cluster:4007" "ozon-cluster" "Санкт-Петербург и СЗО") (warehouse conn "fbo:8" "fbo" "СПБ_ШУШАРЫ_РФЦ")
+   [::sync/external-warehouse-clustered {:external-warehouse-id (place conn "fbo:8") :cluster-id (place conn "ozon-cluster:4007")}]
+   (warehouse conn "fbo:9" "fbo" "НОВЫЙ_РФЦ")])
+
+
+(def readable ["stock-by-warehouse" "fbo-postings" "returns" "supplies" "removals"])
+
+
+(defn- run-started
+  {:malli/schema [:=> [:cat :string :string [:? [:maybe :string]]] [:tuple :qualified-keyword :map]]}
+  ([conn run] (run-started conn run start))
+  ([conn run opening-start]
+   [::sync/marketplace-sync-started
+    (cond-> {:run-id             run  :connection-id conn  :trigger   "schedule" :triggered-by (str "connector:" conn) :domains (connections/encode-domains readable)
+             :starting-positions "{}" :started-at    ot/at :run-state "open"}
+      opening-start (assoc :opening-start opening-start))]))
+
+
+(defn- figures
+  "The run's stock figures, {[sku place] present}."
+  {:malli/schema [:=> [:cat :string :string :map] [:vector :any]]}
+  [conn run stated]
+  (vec (for [[[sku at] present] stated :let [product (place conn sku) external (place conn at)]]
+         [::sync/source-stock-observed {:stock-id            (observations/stock-id product "warehouse-stock" external run) :connection-id conn :run-id run
+                                        :external-product-id product :external-warehouse-id external :source "warehouse-stock" :fulfilment-type "fbo"
+                                        :present             present :parts "[]" :observed-at snapshot}])))
+
+
+(defn- traversed
+  "The run's finished domains, the last one its stock pass."
+  {:malli/schema [:=> [:cat :string :string [:sequential :string] :string] [:tuple :qualified-keyword :map]]}
+  [conn run domains at]
+  [::sync/source-domain-traversed {:run-id           run :connection-id conn :domain                    "stock-by-warehouse" :covered-until at :traversed-at at
+                                   :position-id      (sync/position-id conn "stock-by-warehouse") :finished-domains (connections/encode-domains domains)
+                                   :first-covered-at at :pass-id (str run "/stock-by-warehouse") :asked "[]"}])
+
+
+(defn- completed
+  {:malli/schema [:=> [:cat :string :string] [:tuple :qualified-keyword :map]]}
+  [conn run]
+  [::sync/marketplace-sync-completed {:run-id           run        :connection-id        conn     :unavailable-domains ""       :found-listings 0           :found-warehouses       0
+                                      :found-operations 0          :completed-at         snapshot :next-sync-at        snapshot :run-state      "completed" :last-completed-sync-at snapshot
+                                      :readable-domains "products" :consecutive-failures 0}])
+
+
+(defn- load!
+  "The connection's first load, completed: `stated` stock and `operations`."
+  {:malli/schema [:=> [:cat :map :string :map [:sequential :any]] :nil]}
+  [ctx conn stated operations]
+  (let [run (str "R-" (subs conn 33))]
+    (seed-all! ctx (concat [(run-started conn run)] operations (figures conn run stated) [(traversed conn run readable snapshot) (completed conn run)]))))
+
+
+(defn- propose!
+  "The opening stock processor once, with a full sweep; the number of commands."
+  {:malli/schema [:=> [:cat :map] :int]}
+  [{:keys [system marketplace]}]
+  (reset! (:swept marketplace) nil)
+  (let [found (runtime/coeffect ::openings/openings-to-propose {:bel/system system} {})]
+    (doseq [request (map openings/opening-stock-intake found)]
+      (runtime/execute! (merge (:scope request) {:bel/system system :bel/service ::openings/opening-stock-intake :user-id (:actor request)})
+                        (:id request) {:command-id (runtime/processor-command-id ::openings/opening-stock-intake request) :input (:input request)}))
+    (count found)))
+
+
+(defn- openings-of
+  "Pending openings that differ from nothing: [entry id lines], each line as its quantity and warehouse."
+  {:malli/schema [:=> [:cat :map] :map]}
+  [ctx]
+  (into (sorted-map) (for [{:keys [entry-id kind lines]} (runtime/coeffect ::entries/pending ctx {}) :when (= "opening" kind)]
+                       [entry-id (mapv (juxt :quantity #(or (:warehouse-id %) (:warehouse-name %))) lines)])))
+
+
+(defn- save!
+  "A member's save of the pending entry with `change` applied to it."
+  {:malli/schema [:=> [:cat :map :string fn?] :any]}
+  [ctx entry-id change]
+  (let [{:keys [revision] :as entry} (some #(when (= entry-id (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))]
+    (runtime/execute! ctx ::entries/save-shared-inventory-entry
+                      {:command-id (str (random-uuid))
+                       :input      (merge {:workspace-id ot/workspace :entry-id entry-id :expected-revision revision}
+                                          (change (cond-> (select-keys entry [:kind :amends :lines]) (:occurred-at entry) (assoc :occurred-at (str (:occurred-at entry))))))})))
+
+
+(defn- discard!
+  {:malli/schema [:=> [:cat :map :string] :any]}
+  [ctx entry-id]
+  (let [revision (some #(when (= entry-id (:entry-id %)) (:revision %)) (runtime/coeffect ::entries/pending ctx {}))]
+    (runtime/execute! ctx ::entries/discard-inventory-draft {:command-id (str (random-uuid)) :input {:workspace-id ot/workspace :entry-id entry-id :revision revision}})))
+
+
+(defn- review
+  {:malli/schema [:=> [:cat :map [:* :string]] :map]}
+  [ctx & entry-ids]
+  (let [pending (into {} (map (juxt :entry-id :revision)) (runtime/coeffect ::entries/pending ctx {}))]
+    (runtime/read-model ctx ::acceptance/inventory-review {:selection (mapv #(hash-map :entry-id % :revision (pending %)) entry-ids) :order (vec entry-ids)})))
+
+
+(defn- accept!
+  {:malli/schema [:=> [:cat :map [:* :string]] :any]}
+  [ctx & entry-ids]
+  (let [pending (into {} (map (juxt :entry-id :revision)) (runtime/coeffect ::entries/pending ctx {}))
+        found   (apply review ctx entry-ids)]
+    (is (:valid? found) (pr-str (:problems found)))
+    (runtime/execute! ctx ::acceptance/accept-reviewed-inventory-changes
+                      {:command-id (str (random-uuid))
+                       :input      {:selection     (mapv #(hash-map :entry-id % :revision (pending %)) entry-ids) :order (vec entry-ids) :workspace-id ot/workspace
+                                    :acceptance-id (str "acc-" (random-uuid)) :fingerprint (:fingerprint found)}})))
+
+
+(defn- stock-state
+  {:malli/schema [:=> [:cat :map :string] [:maybe :map]]}
+  [ctx conn]
+  (get (sync/load-rows ctx ::openings/opening-stocks [conn]) conn))
+
+
+(defn- items
+  {:malli/schema [:=> [:cat :map] [:map-of :string :map]]}
+  [ctx]
+  (openings/all-items ctx))
+
+
+(defmacro ^:private with-setup
+  "Runs `body` on a fresh connected workspace (`operations-test/setup!`), its map bound to `binding`."
+  [binding & body]
+  `(support/with-store (fn [repo# _#] (let [~binding (ot/setup! repo#)] ~@body))))
+
+
+(deftest one-opening-per-item-one-line-per-cluster
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (geography c))
+    (load! ctx c {["200" "fbo:7"] 10 ["200" "fbo:8"] 6} [(sale "F1" "200" "5")])
+    (is (= 1 (propose! setup)))
+    (let [entry (some #(when (= (opening-id "blue") (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))]
+      (is (= {(opening-id "blue") [[6 "Ozon · Санкт-Петербург и СЗО"] [15 "ozon-7"]]} (openings-of ctx)))
+      (is (= ["opening" "pending" 1 (sync/connector-actor c) start]
+             [(:kind entry) (:status entry) (:revision entry) (:saved-by entry) (str (:occurred-at entry))]))
+      (is (= ["blue" "blue"] (map :stock-item-id (:lines entry))))
+      (is (= [(str (opening-id "blue") "|:ozon-cluster:4007") (str (opening-id "blue") "|:ozon-cluster:7")] (map :line-id (:lines entry)))))
+    (is (= ["proposed" start "R-045" snapshot ["00000000-0000-0000-0000-00000000c045:fbo-posting:F1"]]
+           ((juxt :state :start :snapshot-run :snapshot-at (comp observations/read-json :counted)) (stock-state ctx c))))
+    (testing "once"
+      (is (= 0 (propose! setup)))
+      (seed-all! ctx (concat [(run-started c "R2") (sale "F2" "200" "3")] (figures c "R2" {["200" "fbo:7"] 7}) [(traversed c "R2" readable "2026-11-21T10:20:00Z") (completed c "R2")]))
+      (is (= 0 (propose! setup)))
+      (is (= [15 6] (sort > (map first (get (openings-of ctx) (opening-id "blue"))))) "a later sync changes nothing"))
+    (testing "a deleted opening never returns"
+      (discard! ctx (opening-id "blue"))
+      (is (= 0 (propose! setup)))
+      (is (= {} (openings-of ctx))))))
+
+
+(deftest zero-needs-no-line-and-less-than-zero-a-checked-one
+  (with-setup {:keys [ctx] :as setup}
+    (let [supply (fn [id sku quantity] (-> (sale id sku quantity) (update 1 merge {:source-operation-id (str c ":supply:" id) :entity-id    (str c ":supply:" id) :kind "supply" :status "COMPLETED"
+                                                                                   :from-warehouse      ot/seller             :to-warehouse ot/hub})))]
+      (seed-all! ctx (geography c))
+      (load! ctx c {["200" "fbo:7"] 8} [(supply "S1" "200" "8")])
+      (is (= 1 (propose! setup)))
+      (is (= {} (openings-of ctx)))
+      (is (= "nothing to propose" (:state (stock-state ctx c)))))
+    (with-setup {:keys [ctx] :as setup}
+      (load! ctx c {} [(-> (sale "S1" "200" "5") (update 1 merge {:source-operation-id (str c ":supply:S1") :entity-id    (str c ":supply:S1") :kind "supply" :status "COMPLETED"
+                                                                  :from-warehouse      ot/seller            :to-warehouse ot/hub}))])
+      (propose! setup)
+      (is (= {(opening-id "blue") [[0 "ozon-7"]]} (openings-of ctx))))))
+
+
+(deftest only-after-a-completed-first-load
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (concat [(run-started c "R1")] (figures c "R1" {["200" "fbo:7"] 4}) [(traversed c "R1" readable snapshot)]))
+    (is (= 0 (propose! setup)) "the run is open")
+    (seed! ctx ::sync/marketplace-sync-failed {:run-id               "R1" :connection-id c        :failed-domain "returns" :reason           "incomplete page" :saved-positions "{}"
+                                               :consecutive-failures 1    :failed-at     snapshot :run-state     "failed"  :readable-domains "products"})
+    (is (= 0 (propose! setup)) "the run failed")
+    (seed-all! ctx (concat [(run-started c "R2")] (figures c "R2" {["200" "fbo:7"] 5}) [(traversed c "R2" readable "2026-11-20T11:00:00Z") (completed c "R2")
+                                                                                        (run-started c "R3")]
+                           (figures c "R3" {["200" "fbo:7"] 1}) [(traversed c "R3" readable "2026-11-20T12:00:00Z")]))
+    (is (= 1 (propose! setup)))
+    (is (= {(opening-id "blue") [[5 "ozon-7"]]} (openings-of ctx)) "from the completed run, not the open one")
+    (is (= "R2" (:snapshot-run (stock-state ctx c)))))
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (concat [(run-started c "R1" nil)] (figures c "R1" {["200" "fbo:7"] 4}) [(traversed c "R1" readable snapshot) (completed c "R1")]))
+    (is (= 0 (propose! setup)) "a store connected before this")
+    (is (nil? (stock-state ctx c)))))
+
+
+(deftest a-paused-store-waits
+  (with-setup {:keys [ctx] :as setup}
+    (load! ctx c {["200" "fbo:7"] 4} [])
+    (seed! ctx ::connections/marketplace-connection-paused {:connection-id c :reason "manager" :paused-by (str ot/member) :paused-at snapshot :sync-state "paused"})
+    (is (= 0 (propose! setup)))
+    (is (= {} (openings-of ctx)))))
+
+
+(deftest without-access-nothing-is-calculated
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (concat [(run-started c "R1")] (figures c "R1" {["200" "fbo:7"] 4})
+                           [(traversed c "R1" (remove #{"returns" "removals"} readable) snapshot) (completed c "R1")]))
+    (is (= 1 (propose! setup)))
+    (is (= {} (openings-of ctx)))
+    (is (= ["access missing" ["returns" "removals"]] ((juxt :state (comp observations/read-json :missing-access)) (stock-state ctx c))))
+    (seed-all! ctx (concat [(run-started c "R2")] (figures c "R2" {["200" "fbo:7"] 4}) [(traversed c "R2" readable "2026-11-21T10:20:00Z") (completed c "R2")]))
+    (is (= 0 (propose! setup)) "access added later changes nothing")))
+
+
+(defn- accepted
+  "An accepted record of a member: [item warehouse quantity], of `kind`."
+  {:malli/schema [:=> [:cat :string :string :string :string :int] [:vector :any]]}
+  [record kind item warehouse quantity]
+  (let [rid (acceptance/record-revision-id record 1) at (java.time.Instant/parse "2026-11-12T00:00:00Z")]
+    [[::acceptance/inventory-changes-accepted {:acceptance-id (str "a-" rid) :actor ot/member :recorded-at at :record-count 1}]
+     [::acceptance/inventory-record-accepted {:record-revision-id rid :record-id record :revision 1 :acceptance-id (str "a-" rid) :kind kind :occurred-at at
+                                              :sequence           0   :cancelled false}]
+     [::acceptance/inventory-record-line-accepted {:record-line-id (acceptance/record-line-id rid 0) :record-revision-id                   rid      :position 0 :stock-item-id item
+                                                   :warehouse-id   warehouse (if (= "correction" kind) :counted-quantity :quantity-change) quantity}]]))
+
+
+(deftest own-history-and-openings-come-first
+  (testing "a member's correction on the pair, and the member's accepted opening of red on Ozon 7"
+    (with-setup {:keys [ctx] :as setup}
+      (seed-all! ctx (concat (geography c) (accepted "count" "correction" "blue" "ozon-7" 3)))
+      (load! ctx c {["200" "fbo:7"] 10 ["200" "fbo:8"] 2 ["100" "fbo:7"] 9} [])
+      (propose! setup)
+      (is (= {(opening-id "blue") [[2 "Ozon · Санкт-Петербург и СЗО"]]} (openings-of ctx)))))
+  (testing "a member's pending opening on the pair"
+    (with-setup {:keys [ctx] :as setup}
+      (runtime/execute! ctx ::entries/save-shared-inventory-entry
+                        {:command-id "own" :input {:workspace-id ot/workspace :entry-id "own" :kind "opening" :occurred-at start
+                                                   :lines        [{:line-id "l" :stock-item-id "blue" :warehouse-id "ozon-7" :quantity "1"}]}})
+      (load! ctx c {["200" "fbo:7"] 10} [])
+      (propose! setup)
+      (is (= {"own" [[1 "ozon-7"]]} (openings-of ctx)))))
+  (testing "a sale of this store accepted while it was loading"
+    (with-setup {:keys [ctx intake! balance] :as setup}
+      (seed-all! ctx [(sale "F1" "200" "7")])
+      (intake!)
+      (accept! ctx (provenance/import-entry-id (str c ":fbo-posting:F1")))
+      (is (= -7 (balance "blue" "ozon-7")))
+      (load! ctx c {["200" "fbo:7"] 10} [])
+      (propose! setup)
+      (is (= {(opening-id "blue") [[17 "ozon-7"]]} (openings-of ctx)))
+      (accept! ctx (opening-id "blue"))
+      (is (= 10 (balance "blue" "ozon-7"))))))
+
+
+(defn- second-store!
+  "Store 2 with blue as its listing 200."
+  {:malli/schema [:=> [:cat :map] :nil]}
+  [ctx]
+  (ot/connect-store! ctx c2)
+  (seed-all! ctx (into [[::sync/external-product-observed (@#'ot/listing-of c2 "200" "Mug blue")]] (geography c2)))
+  (ot/map-listing! ctx (str c2 ":200") "blue"))
+
+
+(defn- share
+  {:malli/schema [:=> [:cat :map :string] :int]}
+  [ctx line-id]
+  (openings/shares (vals (items ctx)) line-id))
+
+
+(deftest a-second-store-adds-to-the-first
+  (let [first-line (str (opening-id "blue") "|:ozon-cluster:7")]
+    (testing "an accepted opening is amended at its date"
+      (with-setup {:keys [ctx balance] :as setup}
+        (load! ctx c {["200" "fbo:7"] 15} [])
+        (propose! setup)
+        (accept! ctx (opening-id "blue"))
+        (second-store! ctx)
+        (load! ctx c2 {["200" "fbo:7"] 6 ["200" "fbo:8"] 2} [])
+        (propose! setup)
+        (let [amending (str "opening-correction:" (opening-id "blue") "@1")
+              entry    (some #(when (= amending (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))]
+          (is (= {amending [[21 "ozon-7"]] (opening-id c2 "blue") [[2 "Ozon · Санкт-Петербург и СЗО"]]} (openings-of ctx)))
+          (is (= [(acceptance/record-revision-id (opening-id "blue") 1) start [first-line]] [(:amends entry) (str (:occurred-at entry)) (map :line-id (:lines entry))]))
+          (is (= 21 (share ctx first-line)))
+          (is (= [15 6] (map #(openings/shares [(get (items ctx) (str % "|blue"))] first-line) [c c2])) "kept apart")
+          (accept! ctx amending)
+          (is (= 21 (balance "blue" "ozon-7"))))))
+    (testing "an unedited pending one is raised"
+      (with-setup {:keys [ctx] :as setup}
+        (load! ctx c {["200" "fbo:7"] 15} [])
+        (propose! setup)
+        (second-store! ctx)
+        (load! ctx c2 {["200" "fbo:7"] 6} [])
+        (propose! setup)
+        (is (= {(opening-id "blue") [[21 "ozon-7"]]} (openings-of ctx)))
+        (is (= 21 (share ctx first-line)))))
+    (testing "an edited one stays, and a correction stops both"
+      (with-setup {:keys [ctx] :as setup}
+        (load! ctx c {["200" "fbo:7"] 15} [])
+        (propose! setup)
+        (save! ctx (opening-id "blue") #(assoc-in % [:lines 0 :quantity] "12"))
+        (second-store! ctx)
+        (load! ctx c2 {["200" "fbo:7"] 6} [])
+        (propose! setup)
+        (is (= {(opening-id "blue") [[12 "ozon-7"]]} (openings-of ctx)))
+        (is (= 21 (share ctx first-line))))
+      (with-setup {:keys [ctx] :as setup}
+        (load! ctx c {["200" "fbo:7"] 15} [])
+        (propose! setup)
+        (accept! ctx (opening-id "blue"))
+        (second-store! ctx)
+        (seed-all! ctx (accepted "count" "correction" "blue" "ozon-7" 3))
+        (load! ctx c2 {["200" "fbo:7"] 6} [])
+        (propose! setup)
+        (is (= {} (openings-of ctx)))))))
+
+
+(deftest a-second-store-keeps-its-own-item
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (geography c))
+    (load! ctx c {["100" "fbo:8"] 15} [])
+    (propose! setup)
+    (second-store! ctx)
+    (load! ctx c2 {["200" "fbo:7"] 6} [])
+    (propose! setup)
+    (is (= {(opening-id "red") [[15 "Ozon · Санкт-Петербург и СЗО"]] (opening-id c2 "blue") [[6 "ozon-7"]]} (openings-of ctx)))))
+
+
+(defn- teapot
+  "Listing 300, unmatched, whose seller entered a cost of 350 RUB at Ozon."
+  {:malli/schema [:=> [:cat] [:tuple :qualified-keyword :map]]}
+  []
+  [::sync/external-product-observed (assoc (@#'ot/listing "300" "Teapot") :cost "350" :cost-currency "RUB")])
+
+
+(def ^:private roubles
+  [::currency/workspace-currency-changed {:currency-key currency/currency-key :currency "RUB" :previous-currency "EUR" :changed-by #uuid "00000000-0000-4000-8000-000000000001"
+                                          :changed-at   (java.time.Instant/parse "2026-11-01T00:00:00Z")}])
+
+
+(deftest an-unmapped-opening-registers-and-links
+  (with-setup {:keys [ctx intake! balance] :as setup}
+    (seed-all! ctx (conj (geography c) (teapot) roubles))
+    (load! ctx c {["300" "fbo:8"] 4 ["300" "fbo:9"] 3} [(sale "F1" "300" "2" :from "fbo:8")])
+    (intake!)
+    (propose! setup)
+    (let [id       (opening-id (place c "300"))
+          blockers #(:blockers (some (fn [e] (when (= id (:entry-id e)) e)) (:entries (runtime/read-model ctx ::entries/pending-entries {}))))]
+      (is (= {id [[3 nil] [6 "Ozon · Санкт-Петербург и СЗО"]]} (openings-of ctx)))
+      (is (= ["Teapot" "Teapot"] (map :product-name (:lines (some #(when (= id (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))))))
+      (is (= ["350" "350"] (map :unit-cost (:lines (some #(when (= id (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))))) "the cost the seller entered at Ozon")
+      (is (= [[:warehouse-id :warehouse-missing]] (map (juxt :field :code) (blockers))) "a warehouse of no cluster needs one")
+      (testing "a cleared known cost blocks it"
+        (save! ctx id #(update % :lines (partial mapv (fn [l] (dissoc l :unit-cost)))))
+        (is (= 2 (count (filter #(= :unit-cost-missing (:code %)) (blockers))))))
+      (save! ctx id #(update % :lines (fn [ls] (mapv (fn [l] (cond-> (assoc l :unit-cost "350") (nil? (:warehouse-name l)) (assoc :warehouse-id "home"))) ls))))
+      (accept! ctx id)
+      (let [mapping   (first (filter #(= (place c "300") (:external-product-id %)) (records/all-records ctx :tover.marketplace.products.model/product-mappings :external-product-id)))
+            warehouse (first (filter #(= "Ozon · Санкт-Петербург и СЗО" (:name %)) (records/all-records ctx :tover.catalogues.warehouses.model/warehouses :warehouse-id)))
+            linked    (into {} (map (juxt :external-warehouse-id :warehouse-id)) (records/all-records ctx :tover.marketplace.warehouses.model/warehouse-mappings :external-warehouse-id))]
+        (is (= "confirmed" (:state mapping)))
+        (is (= (:warehouse-id warehouse) (linked (place c "ozon-cluster:4007"))))
+        (is (not (contains? linked (place c "fbo:9"))) "a warehouse of no cluster links nothing")
+        (intake!)
+        (accept! ctx (provenance/import-entry-id (str c ":fbo-posting:F1")))
+        (is (= 4 (balance (:stock-item-id mapping) (:warehouse-id warehouse))) "its sale uses both links")))))
+
+
+(deftest the-cost-is-tovers-average-first
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (conj (geography c) roubles [::sync/external-product-observed (assoc (@#'ot/listing "200" "Mug blue") :revision 2 :source-revision-id (str c ":200#2") :cost "999" :cost-currency "RUB")]))
+    (load! ctx c {["200" "fbo:7"] 1} [])
+    (propose! setup)
+    (is (= ["350"] (map :unit-cost (:lines (some #(when (= (opening-id "blue") (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))))))))
+
+
+(deftest its-lines-show-their-ozon-listing
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (conj (geography c) (teapot)))
+    (load! ctx c {["200" "fbo:7"] 1 ["300" "fbo:8"] 4} [])
+    (propose! setup)
+    (let [listings (:lines (runtime/read-model ctx ::operations/pending-import-listings {:entry-ids [(opening-id "blue") (opening-id (place c "300"))]}))]
+      (is (= {(str (opening-id "blue") "|:ozon-cluster:7") ["200" "Mug blue"] (str (opening-id (place c "300")) "|:ozon-cluster:4007") ["300" "Teapot"]}
+             (update-vals listings (juxt :sku :name)))))))
+
+
+(deftest a-taken-variant-with-another-article-blocks-it
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (conj (geography c) (teapot)))
+    (load! ctx c {["300" "fbo:8"] 4} [])
+    (propose! setup)
+    (save! ctx (opening-id (place c "300")) #(update % :lines (partial mapv (fn [l] (-> (dissoc l :product-name) (assoc :product-id "mug" :variant-label "red" :article "OTHER" :unit-cost "1"))))))
+    (is (some #{:variant-article-differs} (map :code (:problems (review ctx (opening-id (place c "300")))))))))
+
+
+(deftest a-large-store-is-proposed-at-once
+  (with-setup {:keys [ctx] :as setup}
+    (let [skus (map str (range 10000 13000))]
+      (seed-all! ctx (into (geography c) [(warehouse c "ozon-cluster:4008" "ozon-cluster" "Казань") (warehouse c "fbo:10" "fbo" "КАЗАНЬ_РФЦ")
+                                          [::sync/external-warehouse-clustered {:external-warehouse-id (place c "fbo:10") :cluster-id (place c "ozon-cluster:4008")}]]))
+      (seed-all! ctx (for [sku skus] [::sync/external-product-observed (@#'ot/listing sku (str "Listing " sku))]))
+      (load! ctx c (into {} (for [sku skus at ["fbo:7" "fbo:8" "fbo:10"]] [[sku at] 3])) [])
+      (let [from (System/nanoTime)]
+        (is (= 1 (propose! setup)))
+        (let [seconds (/ (- (System/nanoTime) from) 1e9)]
+          (is (< seconds 60))))
+      (is (= 3000 (count (openings-of ctx)))))))

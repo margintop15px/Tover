@@ -459,7 +459,7 @@
                          (for [[target es] (group-by (comp :record-id :target) picked) :when (and target (< 1 (count es))) entry es]
                            {:entry-id (:entry-id entry) :line-id nil :code :target-not-current}))
         replaced (mapcat (comp :lines :target) picked)
-        status   (entries/status-index (assoc facts :costs (openings/costs history (entries/opening-items picked) (:seller-costs facts))))
+        status   (entries/status-index (assoc facts :costs (entries/opening-costs history picked (:seller-costs facts))))
         blocked  (for [entry picked {:keys [code line-id field]} (entries/blockers entry (:lines entry) status)]
                    (let [incomplete? (#{:quantity-missing :warehouse-missing :item-missing :unit-cost-missing :occurred-at-missing} code)]
                      (cond-> {:entry-id (:entry-id entry) :line-id line-id :field field :code (if incomplete? :entry-incomplete code)}
@@ -482,7 +482,7 @@
         ;; articles match too (trimmed; both blank match); otherwise the member picks the item or renames the variant.
         article  #(or (some-> % str/trim) "")
         variants (for [line  lines
-                       :when (and (:matched-variant? line) (str/starts-with? (str (:entry-id line)) "import:"))
+                       :when (and (:matched-variant? line) (re-find #"^(import|opening):" (str (:entry-id line))))
                        :let  [have (article (:article (some #(when (= (:stock-item-id line) (:stock-item-id %)) %) (:stock-items facts))))]
                        :when (not= have (article (:article line)))]
                    {:entry-id      (:entry-id line)      :line-id (:line-id line) :field :variant-label :code :variant-article-differs
@@ -556,8 +556,9 @@
    [:links ::provenance/links (fn [_ {:keys [selection]}] {:entry-ids (mapv :entry-id selection)})]
    [:seller-costs :tover.marketplace.products.model/seller-costs
     (fn [{:keys [entries]} {:keys [selection]}]
-      (let [picked? (set (map :entry-id selection))]
-        (entries/seller-costs-input (entries/opening-items (filter (comp picked? :entry-id) entries)))))]
+      (let [picked? (set (map :entry-id selection))
+            picked  (filterv (comp picked? :entry-id) entries)]
+        (entries/seller-costs-input (entries/opening-items picked) (entries/opening-listings picked))))]
    ;; Board 46: units travelling or returning block archiving their stock item.
    [:in-transit :tover.marketplace.transit.model/blocking (fn [{:keys [entries]} _] (entries/in-transit-input entries))]
    currency/row-fact])

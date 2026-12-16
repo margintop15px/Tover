@@ -226,6 +226,85 @@
     (subs key 0 (or (str/index-of key "|") (count key)))))
 
 
+(defn- within
+  "An id of the connection without the connection, `:…`; any other id as it is."
+  {:malli/schema [:=> [:cat :string :string] :string]}
+  [connection-id id]
+  (if (str/starts-with? id (str connection-id ":")) (subs id (count connection-id)) id))
+
+
+(defn opening-entry-id
+  "Board 45 · Propose Ozon opening stock · the pending opening of one item of a connection:
+  `opening:<connection>|<item>`, the item a stock item, an unmapped listing or `sku:<value>`. Ids of the connection are
+  written without it (`:<source id>`): ids of registered records grow from this one."
+  {:malli/schema [:=> [:cat :string :string] :string]}
+  [connection-id item]
+  (str "opening:" connection-id "|" (within connection-id item)))
+
+
+(defn opening-line-id
+  "The line of a calculated opening for an Ozon cluster or warehouse: `<entry id>|:<kind>:<source id>`."
+  {:malli/schema [:=> [:cat :string :string :string] :string]}
+  [connection-id item place]
+  (str (opening-entry-id connection-id item) "|" (within connection-id place)))
+
+
+(defn opening-entry-id?
+  "Whether a shared entry, or the record it became, is an opening Tover calculated."
+  {:malli/schema [:=> [:cat [:maybe :string]] :boolean]}
+  [entry-id]
+  (boolean (some-> entry-id (str/starts-with? "opening:"))))
+
+
+(defn opening-correction-id
+  "The pending amendment of an accepted calculated opening: `opening-correction:<record id>@<record revision>`."
+  {:malli/schema [:=> [:cat :string [:int {:min 1}]] :string]}
+  [record-id record-revision]
+  (str "opening-correction:" record-id "@" record-revision))
+
+
+(defn opening-correction-id?
+  {:malli/schema [:=> [:cat [:maybe :string]] :boolean]}
+  [entry-id]
+  (boolean (some-> entry-id (str/starts-with? "opening-correction:"))))
+
+
+(defn opening-item
+  "`<connection>|<item>` of a calculated opening, its amendment or either's line."
+  {:malli/schema [:=> [:cat :string] :string]}
+  [entry-id]
+  (let [id (if (opening-correction-id? entry-id) (subs entry-id (count "opening-correction:") (str/last-index-of entry-id "@")) entry-id)]
+    (subs id (count "opening:"))))
+
+
+(defn opening-connection
+  "The connection a calculated opening, or its amendment, was first proposed for."
+  {:malli/schema [:=> [:cat :string] :string]}
+  [entry-id]
+  (first (str/split (opening-item entry-id) #"\|")))
+
+
+(defn opening-listing
+  "The Ozon listing a calculated opening of an unmapped listing is for, else nil."
+  {:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
+  [entry-id]
+  (when (opening-entry-id? entry-id)
+    (let [[connection-id item] (str/split (opening-item entry-id) #"\|" 2)]
+      (when (str/starts-with? (or item "") ":") (str connection-id item)))))
+
+
+(defn opening-links
+  "What acceptance links for each of a calculated opening's `line-ids`: its unmapped listing, and its Ozon cluster (an
+  Ozon warehouse in no cluster links nothing)."
+  {:malli/schema [:=> [:cat :string [:sequential :string]] [:map-of :string :map]]}
+  [entry-id line-ids]
+  (into {} (for [line-id line-ids
+                 :let    [place (when (str/starts-with? line-id (str entry-id "|")) (str (opening-connection entry-id) (subs line-id (inc (count entry-id)))))]]
+             [line-id (cond-> {}
+                        (opening-listing entry-id) (assoc :external-product-id (opening-listing entry-id))
+                        (some-> place (str/includes? ":ozon-cluster:")) (assoc :external-warehouse-id place))])))
+
+
 (def Facts
   "`imports` and `source-acceptances` (by source operation id) are those of pending import entries; `corrections`
   (by record id) those of pending correction entries."
@@ -321,7 +400,7 @@
 
 
 (defmulti link-facts
-  "For the import entries `entry-ids`: `:lines` {line-id {:external-product-id :external-warehouse-id}} (the Ozon
+  "For the import entries and calculated openings `entry-ids`: `:lines` {line-id {:external-product-id :external-warehouse-id}} (the Ozon
   listing and warehouse each line of its source operation names), `:entries` {entry-id {:from :to}} (a transfer's
   Ozon warehouses), `:listings` {id {:connection-id :revision :basis}} (`:basis` the listing's part of the identity
   basis), `:product-mappings`, `:external-warehouses` and `:warehouse-mappings` (every connection's) by external id.
@@ -334,7 +413,7 @@
 
 (defmethod runtime/coeffect ::links
   [_ context {:keys [entry-ids]}]
-  (if (seq entry-ids) (link-facts context (vec (filter import-entry-id? entry-ids))) {}))
+  (if (seq entry-ids) (link-facts context (vec (filter (some-fn import-entry-id? opening-entry-id?) entry-ids))) {}))
 
 
 (defn- warehouse-link
@@ -353,14 +432,21 @@
   (= "confirmed" (:state mapping)))
 
 
+(defn- linking?
+  "Whether acceptance saves the links of the entry's lines: an imported operation, or a calculated opening."
+  {:malli/schema [:=> [:cat [:maybe :map] [:maybe :string]] :boolean]}
+  [facts entry-id]
+  (boolean (or (opening-entry-id? entry-id) (import-row facts entry-id))))
+
+
 (defn- warehouse-links
-  "Each reviewed line of a pending import entry whose Ozon warehouse is known and resolved, with `:external` (the
+  "Each reviewed line of a pending import entry or calculated opening whose Ozon warehouse is known and resolved, with `:external` (the
   Ozon warehouse) and `:target` (the Tover warehouse)."
   {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map]] [:vector :map]]}
   [{:keys [links] :as facts} lines]
   (vec (for [{:keys [entry-id warehouse-id] :as line} lines
              :let [external (get-in links [:external-warehouses (warehouse-link links line)])]
-             :when (and warehouse-id external (import-row facts entry-id))]
+             :when (and warehouse-id external (linking? facts entry-id))]
          (assoc line :external external :target warehouse-id))))
 
 
@@ -510,7 +596,7 @@
                  :when (and row amends (some #(= amends (:amends %)) records))]
              {:type ::source-correction-accepted
               :data {:record-id (:record-id row) :connection-id (:connection-id row) :accepted-revision (reflected-revision row)}})
-           (link-events facts (filter #(and (import-row facts (:entry-id %)) (record-of (:entry-id %))) lines) actor now)))))
+           (link-events facts (filter #(and (linking? facts (:entry-id %)) (record-of (:entry-id %))) lines) actor now)))))
 
 
 (defn discard-events
@@ -527,12 +613,12 @@
 
 
 (defn connection-of
-  "The connection a pending import, correction or detected move entry came from, or nil."
+  "The connection a pending import, correction, detected move or calculated opening entry came from, or nil."
   {:malli/schema [:=> [:cat [:maybe :map] [:maybe :string]] [:maybe :string]]}
   [facts entry-id]
-  (if (move-entry-id? entry-id)
-    (move-connection entry-id)
-    (:connection-id (or (import-row facts entry-id) (correction-row facts entry-id)))))
+  (cond (move-entry-id? entry-id) (move-connection entry-id)
+        (or (opening-entry-id? entry-id) (opening-correction-id? entry-id)) (opening-connection entry-id)
+        :else (:connection-id (or (import-row facts entry-id) (correction-row facts entry-id)))))
 
 
 (defn review-facts
