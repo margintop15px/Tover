@@ -529,6 +529,72 @@
       (is (nil? (:amends copy))))))
 
 
+;; 14 · Opening stock as an operation
+
+
+(def ^:private opening
+  {:entry-id "o" :revision 1 :kind "opening" :occurred-at at :default-date true :status "pending"
+   :lines    [{:line-id "o-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 10 :unit-cost "350.00"}]})
+
+
+(def ^:private opened
+  {:record-id "w" :record-revision-id "w#1" :kind "opening" :occurred-at at :partial? true
+   :lines     [{:position 0 :stock-item-id "tee-m" :warehouse-id "main" :quantity-change 15}]})
+
+
+(deftest an-opening-is-an-operation-kind
+  (is (= "opening" (first operations/operation-kinds)))
+  (is (= [{:kind "opening" :price true :newItems "all"}]
+         (map #(select-keys % [:kind :price :newItems]) (filter #(= "opening" (:kind %)) (get-in (grid true) [:choices :kinds])))))
+  (is (seq (:hint (first (get-in (grid true) [:choices :kinds]))))))
+
+
+(deftest tover-dates-an-opening-until-the-member-does
+  (let [created (input {"kind" "opening" "field" "create" "value" "2026-11-20T10:00:00Z"} nil)]
+    (is (= [true nil] ((juxt :default-date :occurred-at) created)) "the save command finds the date"))
+  (is (true? (:default-date (input {"field" "item" "line-id" "o-0" "value" "tee-m"} opening))))
+  (let [dated (input {"field" "occurred-at" "value" "2026-11-01T00:00:00Z"} opening)]
+    (is (= ["2026-11-01T00:00:00Z" nil] ((juxt :occurred-at :default-date) dated)))
+    (is (nil? (:default-date (input {"field" "quantity" "line-id" "o-0" "value" "3"} (dissoc opening :default-date)))) "later edits keep the member's date"))
+  (let [add (fn [values] (operations/addition-input catalogue stocked workspace "n" (assoc values "kind" "opening") [{"item" "tee-m" "quantity" "3"}]))]
+    (is (true? (:default-date (add {}))))
+    (is (= ["2026-11-01T00:00:00Z" nil] ((juxt :occurred-at :default-date) (add {"occurred-at" "2026-11-01T00:00:00Z"}))))))
+
+
+(deftest an-opening-is-not-sent-where-stock-already-is
+  (let [pick (fn [line] (first (:lines (input {"field" "item" "line-id" "o-0" "value" "tee-m"} (assoc opening :lines [line])))))]
+    (is (= "back" (:warehouse-id (pick {:line-id "o-0"}))) "the product's default, not the warehouse that has stock")
+    (is (= "5" (:unit-cost (pick {:line-id "o-0" :unit-cost "5"}))) "a cost typed before the item stays")
+    (is (nil? (:unit-cost (pick {:line-id "o-0" :stock-item-id "other" :unit-cost "5"}))) "another item's cost does not")))
+
+
+(deftest an-opening-cost-names-its-source
+  (let [price (fn [costs] (:display (cell-at (shown {:preview? true :pending [opening] :costs costs}) "o|o-0" "price")))]
+    (is (= "350 ₽ · from Ozon" (price {"tee-m" {:cost "350" :source "ozon"}})))
+    (is (nil? (price {"tee-m" {:cost "350" :source "tover"}})))
+    (is (nil? (price {"tee-m" {:cost "340" :source "ozon"}})) "the member's own cost")))
+
+
+(deftest an-accepted-opening-is-edited-never-cancelled
+  (is (= ["Revisions" "Edit"] (labels (amended nil opened))))
+  (is (= "not specified" (column (amended nil opened) "w|0" "price")))
+  (let [model (amended nil opened :preview? true :editing ["w"])]
+    (is (= ["w#1" "quantity"] ((juxt :amends :field) (:target (cell model "w|w#1-0" "quantity")))))
+    (is (nil? (:target (cell model "w|w#1-0" "product"))) "it keeps its stock item")
+    (is (= ["Revisions"] (labels model)) "and its lines")))
+
+
+(deftest a-second-opening-links-to-the-existing-one
+  (let [product   (fn [existing]
+                    (cell (shown {:preview? true :pending [(assoc opening :blockers [{:line-id "o-0" :field :stock-item-id :code :second-opening :existing existing}])]})
+                          "o|o-0" "product"))
+        to-record (product {:record-revision-id "w#1" :record-id "w"})]
+    (is (re-find #"stock-finding-error" (:className to-record)))
+    (is (= "This stock item already has an opening in this warehouse." (:title to-record)))
+    (is (= [["opening-existing" "Correct the existing one" nil "w"]] (map (juxt :type :label :entry :record) (:actions to-record))))
+    (is (= [["x" nil]] (map (juxt :entry :record) (:actions (product {:entry-id "x"})))))))
+
+
 ;; 45 · Imported operations on the Operations page
 
 

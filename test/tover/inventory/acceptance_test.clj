@@ -14,6 +14,7 @@
     [tover.inventory.acceptance.model :as acceptance]
     [tover.inventory.entries.model :as entries]
     [tover.inventory.stock-items.model :as stock-items]
+    [tover.inventory.valuation :as valuation]
     [tover.support :as support])
   (:import
     [java.time Instant]))
@@ -102,6 +103,9 @@
   {:malli/schema [:=> [:cat :map :keyword] [:vector :map]]}
   [plan type]
   (into [] (comp (filter #(= type (:type %))) (map :data)) (:events plan)))
+
+
+(declare opened-5 operation)
 
 
 ;; 14 · Accept reviewed opening stock
@@ -219,6 +223,45 @@
                            :lines   [{:record-line-id "r#1/0" :record-revision-id "r#1" :position 0 :stock-item-id "tee-m"
                                       :warehouse-id   "main"  :quantity-change    3}]})]
     (is (= :second-opening (:type (rejection #(accept f (input f "e"))))))))
+
+
+(def ^:private sold-first
+  {:records [{:record-revision-id "s#1"    :record-id "s" :revision 1 :acceptance-id "x" :kind "sale" :occurred-at (day 10) :sequence 0 :cancelled false
+              :recorded-at        (day 10)}]
+   :lines   [{:record-line-id "s#1/0" :record-revision-id "s#1" :position 0 :stock-item-id "tee-m" :warehouse-id "main" :quantity-change -4}]})
+
+
+(defn- balance
+  "The tee's balance once `f`'s entries `ids` are accepted."
+  {:malli/schema [:=> [:cat :map [:* :string]] :map]}
+  [f & ids]
+  (let [plan (accept f (apply input f ids))]
+    (get (:balances (valuation/replay (into (vec (get-in f [:history :records])) (mapcat #(of-type plan %) [::acceptance/inventory-record-accepted ::acceptance/operation-amended]))
+                                      (into (vec (get-in f [:history :lines])) (of-type plan ::acceptance/inventory-record-line-accepted))))
+         ["tee-m" "main"])))
+
+
+(deftest an-opening-after-accepted-sales
+  (let [f (assoc (facts [(assoc (entry "e" {:stock-item-id "tee-m" :quantity 10 :unit-cost nil}) :occurred-at (day 9))]) :history sold-first)]
+    (is (= [6 false] ((juxt :quantity :valued?) (balance f "e"))) "no known cost: accepted, its value is not stated")
+    (is (= :review-outdated (:type (rejection #(let [f (assoc f :seller-costs {"tee-m" "350"})] (accept f (input f "e"))))))
+        "a known cost must be entered")))
+
+
+(deftest an-amended-opening-takes-a-cost
+  (let [opened (update opened-5 :lines (partial mapv #(dissoc % :unit-cost)))
+        f      (assoc (facts [(assoc (entry "e" {:stock-item-id "tee-m" :unit-cost "100.00"}) :amends "o#1" :occurred-at (day 1))]) :history opened)]
+    (is (= 500M (.stripTrailingZeros ^BigDecimal (valuation/value (balance f "e")))))))
+
+
+(deftest a-count-outlives-older-sales
+  (let [counted (-> (assoc-in opened-5 [:lines 0 :quantity-change] 15)
+                    (update :records conj {:record-revision-id "c#1" :record-id "c"   :revision    1        :acceptance-id "y" :kind "correction" :occurred-at (day 19)
+                                           :sequence           0     :cancelled false :recorded-at (day 19)})
+                    (update :lines conj {:record-line-id "c#1/0" :record-revision-id "c#1" :position 0 :stock-item-id "tee-m" :warehouse-id "main" :counted-quantity 9}))
+        f       (assoc (facts [(assoc (operation "sale" "s" {} {:stock-item-id "tee-m" :quantity 2}) :occurred-at (day 12))]) :history counted)]
+    (is (= 9 (:quantity (balance f "s"))))
+    (is (= 15 (:quantity-change (first (:lines counted)))) "the opening is untouched")))
 
 
 (deftest accept-for-other-workspace-is-not-permitted

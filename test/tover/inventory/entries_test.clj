@@ -61,6 +61,11 @@
   {:entry-id "e1" :kind "opening" :occurred-at (Instant/parse "2026-11-19T00:00:00Z") :status "pending" :revision 3 :saved-by member})
 
 
+(def sale-line-entry
+  {:entry-id "e9" :kind "sale" :occurred-at "2026-11-19T00:00:00Z"
+   :lines    [{:line-id "l1" :stock-item-id "tee-m" :warehouse-id "main" :quantity "1"}]})
+
+
 (def saved-lines
   [{:line-id "l1" :stock-item-id "tee-m" :warehouse-id "main" :quantity 5 :unit-cost "100.00"}])
 
@@ -88,6 +93,48 @@
 (deftest cost-is-optional
   (is (not (contains? (get-in (decide ::entries/save-shared-inventory-entry {} (assoc-in opening [:lines 0 :unit-cost] " ")) [:events 1 :data])
                       :unit-cost))))
+
+
+(deftest an-opening-needs-a-cost-only-when-one-is-known
+  (let [line  {:line-id "l1" :stock-item-id "tee-m" :warehouse-id "main" :quantity 1}
+        codes (fn [kind costs] (map :code (entries/blockers {:kind kind :occurred-at at :supplier-id "tex"} [line]
+                                                            {:warehouses {"main" "active"} :stock-items {"tee-m" "active"} :suppliers {"tex" "active"} :costs costs})))]
+    (is (= [] (codes "opening" {})))
+    (is (= [:unit-cost-missing] (codes "opening" {:items {"tee-m" "350"}})))
+    (is (= [:unit-cost-missing] (codes "opening" {:lines {"l1" "350"}})))
+    (is (= [:unit-cost-missing] (codes "purchase" {})) "a purchase always needs one")))
+
+
+(def ^:private sold-earlier
+  {:records [{:record-revision-id "s#1" :record-id   "s" :revision 1 :kind "sale" :occurred-at (Instant/parse "2026-11-10T10:00:00Z") :sequence 0
+              :cancelled          false :recorded-at (Instant/parse "2026-11-10T10:00:00Z")}]
+   :lines   [{:record-line-id "s#1/0" :record-revision-id "s#1" :position 0 :stock-item-id "tee-m" :warehouse-id "main" :quantity-change -4}]})
+
+
+(deftest tover-fills-the-date-and-cost-of-an-opening
+  (let [blank (-> opening (dissoc :occurred-at) (assoc :default-date true) (update-in [:lines 0] dissoc :unit-cost))
+        save  (fn [facts input] (mapv :data (:events (decide ::entries/save-shared-inventory-entry (merge {:history sold-earlier} facts) input))))]
+    (let [[entry line] (save {:seller-costs {"tee-m" "350"}} blank)]
+      (is (= [(Instant/parse "2026-11-10T09:59:59Z") true] ((juxt :occurred-at :default-date) entry)))
+      (is (= "350" (:unit-cost line)) "a newly picked item takes its known cost"))
+    (is (= at (:occurred-at (first (save {:history nil} blank)))) "now, without history")
+    (is (= at (:occurred-at (first (save {} (assoc-in blank [:lines 0 :warehouse-id] nil))))) "recomputed with every edit")
+    (testing "the member's date and cost stay"
+      (let [[entry line] (save {:seller-costs {"tee-m" "350"}} opening)]
+        (is (= [(Instant/parse "2026-11-19T00:00:00Z") nil "100.00"] [(:occurred-at entry) (:default-date entry) (:unit-cost line)]))))
+    (testing "a cost the member cleared is not filled again"
+      (is (nil? (:unit-cost (second (save {:seller-costs {"tee-m" "350"} :entry saved :lines saved-lines} (assoc blank :expected-revision 3)))))))
+    (is (nil? (:default-date (first (save {} (assoc sale-line-entry :default-date true))))) "openings only")))
+
+
+(deftest an-opening-takes-neither-party-nor-price-and-may-be-zero
+  (let [field (fn [change] (:field (rejection #(decide ::entries/save-shared-inventory-entry {} (change opening)))))]
+    (is (= :supplier-id (field #(assoc % :supplier-id "tex"))))
+    (is (= :store-id (field #(assoc % :store-id "web"))))
+    (is (= :unit-price (field #(assoc-in % [:lines 0 :unit-price] "1"))))
+    (is (= :changes (field #(assoc % :changes [{:stock-item-id "tee-m" :archive true}]))))
+    (is (nil? (field #(assoc-in % [:lines 0 :quantity] "0"))))
+    (is (nil? (field #(assoc % :lines [{:line-id "l1" :product-name "Cap" :warehouse-name "Attic"}]))))))
 
 
 (deftest invalid-count-is-rejected-naming-the-field
@@ -343,12 +390,12 @@
                            ["a" :new-reference])))
           (testing "incomplete entry shows blockers"
             (is (= #{[nil :occurred-at :occurred-at-missing] ["a" :quantity :quantity-missing]
-                     ["a" :warehouse-id :warehouse-missing] ["a" :unit-cost :unit-cost-missing]}
+                     ["a" :warehouse-id :warehouse-missing]}
                    (set (map (juxt :line-id :field :code) (:blockers e2)))))))
         (testing "stale save through the store keeps the attempt out"
           (is (= :stale-draft (:type (rejection #(save "s3" (assoc opening :expected-revision 7)))))))
         (testing "another workspace never sees these entries"
-          (is (= {:entries [] :findings []}
+          (is (= {:entries [] :findings [] :costs {}}
                  (runtime/read-model (context repo #uuid "00000000-0000-0000-0000-000000000002") ::entries/pending-entries {}))))))))
 
 
@@ -438,7 +485,6 @@
     (is (= #{[:supplier-id :supplier-missing]} (codes {:kind "purchase" :occurred-at at} [(assoc line :unit-cost "5")])))
     (is (= #{[:unit-cost :unit-cost-missing]} (codes {:kind "purchase" :occurred-at at :supplier-name "Textiles"} [line]))
         "units enter stock only at a cost")
-    (is (= #{[:unit-cost :unit-cost-missing]} (codes {:kind "opening" :occurred-at at} [line])))
     (is (= #{[:lines :lines-missing]} (codes {:kind "sale" :occurred-at at} [])))
     (is (= #{[:supplier-id :archived-reference]} (codes {:kind "purchase" :occurred-at at :supplier-id "gone"} [(assoc line :unit-cost "5")])))
     (is (= #{[:store-id :archived-reference]} (codes {:kind "sale" :occurred-at at :store-id "closed"} [line])))))

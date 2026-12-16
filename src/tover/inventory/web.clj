@@ -13,6 +13,7 @@
     [tover.inventory.acceptance.model :as acceptance]
     [tover.inventory.entries.model :as entries]
     [tover.inventory.movements :as movements]
+    [tover.inventory.openings :as openings]
     [tover.inventory.references :as references]
     [tover.inventory.stock-items.model :as stock-items]
     [tover.inventory.stock.model :as stock]
@@ -38,7 +39,7 @@
 (defn- amount
   {:malli/schema [:=> [:cat [:maybe decimal?] :string] :string]}
   [value currency]
-  (if value (valuation/display-amount value currency) "—"))
+  (if value (valuation/display-amount value currency) (i18n/t "not specified")))
 
 
 ;; Pending opening lines are drawn into the stock table: a typed quantity
@@ -50,22 +51,24 @@
   many lines the entry has."
   {:malli/schema [:=> [:cat [:sequential :map]] [:sequential :map]]}
   [entries]
-  (for [{:keys [entry-id revision occurred-at reason amends lines]} entries
+  (for [{:keys [entry-id revision occurred-at reason amends default-date lines]} entries
         line lines]
     (cond-> (assoc line :entry-id entry-id :revision revision :occurred-at (some-> occurred-at str) :reason reason
                    :line-count (count lines))
-      amends (assoc :amends amends))))
+      amends (assoc :amends amends)
+      default-date (assoc :default-date true))))
 
 
 (defn- line-values
   {:malli/schema [:=> [:cat [:maybe :map]] :map]}
   [line]
   (into {} (remove (comp nil? val))
-        {"line-id"     (:line-id line)
-         "quantity"    (some-> (:quantity line) str)                  "unit-cost" (some-> (:unit-cost line) str)
-         "occurred-at" (:occurred-at line) "reason" (:reason line) "article"    (:article line)
-         "barcodes"    (some->> (:barcodes line) seq (str/join ", ")) "unit"      (:unit line)
-         "category-id" (:category-id line) "store-id" (:store-id line) "amends" (:amends line)}))
+        {"line-id"      (:line-id line)
+         "quantity"     (some-> (:quantity line) str)                  "unit-cost" (some-> (:unit-cost line) str)
+         "occurred-at"  (:occurred-at line) "reason" (:reason line) "article"    (:article line)
+         "barcodes"     (some->> (:barcodes line) seq (str/join ", ")) "unit"      (:unit line)
+         "category-id"  (:category-id line) "store-id" (:store-id line) "amends" (:amends line)
+         "default-date" (when (:default-date line) "true")}))
 
 
 (defn- decimal
@@ -88,19 +91,6 @@
   {:malli/schema [:=> [:cat :map] :boolean]}
   [line]
   (not (or (:warehouse-id line) (:warehouse-name line))))
-
-
-(defn- average-cost
-  "Board 13 · the unit cost of an item over its valued warehouses: the average of the units in stock; with none, of the
-  negative balances; sold out everywhere, of the last averages. nil when no warehouse is valued."
-  {:malli/schema [:=> [:cat [:maybe [:sequential :map]]] [:maybe decimal?]]}
-  [cells]
-  (let [valued  (filter :average cells)
-        counted (or (seq (filter (comp pos? :quantity) valued)) (seq (filter (comp neg? :quantity) valued)))
-        mean    (fn [weight cells]
-                  (with-precision 20 (/ (reduce + 0M (map #(* (weight %) (:average %)) cells)) (bigdec (reduce + (map weight cells))))))]
-    (cond counted (mean (comp abs :quantity) counted)
-          (seq valued) (mean (constantly 1) valued))))
 
 
 (defn- item-row
@@ -137,8 +127,8 @@
                        (:value replaced 0M))
         acc-q       (get-in accepted [:total :quantity] 0)
         acc-v       (get-in accepted [:total :value] 0M)
-        average     (average-cost (vals (:cells accepted)))
-        ;; Board 13 · in Money, stock without a valuation is a dash, and a total holding some of it says so.
+        average     (openings/average-cost (vals (:cells accepted)))
+        ;; Board 13 · in Money, stock without a valuation says so, and a total holding some of it says so.
         in-stock    (remove (comp zero? :quantity) (vals (:cells accepted)))
         valued?     (boolean (some :value in-stock))
         unvalued?   (not-every? :value in-stock)
@@ -352,11 +342,13 @@
 
 
 (def ^:private problem-text
-  {:occurred-at-missing "Occurrence time is missing."              :quantity-missing  "Quantity is missing."
-   :warehouse-missing   "Warehouse is missing."                    :item-missing      "Stock item is missing."
+  {:occurred-at-missing "Occurrence time is missing." :quantity-missing           "Quantity is missing."
+   :warehouse-missing   "Warehouse is missing." :item-missing "Stock item is missing."
    :unit-cost-missing   "Unit cost is missing."
-   :archived-reference  "Restore the archived record first."       :new-reference     "Will be created on acceptance."
-   :similar-reference   "A record with a similar name exists."     :duplicate-variant "This product already has this variant."
+   :second-opening      "This stock item already has an opening in this warehouse."
+   :opening-not-first   "An opening must come first in its stock timeline."
+   :archived-reference  "Restore the archived record first." :new-reference       "Will be created on acceptance."
+   :similar-reference   "A record with a similar name exists." :duplicate-variant "This product already has this variant."
    :insufficient-stock  "Not enough stock." :barcode-conflict "This barcode belongs to another product."
    :article-conflict    "This article belongs to another product."})
 
@@ -757,6 +749,7 @@
        (pos? revision) (assoc :expected-revision revision)
        (v "occurred-at") (assoc :occurred-at (v "occurred-at"))
        (v "reason") (assoc :reason (v "reason"))
+       (v "default-date") (assoc :default-date true)
        (v "amends") (assoc :amends (v "amends"))))))
 
 
@@ -1024,6 +1017,8 @@
                                                    :amends :cancel])
                                {:workspace-id workspaceId :entry-id entryId :kind (:kind entry "opening") :expected-revision revision :lines (vec (:lines entry))})
                   (seq (:changes entry)) (assoc :changes (:changes entry))
+                  ;; Tover keeps finding an opening's date until the member sets one.
+                  (and (:default-date entry) (str/blank? occurredAt)) (assoc :default-date true)
                   at (assoc :occurred-at at)
                   why (assoc :reason why)))))
 

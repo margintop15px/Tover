@@ -9,6 +9,7 @@
     [tover.catalogues.records :as records :refer [Id]]
     [tover.inventory.findings :as findings]
     [tover.inventory.movements :as movements]
+    [tover.inventory.openings :as openings]
     [tover.inventory.stock-items.model :as stock-items]
     [tover.inventory.valuation :as valuation]
     [tover.marketplace.provenance :as provenance])
@@ -28,7 +29,8 @@
   "Per operation kind (board `Save Shared Inventory Entry` § Kind …): the line price field, whether lines may propose
   new stock items (`:outputs`: production outputs only), the party (`:either`: a supplier or a store), and whether a
   reason is required."
-  {"purchase"        {:price :unit-cost :new-items true :party :supplier}
+  {"opening"         {:price :unit-cost :new-items true}
+   "purchase"        {:price :unit-cost :new-items true :party :supplier}
    "sale"            {:price :unit-price :party :store}
    "customer-return" {:price :unit-price :party :store}
    "supplier-return" {:price :unit-price :party :supplier}
@@ -43,7 +45,7 @@
   "Board `Save Shared Inventory Entry` § Opening amendment: an accepted opening or operation may be amended."
   {:malli/schema [:=> [:cat [:maybe :string]] :boolean]}
   [kind]
-  (or (= "opening" kind) (contains? operation-rules kind)))
+  (contains? operation-rules kind))
 
 
 (def Entry
@@ -68,6 +70,8 @@
    ;; Chapters 26 and 27: the accepted operation revision (`record-revision-id`) this entry replaces or withdraws.
    [:amends {:optional true} Id]
    [:cancel {:optional true} :boolean]
+   ;; Opening: Tover chose the date and finds it anew at each save, until the member sets one.
+   [:default-date {:optional true} :boolean]
    [:status [:enum "pending" "accepted" "discarded"]]
    [:revision [:int {:min 1}]]
    [:saved-by :uuid]])
@@ -139,7 +143,7 @@
 
 (def ^:private entry-fields
   [:kind :occurred-at :reason :supplier-id :supplier-name :store-id :from-warehouse-id :to-warehouse-id :from-warehouse-name
-   :to-warehouse-name :direction :amount :amends :cancel :status :revision :saved-by])
+   :to-warehouse-name :direction :amount :amends :cancel :default-date :status :revision :saved-by])
 
 
 (def ^:private line-keys
@@ -393,6 +397,7 @@
    [:amount {:optional true} [:maybe :string]]
    [:amends {:optional true} [:maybe Id]]
    [:cancel {:optional true} [:maybe :boolean]]
+   [:default-date {:optional true} [:maybe :boolean]]
    ;; Chapter 28, not stored: the pending entry or accepted revision a new entry is prefilled from; its archived
    ;; references are kept.
    [:copies {:optional true} [:maybe Id]]
@@ -453,20 +458,20 @@
 
 
 (defn- check-operation-line!
-  "Operation lines move 1 or more units. Only a purchase line, a production output or a line of an imported kind may
-  propose a new stock item, and only a purchase or an imported kind a new warehouse. A line carries its kind's price
+  "Operation lines move 1 or more units; an opening may be 0. Only an opening or purchase line, a production output or a line of an imported kind may
+  propose a new stock item, and only an opening, a purchase or an imported kind a new warehouse. A line carries its kind's price
   field only; a transfer line takes the entry's warehouses; a defect starts from a Regular item; only production
   lines have a side."
   {:malli/schema [:=> [:cat :map :string Line] :nil]}
   [references kind {:keys [line-id quantity side] :as line}]
   (let [{:keys [price new-items]} (operation-rules kind)
         fail! (fn [field message attempted] (invalid! field message {:line-id line-id :attempted attempted}))]
-    (when (and quantity (< quantity 1))
+    (when (and quantity (< quantity 1) (not= "opening" kind))
       (fail! :quantity "Enter a whole number of 1 or more." (str quantity)))
     (when (and (some line new-item-fields)
                (not (or (true? new-items) (imported-kinds kind) (and (= :outputs new-items) (= "output" side)))))
       (fail! :stock-item-id "Choose an existing stock item." nil))
-    (when (and (:warehouse-name line) (not= "purchase" kind) (not (imported-kinds kind)))
+    (when (and (:warehouse-name line) (not (#{"opening" "purchase"} kind)) (not (imported-kinds kind)))
       (fail! :warehouse-id "Choose an existing warehouse." (:warehouse-name line)))
     (when (and (= "transfer" kind) (:warehouse-id line))
       (fail! :warehouse-id "A transfer line takes the transfer's warehouses." (:warehouse-id line)))
@@ -699,15 +704,39 @@
           (:lines facts))))
 
 
+(defn seller-costs-input
+  "The input of `:tover.marketplace.products.model/seller-costs` for `item-ids`. The products model reads marketplace
+  synchronization, which inventory does not require, so it is loaded when first needed."
+  {:malli/schema [:=> [:cat [:maybe [:sequential [:maybe :string]]]] [:map [:stock-item-ids [:vector :string]]]]}
+  [item-ids]
+  (let [ids (vec (sort (distinct (remove str/blank? item-ids))))]
+    (requiring-resolve 'tover.marketplace.products.model/item-costs)
+    {:stock-item-ids ids}))
+
+
+(defn- fill-cost
+  "An opening line whose stock item was just picked takes the item's known cost; a typed or cleared one stays."
+  {:malli/schema [:=> [:cat :map [:maybe :map] Line] Line]}
+  [{:keys [history seller-costs]} previous {:keys [stock-item-id unit-cost] :as line}]
+  (if (or (nil? stock-item-id) unit-cost (= stock-item-id (:stock-item-id previous)))
+    line
+    (let [cost (get-in (openings/costs history [stock-item-id] seller-costs) [stock-item-id :cost])]
+      (cond-> line cost (assoc :unit-cost cost)))))
+
+
 (defcommand save-shared-inventory-entry
   {:input SaveEntry :policy ::records/workspace-member
    :cofx  (conj draft-facts [:references ::references (constantly {})] [:pending ::pending (constantly {})]
                 [:history :tover.inventory.acceptance.model/history (constantly {})]
+                [:seller-costs :tover.marketplace.products.model/seller-costs
+                 (fn [_ {:keys [kind amends lines]}]
+                   (seller-costs-input (when (and (= "opening" kind) (not amends)) (map :stock-item-id (remove (comp blank->nil :unit-cost) lines)))))]
                 [:provenance ::provenance/facts (constantly {})])
    :emits #{::shared-inventory-entry-saved ::inventory-entry-line-saved ::inventory-entry-line-removed
             ::inventory-entry-line-barcode-added ::inventory-entry-line-barcode-removed ::inventory-entry-change-saved
             ::inventory-entry-change-removed ::inventory-entry-change-barcode-added ::inventory-entry-change-barcode-removed}}
-  [{:keys [scope actor entry lines changes references] :as facts} {:keys [entry-id expected-revision kind occurred-at reason amends cancel] :as input}]
+  [{:keys [scope actor now entry lines changes references history] :as facts}
+   {:keys [entry-id expected-revision kind occurred-at reason amends cancel default-date] :as input}]
   (check-workspace! scope input)
   (current-draft! entry lines (or changes []) expected-revision)
   (when (and (seq (:changes input)) (not= "correction" kind))
@@ -721,13 +750,16 @@
         parsed   (mapv #(parse-line references kept (get before (:line-id %)) %) (:lines input))
         _        (cond
                    (= "correction" kind) (run! check-correction-line! parsed)
-                   (operation-rules kind) (run! #(check-operation-line! references kind %) parsed)
-                   :else (run! #(doseq [field [:unit-price :side] :when (get % field)]
-                                  (invalid! field "This operation has no such field." {:line-id (:line-id %)}))
-                               parsed))
+                   (operation-rules kind) (run! #(check-operation-line! references kind %) parsed))
+        ;; Board 14 § Kind Opening: Tover fills in the date and the cost of a new opening.
+        fresh?   (and (= "opening" kind) (not amends))
+        parsed   (cond->> parsed fresh? (mapv #(fill-cost facts (get before (:line-id %)) %)))
+        dated?   (boolean (and fresh? default-date))
         prior    (into {} (map (juxt :stock-item-id identity)) changes)
         proposed (mapv #(parse-change references (get prior (:stock-item-id %)) %) (:changes input))
-        instant  (some-> (blank->nil occurred-at) parse-instant)
+        instant  (if dated?
+                   (or (openings/default-date history parsed) (.truncatedTo ^java.time.Instant now ChronoUnit/SECONDS))
+                   (some-> (blank->nil occurred-at) parse-instant))
         saved    (cond-> {:entry-id entry-id :kind kind :status "pending" :revision (inc (or expected-revision 0)) :saved-by actor}
                    instant (assoc :occurred-at instant)
                    (blank->nil reason) (assoc :reason (str/trim reason))
@@ -744,7 +776,8 @@
                    (:direction input) (assoc :direction (:direction input))
                    (blank->nil (:amount input)) (assoc :amount (parse-payment-amount (:amount input)))
                    amends (assoc :amends amends)
-                   cancel (assoc :cancel true))]
+                   cancel (assoc :cancel true)
+                   dated? (assoc :default-date true))]
     {:events (-> [{:type ::shared-inventory-entry-saved :data saved}]
                  (into (line-events entry-id lines parsed))
                  (into (change-events entry-id (or changes []) proposed)))
@@ -776,8 +809,9 @@
 
 
 (defn blockers
-  "What keeps a pending entry from review: missing facts and archived references, per line and field. Units enter
-  stock only at a cost, so an opening or purchase line needs its unit cost. An entry
+  "What keeps a pending entry from review: missing facts and archived references, per line and field. Bought
+  units need a unit cost; an opening line needs one only when one is known (`:costs` of `status`: `:items` by stock
+  item, `:lines` by line id), else its stock stays unvalued. An entry
   with only stock item changes needs no occurrence time; a transfer's lines take its warehouses; a payment has no lines.
   A cancellation needs nothing."
   {:malli/schema [:=> [:cat :map [:sequential Line] :map] [:vector :map]]}
@@ -819,7 +853,10 @@
                                       [{:line-id line-id :field :warehouse-id :code :warehouse-missing}])
                                     (when-not (some line [:stock-item-id :product-id :product-name]) [{:line-id line-id :field :stock-item-id :code :item-missing}])
                                     (when (and (= "production" kind) (not (:side line))) [{:line-id line-id :field :side :code :side-missing}])
-                                    (when (and (#{"opening" "purchase"} kind) (not (:unit-cost line)))
+                                    (when (and (not (:unit-cost line))
+                                               (or (= "purchase" kind)
+                                                   (and (= "opening" kind)
+                                                        (or (get-in status [:costs :items (:stock-item-id line)]) (get-in status [:costs :lines line-id])))))
                                       [{:line-id line-id :field :unit-cost :code :unit-cost-missing}])
                                     (for [[field index] reference-fields
                                           :when         (archived? index (get line field))]
@@ -853,11 +890,19 @@
    :categories  (records/all-records context :tover.catalogues.categories.model/categories :category-id)})
 
 
+(defn opening-items
+  "Stock items the openings among `entries` name."
+  {:malli/schema [:=> [:cat [:maybe [:sequential :map]]] [:vector :string]]}
+  [entries]
+  (into [] (comp (filter #(= "opening" (:kind %))) (mapcat :lines) (keep :stock-item-id) (distinct)) entries))
+
+
 (defn status-index
-  "Catalogue status by kind and id, as `blockers` takes it."
+  "Catalogue status by kind and id and the known `costs` (`openings/costs`), as `blockers` takes them."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [warehouses products stock-items suppliers stores]}]
-  {:warehouses  (into {} (map (juxt :warehouse-id :status)) warehouses)
+  [{:keys [warehouses products stock-items suppliers stores costs]}]
+  {:costs       {:items (update-vals (or costs {}) :cost)}
+   :warehouses  (into {} (map (juxt :warehouse-id :status)) warehouses)
    :products    (into {} (map (juxt :product-id :status)) products)
    :stock-items (into {} (map (juxt :stock-item-id :status)) stock-items)
    :suppliers   (into {} (map (juxt :supplier-id :status)) suppliers)
@@ -874,24 +919,32 @@
   {:stock-item-ids (vec (sort (distinct (for [entry entries change (:changes entry) :when (:archive change)] (:stock-item-id change)))))})
 
 
-;; Pending entries with blockers, and draft findings over all of them (nil when the rules are unavailable).
+;; Pending entries with blockers, draft findings over all of them (nil when the rules are unavailable) and the known
+;; costs of the items openings name.
 (defreadmodel pending-entries
   {:input  [:map]
-   :output [:map [:entries [:vector :map]] [:findings [:maybe [:vector findings/Finding]]]]
+   :output [:map [:entries [:vector :map]] [:findings [:maybe [:vector findings/Finding]]] [:costs {:optional true} :map]]
    :policy ::records/workspace-member
    :cofx   [[:pending ::pending (constantly {})] [:catalogue ::catalogue (constantly {})]
             [:history :tover.inventory.acceptance.model/history (constantly {})]
+            [:seller-costs :tover.marketplace.products.model/seller-costs (fn [{:keys [pending]} _] (seller-costs-input (opening-items pending)))]
             [:in-transit :tover.marketplace.transit.model/blocking (fn [{:keys [pending]} _] (in-transit-input pending))]]}
-  [{:keys [pending catalogue history in-transit]} _]
-  (let [status   (status-index catalogue)
+  [{:keys [pending catalogue history seller-costs in-transit]} _]
+  (let [costs    (openings/costs history (opening-items pending) seller-costs)
+        status   (status-index (assoc catalogue :costs costs))
+        opened   (filterv #(= "opening" (:kind %)) pending)
+        ;; A conflicting opening is marked at once, not only when it is submitted.
+        conflict (group-by :entry-id (openings/problems (update history :records without-records (set (keep :amends opened))) opened))
         entries  (->> pending
                       (sort-by (juxt (comp nil? :occurred-at) :occurred-at :entry-id))
                       (mapv #(cond-> (assoc % :blockers (into (if-let [code (target-problem history %)] [{:line-id nil :field :amends :code code}] [])
-                                                              (blockers % (:lines %) status)))
+                                                              (concat (blockers % (:lines %) status)
+                                                                      (map (fn [p] (dissoc p :entry-id)) (conflict (:entry-id %))))))
                               ;; The accepted lines a pending revision replaces, so reads count only the difference.
                                (:amends %) (assoc :replaces (filterv (fn [l] (= (:amends %) (:record-revision-id l))) (:lines history))))))
         replaced (set (keep :amends entries))]
     {:entries  entries
+     :costs    costs
      :findings (findings/derive-within-limit
                  (assoc catalogue :entries entries :in-transit (or in-transit {})
                         ;; A pending revision stands in for its accepted one.

@@ -24,7 +24,8 @@
     [tover.marketplace.sync.model :as sync]
     [tover.marketplace.sync.observations :as observations]
     [tover.shared.web.core]
-    [tover.support :as support]))
+    [tover.support :as support]
+    [tover.workspaces.currency.model :as currency]))
 
 
 (use-fixtures :each bel-test/isolated-registry
@@ -234,7 +235,7 @@
                             :lines        [{:line-id "m1/1" :stock-item-id "red" :warehouse-id "home" :quantity 1}]})
         (accept-all! ctx "acc-m1" [["m1" 1]])
         (is (empty? (provenance-of ctx)))
-        (is (= 1 (count (runtime/read-model ctx ::acceptance/accepted-operations {}))))))))
+        (is (= 1 (count (remove (comp #{"opening"} :kind) (runtime/read-model ctx ::acceptance/accepted-operations {})))))))))
 
 
 ;; Marketplace 7 · Acceptance records the links it resolves
@@ -624,6 +625,27 @@
         (testing "Review fix · the pictures come from one scan of the listings, not one load per mapped listing"
           (with-redefs [sync/load-rows (fn [& _] (throw (ex-info "one load per listing" {})))]
             (is (= {"red" "https://cdn1.ozone.ru/red.jpg"} (runtime/coeffect ::products/item-images ctx {})))))))))
+
+
+(deftest an-opening-takes-the-sellers-cost
+  (let [mapping (fn [id item & [state]] [id {:external-product-id id :stock-item-id item :state (or state "confirmed")}])
+        costs   #(products/item-costs (into {} %1) %2 "RUB" ["red" "blue"])]
+    (is (= {"red" "350"} (costs [(mapping "c:2" "red") (mapping "c:1" "red")] {"c:1" {:cost "350" :cost-currency "RUB"} "c:2" {:cost "400" :cost-currency "RUB"}}))
+        "the least listing id")
+    (is (= {} (costs [(mapping "c:1" "red")] {"c:1" {:cost "5" :cost-currency "EUR"}})) "another currency")
+    (is (= {} (costs [(mapping "c:1" "red")] {"c:1" {:cost "0" :cost-currency "RUB"}})))
+    (is (= {} (costs [(mapping "c:1" "red" "suspended")] {"c:1" {:cost "5" :cost-currency "RUB"}})))
+    (is (= {} (costs [(mapping "c:1" "other")] {"c:1" {:cost "5" :cost-currency "RUB"}})) "an item nobody asked for"))
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx]} (setup! repo)]
+        (seed! ctx ::currency/workspace-currency-changed {:currency-key currency/currency-key :currency "RUB" :previous-currency "EUR"
+                                                          :changed-by   #uuid "00000000-0000-4000-8000-000000000001"
+                                                          :changed-at   (java.time.Instant/parse "2026-11-01T00:00:00Z")})
+        (seed! ctx ::sync/external-product-observed (assoc (@#'ot/listing "100" "Mug red") :revision 2 :source-revision-id (str c ":100#2")
+                                                           :cost "350" :cost-currency "RUB"))
+        (is (= {"red" "350"} (runtime/coeffect ::products/seller-costs ctx {:stock-item-ids ["red"]})))
+        (is (= {} (runtime/coeffect ::products/seller-costs ctx {:stock-item-ids []})))))))
 
 
 (deftest a-linked-stock-item-takes-its-listing-picture

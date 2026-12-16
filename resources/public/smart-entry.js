@@ -107,7 +107,7 @@ class SmartEntry extends HTMLElement {
     const term = this.input.value.trim().toLowerCase();
     const matches = text => !term || text.toLowerCase().includes(term);
     const { addLabel, typeHint, searchKey, searchHint } = this._context;
-    const kinds = () => this._context.kinds().map(kind => ({ kind: 'type', type: kind.kind, label: kind.label, description: addLabel }));
+    const kinds = () => this._context.kinds().map(kind => ({ kind: 'type', type: kind.kind, label: kind.label, description: kind.hint || addLabel }));
     const verbs = ['add', addLabel.toLowerCase().split(' ')[0]];
     if (this.mode === 'types') return kinds().filter(option => matches(option.label) || verbs.includes(term));
     if (this.mode === 'filter' && !this.field) {
@@ -183,7 +183,7 @@ class SmartEntry extends HTMLElement {
       this.put(key, known?.value ?? text, known?.label ?? label);
     } else {
       const error = (this.input.validity.badInput && field.editor.type === 'date' && !label ? t('Enter an occurrence date or an ISO timestamp.') : fieldError(field.editor, text))
-        || (field.editor.type === 'quantity' && text && Number(text) < 1 ? t('Enter a whole number of 1 or more.') : '');
+        || (field.editor.type === 'quantity' && text && Number(text) < (field.editor.min ?? 1) ? t('Enter a whole number of 1 or more.') : '');
       if (error) { this._error = error; this.render(); return false; }
       this.put(key, normalizeFieldValue(field.editor, text));
     }

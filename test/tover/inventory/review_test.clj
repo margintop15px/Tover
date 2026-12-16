@@ -509,8 +509,9 @@
                                         k (assoc k v)))
         ops    (acceptance/operations {:records [(record "o" "opening" 1) (record "p" "purchase" 2) (record "s" "sale" 3)]
                                        :lines   [(line "p" 0 5 :unit-cost "200.00") (line "p" 1 2) (line "s" 0 -3 :unit-price "150.00")]})]
-    (is (= [["s" 450M false] ["p" 1000M true]]
-           (map (juxt :record-id #(.stripTrailingZeros ^BigDecimal (:total %)) :partial?) ops)))))
+    (is (= [["s" 450M false] ["p" 1000M true] ["o" nil false]]
+           (map (juxt :record-id #(some-> ^BigDecimal (:total %) .stripTrailingZeros) :partial?) ops))
+        "an accepted opening is listed too")))
 
 
 (deftest fingerprint-sees-the-store

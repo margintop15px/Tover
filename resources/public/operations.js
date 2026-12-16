@@ -55,6 +55,11 @@ class OperationsWorkbench extends InventoryWorkbench {
       this.open(event.detail.group);
       this.edit({ ...event.detail, field: 'cancel', value: 'true', target: null });
     });
+    // Board 14: the opening a second one conflicts with — a pending one is shown, an accepted one opens for editing.
+    this.addEventListener('opening-existing', ({ detail }) => {
+      if (detail.record) { this.open(detail.record); return; }
+      this.focusRow = detail.entry; this.refreshTable();
+    });
     this.addEventListener('operation-copy', event => this.copy(event.detail));
     this.addEventListener('item-history', event => this.toggleRevisions(event.detail));
     this.addEventListener('operation-discard', event => {
@@ -221,7 +226,7 @@ class OperationsWorkbench extends InventoryWorkbench {
       for (const [x, marks] of byColumn) {
         const level = marks.some(mark => mark.level === 'error') ? 'error' : 'warning';
         cells[x] = { ...cells[x], className: [cells[x].className, `stock-finding stock-finding-${level}`].filter(Boolean).join(' '),
-          title: [cells[x].title, ...new Set(marks.map(mark => mark.message))].filter(Boolean).join('\n') };
+          title: [...new Set([...(cells[x].title ?? '').split('\n'), ...marks.map(mark => mark.message)])].filter(Boolean).join('\n') };
       }
       return { ...row, cells };
     }) };
@@ -336,6 +341,8 @@ class OperationsWorkbench extends InventoryWorkbench {
   smartContext() {
     const choices = () => this.model.choices;
     const kindOf = draft => choices().kinds.find(kind => kind.kind === draft.kind);
+    // An opening may say that nothing was there; every other operation moves units.
+    const least = draft => (draft.kind === 'opening' ? 0 : 1);
     const fields = draft => {
       const kind = kindOf(draft), choose = (rows, prefix = '') => rows.map(row => ({ value: prefix + row.id, label: row.name }));
       const select = options => ({ type: 'select', allowEmpty: true, options });
@@ -353,9 +360,9 @@ class OperationsWorkbench extends InventoryWorkbench {
         const name = text => [line.side ? t(line.side === 'input' ? 'Input' : 'Output') : '', text, same ? same + 1 : ''].filter(Boolean).join(' ');
         return [
           { key: `lines/${index}/item`, label: name(t('Stock item')), required: true, editor: { type: 'goods' } },
-          { key: `lines/${index}/quantity`, label: name(t('Quantity')), required: true, editor: { type: 'quantity' } },
+          { key: `lines/${index}/quantity`, label: name(t('Quantity')), required: true, editor: { type: 'quantity', min: least(draft) } },
           kind.kind !== 'transfer' && { key: `lines/${index}/warehouse`, label: name(t('Warehouse')), editor: select(warehouses) },
-          kind.price && { key: `lines/${index}/price`, label: name(t('Unit price')), editor: { type: 'decimal' } },
+          kind.price && { key: `lines/${index}/price`, label: name(t(kind.kind === 'opening' ? 'Unit cost' : 'Unit price')), editor: { type: 'decimal' } },
         ].filter(Boolean);
       });
       return [...head, ...lines, { key: 'occurred-at', label: t('Occurred at'), editor: { type: 'date' } }, { key: 'reason', label: t('Reason'), required: kind.reason, editor: { type: 'text' } }];
@@ -364,7 +371,8 @@ class OperationsWorkbench extends InventoryWorkbench {
       placeholder: t('Search or add… choose fields or type a value'), addLabel: t('Add operation'), typeHint: t('Choose an operation type'),
       searchKey: 'product', searchHint: t('Stock item begins with'), notReady: t('Check the quantities, amount and warehouses.'),
       kinds: () => choices().kinds, columns: () => this.filterColumns(), columnValues: key => this.columnValues(key), fields,
-      begin: kind => ({ kind, values: { 'occurred-at': now() }, lines: kind === 'payment' ? [] : kind === 'production' ? [{ side: 'input' }, { side: 'output' }] : [{}] }),
+      // An opening's date is found at save unless the member sets one.
+      begin: kind => ({ kind, values: kind === 'opening' ? {} : { 'occurred-at': now() }, lines: kind === 'payment' ? [] : kind === 'production' ? [{ side: 'input' }, { side: 'output' }] : [{}] }),
       lineKinds: draft => (draft.kind === 'production' ? [{ side: 'input', label: t('Add input') }, { side: 'output', label: t('Add output') }]
         : draft.kind === 'payment' ? [] : [{ side: null, label: t('Add line') }]),
       // An item may be new only where the kind creates items.
@@ -372,7 +380,7 @@ class OperationsWorkbench extends InventoryWorkbench {
       ready: draft => (draft.kind !== 'payment' || Number(draft.values.amount) > 0)
         && (draft.kind !== 'transfer' || draft.values['from-warehouse'] !== draft.values['to-warehouse'])
         && (draft.kind !== 'production' || ['input', 'output'].every(side => draft.lines.some(line => line.side === side)))
-        && draft.lines.every(line => Number(line.quantity) >= 1),
+        && draft.lines.every(line => Number(line.quantity) >= least(draft)),
     };
   }
   // By member too: another account in the same browser must not see it.

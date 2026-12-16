@@ -10,6 +10,7 @@
     [tover.inventory.changes :as changes]
     [tover.inventory.entries.model :as entries]
     [tover.inventory.movements :as movements]
+    [tover.inventory.openings :as openings]
     [tover.inventory.stock-items.model :as stock-items]
     [tover.inventory.valuation :as valuation]
     [tover.marketplace.provenance :as provenance]
@@ -282,33 +283,11 @@
                                :unit-cost          (:unit-cost line) :unit-price       (:unit-price line)   :carry-from (:carry-from line)})))}))
 
 
-(defn- openings
-  "At most one effective opening per pair, first in its timeline."
+(defn- opening-problems
+  "At most one effective opening per pair, first in its timeline (`openings/problems`), over the resolved `lines`."
   {:malli/schema [:=> [:cat :map [:sequential :map]] [:sequential Problem]]}
   [history lines]
-  (let [effective (valuation/business-order (:records history))
-        pairs     (fn [{:keys [records lines]} pred]
-                    (let [keep? (set (map :record-revision-id (filter pred records)))
-                          at    (into {} (map (juxt :record-revision-id :occurred-at)) records)]
-                      (for [l lines :when (keep? (:record-revision-id l))] [[(:stock-item-id l) (:warehouse-id l)] (at (:record-revision-id l))])))
-        opening?  #(= "opening" (:kind %))
-        live      {:records effective :lines (:lines history)}
-        opened    (into {} (pairs live opening?))
-        earliest  (reduce (fn [m [pair at]] (update m pair #(if (and % (neg? (compare % at))) % at))) {} (pairs live (complement opening?)))
-        pair-of   #(vector (:stock-item-id %) (:warehouse-id %))
-        mine      (group-by pair-of (filter (comp opening? :entry) lines))]
-    (concat
-      (for [[pair ls] mine line ls
-            :let      [at (get-in line [:entry :occurred-at])]
-            code      [(when (or (contains? opened pair) (< 1 (count ls))) :second-opening)
-                       (when (and (earliest pair) at (pos? (compare at (earliest pair)))) :opening-not-first)]
-            :when     code]
-        (problem line code))
-      ;; A selected record dated before the pair's accepted opening.
-      (for [line  (remove (comp opening? :entry) lines)
-            :let  [at (get-in line [:entry :occurred-at]) opening (opened (pair-of line))]
-            :when (and at opening (neg? (compare at opening)))]
-        (problem line :opening-not-first)))))
+  (openings/problems history (for [ls (vals (group-by :entry-id lines))] (assoc (:entry (first ls)) :lines ls))))
 
 
 (defn- counts-without-history
@@ -452,7 +431,7 @@
                          (for [[target es] (group-by (comp :record-id :target) picked) :when (and target (< 1 (count es))) entry es]
                            {:entry-id (:entry-id entry) :line-id nil :code :target-not-current}))
         replaced (mapcat (comp :lines :target) picked)
-        status   (entries/status-index facts)
+        status   (entries/status-index (assoc facts :costs (openings/costs history (entries/opening-items picked) (:seller-costs facts))))
         blocked  (for [entry picked {:keys [code line-id field]} (entries/blockers entry (:lines entry) status)]
                    (let [incomplete? (#{:quantity-missing :warehouse-missing :item-missing :unit-cost-missing :occurred-at-missing} code)]
                      (cond-> {:entry-id (:entry-id entry) :line-id line-id :field field :code (if incomplete? :entry-incomplete code)}
@@ -488,7 +467,7 @@
         after    (valuation/replay (into (:records history) (:records proposed)) (into (:lines history) (:lines proposed)))
         pairs    (distinct (map (juxt :stock-item-id :warehouse-id) (concat usable (when (empty? blocked) replaced))))
         problems (vec (distinct (concat changed blocked future
-                                        (when (seq usable) (openings standing usable))
+                                        (opening-problems standing usable)
                                         (provenance/acceptance-problems (:provenance facts) usable picked)
                                         (changes/uniqueness facts usable)
                                         (unknown-units usable)
@@ -542,6 +521,10 @@
    [:provenance ::provenance/facts (constantly {})]
    ;; Marketplace 7: the Ozon listings and warehouses the selected import entries name, whose links acceptance saves.
    [:links ::provenance/links (fn [_ {:keys [selection]}] {:entry-ids (mapv :entry-id selection)})]
+   [:seller-costs :tover.marketplace.products.model/seller-costs
+    (fn [{:keys [entries]} {:keys [selection]}]
+      (let [picked? (set (map :entry-id selection))]
+        (entries/seller-costs-input (entries/opening-items (filter (comp picked? :entry-id) entries)))))]
    ;; Board 46: units travelling or returning block archiving their stock item.
    [:in-transit :tover.marketplace.transit.model/blocking (fn [{:keys [entries]} _] (entries/in-transit-input entries))]
    currency/row-fact])
@@ -550,10 +533,11 @@
 (defn review-input
   "Facts as `review` takes them, from the coeffects in `review-facts`."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [entries catalogue history currency-row provenance links in-transit]}]
-  (merge catalogue {:entries    entries :history history :currency (currency/current currency-row)
-                    :provenance (cond-> provenance (seq links) (assoc :links links))
-                    :in-transit (or in-transit {})}))
+  [{:keys [entries catalogue history currency-row provenance links in-transit seller-costs]}]
+  (merge catalogue {:seller-costs (or seller-costs {})
+                    :entries      entries :history history :currency (currency/current currency-row)
+                    :provenance   (cond-> provenance (seq links) (assoc :links links))
+                    :in-transit   (or in-transit {})}))
 
 
 (defreadmodel inventory-review
@@ -720,14 +704,14 @@
 
 
 (defn operations
-  "Operation records (every kind but opening and correction), newest first, each with its lines and derived total: a
+  "Operation records (every kind but correction), newest first, each with its lines and derived total: a
   payment's amount, else the sum of priced line amounts (quantity × the kind's price field), `partial?` when some line
   of a priced kind has no price. Kinds without a price have no total. A cancelled operation shows its last facts;
   `:revisions` are all its revisions with their lines, first to last."
   {:malli/schema [:=> [:cat :map] [:vector :map]]}
   [{:keys [records lines]}]
   (let [by-record (update-vals (group-by :record-revision-id lines) #(vec (sort-by :position %)))]
-    (->> (vals (group-by :record-id (remove (comp #{"opening" "correction"} :kind) records)))
+    (->> (vals (group-by :record-id (remove (comp #{"correction"} :kind) records)))
          (map #(mapv (fn [r] (assoc r :lines (by-record (:record-revision-id r) []))) (sort-by :revision %)))
          (map (fn [revisions]
                 (let [{:keys [cancelled record-revision-id]} (peek revisions)]

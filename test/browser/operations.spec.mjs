@@ -739,3 +739,59 @@ test('the goods lookup says which kind of operation asks, from the table and the
   await page.locator('#operations-grid button[aria-label*="Discard"]').last().click();
   await idle(page, 'operations-workbench');
 });
+
+// Board chapter 14 § Kind Opening.
+test('an opening takes its date and cost, and a second one leads to the first', async ({ page }) => {
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  page.on('dialog', dialog => dialog.accept());
+  await signIn(page);
+  const suffix = Date.now();
+  await registerCatalogueRecord(page, '/catalogues/warehouses', `Cellar ${suffix}`);
+  await registerCatalogueRecord(page, '/catalogues/warehouses', `Garage ${suffix}`);
+  await page.goto('/operations');
+  const grid = page.locator('#operations-grid');
+  await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
+  await expect(page.locator('.operations-add option[value="opening"]')).toHaveAttribute('title', /before you started tracking/);
+
+  const shown = (row, key) => grid.locator(`tr[data-row-id="${row}"] td[data-column-key="${key}"]`);
+  const goods = async (row, value) => {
+    const input = await editor(grid, row, 'item', '.inventory-goods-editor input, .inventory-cell-editor > input');
+    await input.fill(value); await input.press('Enter');
+    await idle(page, 'operations-workbench');
+  };
+  const first = await addOperation(page, 'opening');
+  await expect(grid.locator(`td[data-entry-id="${first.group}"][data-path="occurred-at"]`)).not.toHaveText('');
+  await goods(first.line, `Jar ${suffix}`);
+  await choose(page, first.line, 'warehouse', `Cellar ${suffix}`);
+  await type(page, first.line, 'quantity', '5');
+  await type(page, first.line, 'price', '100');
+  // Other tests leave unfinished operations behind: only this one is submitted.
+  const accepted = first.group.slice(0, -1);
+  await grid.locator(`input[data-review-entry="${accepted}"]`).check();
+  await page.locator('.stock-submit').click();
+  await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
+  await idle(page, 'operations-workbench');
+  const actions = grid.locator(`tr[data-row-id^="${accepted}|"]`);
+  await expect(actions.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(1);
+  await expect(actions.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
+
+  // Elsewhere the item's known cost is filled in; where an opening exists, the row says so and leads to it.
+  const second = await addOperation(page, 'opening');
+  // The lookup offers the item and a new item of its product: take the item.
+  const choices = await editor(grid, second.line, 'item', '.inventory-goods-choice');
+  const item = choices.locator('option').filter({ hasText: new RegExp(`^Jar ${suffix}$`) });
+  await expect(item).toHaveCount(1);
+  await choices.selectOption(await item.getAttribute('value'));
+  await idle(page, 'operations-workbench');
+  await expect(shown(second.line, 'price')).toHaveText('100');
+  await choose(page, second.line, 'warehouse', `Garage ${suffix}`);
+  await expect(grid.getByRole('button', { name: 'Correct the existing one' })).toHaveCount(0);
+  await choose(page, second.line, 'warehouse', `Cellar ${suffix}`);
+  await expect(shown(second.line, 'product')).toHaveClass(/stock-finding-error/);
+  await shot(page, 'operations-6-second-opening');
+  await grid.getByRole('button', { name: 'Correct the existing one' }).click();
+  await idle(page, 'operations-workbench');
+  await expect.poll(() => grid.evaluate((node, id) => node.model.rows.some(row => row.groupId === id && row.cells.some(cell => cell.editor?.type === 'integer' || cell.target?.amends)), accepted)).toBe(true);
+  await discardAll(page, [second.group.slice(0, -1)]);
+  expect(errors).toEqual([]);
+});

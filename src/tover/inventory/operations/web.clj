@@ -29,7 +29,9 @@
     [tover.shared.i18n :as i18n]
     [tover.shared.schema :as schema]
     [tover.shared.ui.core :as ui]
-    [tover.workspaces.currency.model :as currency]))
+    [tover.workspaces.currency.model :as currency])
+  (:import
+    [java.util Currency Locale]))
 
 
 (def ^:private access
@@ -97,11 +99,13 @@
         change  (fn [f] (let [l (f line)] (if (some mine? lines) (mapv #(if (mine? %) l %) lines) (conj lines l))))
         entry   (cond-> (merge {:workspace-id workspace-id :entry-id entry-id :kind kind}
                                (select-keys saved [:reason :supplier-id :supplier-name :store-id :from-warehouse-id :to-warehouse-id :from-warehouse-name
-                                                   :to-warehouse-name :direction :amount :amends :cancel]))
+                                                   :to-warehouse-name :direction :amount :amends :cancel :default-date]))
                   (:occurred-at saved) (assoc :occurred-at (str (:occurred-at saved)))
                   (pos? revision) (assoc :expected-revision revision))
         item    (fn [l]
-                  (let [picked (some->> value (re-find #"^product:(.+)$") second)
+                  (let [;; An opening's cost is its item's: another item takes its own at save.
+                        l      (cond-> l (and (= "opening" kind) (:stock-item-id l)) (dissoc :unit-cost))
+                        picked (some->> value (re-find #"^product:(.+)$") second)
                         id     (or (:stock-item-id ((by :stock-item-id stock-items) value))
                                    (when (and value (not picked)) (let [r (references/resolve value catalogue)] (or (:stock-item-id r) r))))
                         was    l
@@ -117,12 +121,16 @@
                                          ;; An Ozon warehouse name is the line's warehouse until the member picks one.
                                          (and (not (some l [:warehouse-id :warehouse-name])) (not= "transfer" kind))
                                          (put :warehouse-id (or (when (= "output" (:side l)) (some #(when (= "input" (:side %)) (:warehouse-id %)) lines))
-                                                                (warehouse-prefill catalogue stocked kind (:store-id saved) id))))
+                                                                (warehouse-prefill catalogue
+                                                                                       ;; Where stock already is, an opening is rarely missing.
+                                                                                   (if (= "opening" kind) {} stocked)
+                                                                                   kind (:store-id saved) id))))
                           (:new-product id) (assoc l :product-name (:new-product id) :unit (or (:unit was) "pcs"))
                           (:product-id id) (assoc l :product-id (:product-id id))
                           :else l)))]
     (case (v "field")
-      "create" (assoc entry :occurred-at value
+      ;; Tover dates an opening at save, until the member sets its date.
+      "create" (assoc entry (if (= "opening" kind) :default-date :occurred-at) (if (= "opening" kind) true value)
                       :lines (case kind
                                "payment" []
                                "production" [{:line-id (str entry-id "-0") :side "input"} {:line-id (str entry-id "-1") :side "output"}]
@@ -130,7 +138,7 @@
       "cancel" (assoc (select-keys entry [:workspace-id :entry-id :kind :amends :expected-revision]) :cancel true)
       "copy" (-> (dissoc entry :amends :cancel)
                  (assoc :occurred-at value :copies (v "copies") :lines (vec (map-indexed #(assoc %2 :line-id (str entry-id "-" %1)) lines))))
-      "occurred-at" (put (assoc entry :lines lines) :occurred-at value)
+      "occurred-at" (put (dissoc (assoc entry :lines lines) :default-date) :occurred-at value)
       "variant-label" (assoc entry :lines (change #(put % :variant-label value)))
       ;; Only a line that will create its stock item carries a unit; an existing item keeps its own.
       "unit" (assoc entry :lines (change #(cond-> % (not (:stock-item-id %)) (put :unit value))))
@@ -183,13 +191,31 @@
 
 (def operation-kinds
   "Kinds the Add menu and the smart input offer, in menu order."
-  ["purchase" "sale" "customer-return" "supplier-return" "transfer" "production" "defect" "write-off" "payment"])
+  ["opening" "purchase" "sale" "customer-return" "supplier-return" "transfer" "production" "defect" "write-off" "payment"])
+
+
+(defn- kind-hint
+  "What the Add menu says of a kind that is easily mistaken for another."
+  {:malli/schema [:=> [:cat :string] [:maybe :string]]}
+  [kind]
+  (when (= "opening" kind)
+    (i18n/t "What was already in the warehouse before you started tracking. Enter new arrivals as a purchase")))
 
 
 (defn- money
   {:malli/schema [:=> [:cat [:maybe decimal?] :string] :string]}
   [value currency]
   (if value (valuation/display-amount value currency) ""))
+
+
+(defn- sourced-cost
+  "Board 14 § Kind Opening · a filled-in unit cost that came from Ozon, named so while the line still holds it."
+  {:malli/schema [:=> [:cat [:maybe :map] [:maybe :string] :string] [:maybe :string]]}
+  [{:keys [cost source]} value currency]
+  (let [held (decimal value)]
+    (when (and held (= "ozon" source) (zero? (compare held (decimal cost))))
+      (str (.toPlainString (.stripTrailingZeros ^BigDecimal held)) " " (.getSymbol (Currency/getInstance ^String currency) (Locale/of "ru" "RU"))
+           " · " (i18n/t "from Ozon")))))
 
 
 (defn- marked-name
@@ -328,6 +354,10 @@
         price     (get-in entries/operation-rules [kind :price])
         payment?  (= "payment" kind)
         transfer? (= "transfer" kind)
+        ;; An accepted opening keeps its stock items.
+        fixed?    (and (= "opening" kind) (:amends source))
+        ;; The opening a second one of the same pair conflicts with.
+        existing  (into {} (for [{:keys [line-id existing]} (:blockers facts) :when existing] [line-id existing]))
         ro        {:value "" :readOnly true}
         wh-named  (fn [id name] (when-not (or id (get-in label [:warehouse id])) (named ctx :warehouse name)))
         wh-name   (fn [id name] (or (get-in label [:warehouse id]) (:text (wh-named id name)) ""))
@@ -418,23 +448,33 @@
                                                                         (get-in label [:item (:stock-item-id counterpart)] "")))
                                                         (will-create (:new-item? counterpart))))
                           cells       (into [(thumb ctx line)
-                                             (will-create {:value       name :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
-                                                           :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}
-                                                          (:create? made))
+                                             (if fixed?
+                                               {:value product :readOnly true}
+                                               (cond-> (will-create {:value       name :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
+                                                                     :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}
+                                                                    (:create? made))
+                                                 (existing (:line-id line))
+                                                 (assoc :actions (let [{:keys [entry-id record-id]} (existing (:line-id line)) label (i18n/t "Correct the existing one")]
+                                                                   [(cond-> {:type "opening-existing" :id gid :label label :icon label :className "operations-existing"}
+                                                                      entry-id (assoc :entry entry-id) record-id (assoc :record record-id))]))))
                                              variant]
                                             (conj about
                                                   (if transfer?
                                                     (route t)
                                                     (wh (:warehouse-id line) (:warehouse-name line) "warehouse" t))
                                                   (units {:editor {:type "quantity"} :target (t "quantity")} (cond out? "−" in? "+"))
-                                                  (if price {:value (or (get line price) "") :editor {:type "decimal"} :target (t "price") :className "inventory-cell-number"} ro)
+                                                  (if price
+                                                    (let [sourced (when (= "opening" kind) (sourced-cost (get-in ctx [:costs (:stock-item-id line)]) (get line price) currency))]
+                                                      (cond-> {:value (or (get line price) "") :editor {:type "decimal"} :target (t "price") :className "inventory-cell-number"}
+                                                        sourced (assoc :display sourced)))
+                                                    ro)
                                                   {:value   ""
-                                                   :actions (if (< 1 (count lines)) [(assoc (t "remove") :type "operation-cell" :label (i18n/t "Remove line") :icon "×" :value "")] [])}))]
+                                                   :actions (if (and (not fixed?) (< 1 (count lines))) [(assoc (t "remove") :type "operation-cell" :label (i18n/t "Remove line") :icon "×" :value "")] [])}))]
                       (line-row (:line-id line) (cond out? "operations-out" in? "operations-in") cells)))
         side-rows (fn [side] (mapv item-row (filter #(= side (:side %)) lines)))
         ;; + on a row's actions cell adds a blank line to the operation (to `side` of a production).
         add       (fn [rows at side]
-                    (if (and preview? (< -1 at (count rows)))
+                    (if (and preview? (not fixed?) (< -1 at (count rows)))
                       (update-in rows [at :cells (dec (count line-columns)) :actions]
                                  (fnil conj []) (assoc (target "add-line") :id (str gid "|") :group gid :value (or side "") :icon "+"
                                                        :label (i18n/t (case side "input" "Add input" "output" "Add output" "Add line"))))
@@ -491,7 +531,7 @@
                                 (and (= "production" kind) q (not money?)) (assoc :prefix (if (neg? change) "−" "+"))
                                 (and money? (zero? index) total (< 1 (count lines)))
                                 (assoc :title (str (i18n/t "Total") ": " (money total currency) (when partial? (str ". " (i18n/t "Some lines have no price."))))))
-                              {:value (money p currency) :className "inventory-cell-number"}
+                              {:value (if (and (= "opening" kind) line (nil? p)) (i18n/t "not specified") (money p currency)) :className "inventory-cell-number"}
                               {:value ""}])}))))
 
 
@@ -557,8 +597,9 @@
         actions    (cond-> []
                      (and preview? entry) (conj (do-action "operation-discard" (i18n/t "Discard pending changes") "🗑"))
                      (not (or preview? cancelled?)) (conj {:type "stock-edit" :id gid :label (i18n/t "Edit") :icon "✎"})
-                     (not (or preview? (and entry (nil? op) (re-find #"^(?:import|move):" (str entry-id))))) (conj (do-action "operation-copy" (i18n/t "Copy") "⧉" {:source (if (and entry (not struck?)) entry-id (:record-revision-id op))}))
-                     (and op (not (or preview? struck?))) (conj (do-action "operation-cancel" (i18n/t "Cancel operation") "⊘")))
+                     (not (or preview? (= "opening" kind) (and entry (nil? op) (re-find #"^(?:import|move):" (str entry-id))))) (conj (do-action "operation-copy" (i18n/t "Copy") "⧉" {:source (if (and entry (not struck?)) entry-id (:record-revision-id op))}))
+                     ;; An opening is corrected, to 0 if need be, never cancelled or copied.
+                     (and op (not (or preview? struck? (= "opening" kind)))) (conj (do-action "operation-cancel" (i18n/t "Cancel operation") "⊘")))
         suffix     (cond cancelled? (i18n/t "(cancelled)") struck? (i18n/t "(will be cancelled)"))
         open?      (fn [x] (and preview? (or (< x fixed) (not struck?) (= (dec shared) x))))]
     (vec (map-indexed
@@ -825,10 +866,10 @@
   (\"imported\" or a connection id) keeps only the operations of that source. `:imports` (import rows of the pending
   entries) note an imported row's proposal findings and the facts it still lacks on its source cell."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves imports listings images] :as view}]
+  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves imports listings images costs] :as view}]
   (let [origin    (by :record-id provenance)
         ctx       {:catalogue catalogue :currency currency             :label   (names catalogue)      :actors actors :provenance origin
-                   :images    images :listings    listings
+                   :images    images :listings    listings             :costs   costs
                    :codes     (update-vals (group-by :stock-item-id (:barcodes catalogue)) #(str/join ", " (sort (map :barcode %))))
                    :sources   sources :moves      (by :entry-id moves) :imports (by :entry-id imports)
                    :by-name   {:product   (acceptance/name-index (:products catalogue) :product-id)
@@ -858,7 +899,10 @@
         ;; an existing record is one record at Submit, and the cell already says so, so it is not marked.
         marks     (group-by (fn [{:keys [entry-id line-id field]}] [entry-id line-id (finding-column field "item")])
                             (if preview?
-                              (filter (comp #{:field-conflict} :code) findings)
+                              (concat (filter (comp #{:field-conflict} :code) findings)
+                                      ;; Board 14: a conflicting opening says so at once, selected or not.
+                                      (for [{:keys [entry-id blockers]} mine b blockers :when (#{:second-opening :opening-not-first} (:code b))]
+                                        (assoc b :entry-id entry-id :level :error :blocker? true)))
                               (concat findings
                                       (for [{:keys [entry-id blockers]} mine b blockers
                                             :when (or (nil? (:line-id b)) (= :archived-reference (:code b)))]
@@ -933,7 +977,7 @@
                       :stores     (vec (for [r (rest (options (:stores catalogue) :store-id nil))] {:id (:value r) :name (:label r)}))
                       :warehouses (vec (for [r (rest (options (:warehouses catalogue) :warehouse-id nil))] {:id (:value r) :name (:label r)}))
                       :kinds      (vec (for [k operation-kinds :let [{:keys [party price reason? new-items]} (entries/operation-rules k)]]
-                                         {:kind     k :label (web/kind-label k nil) :party (some-> party name) :price (boolean price) :reason (boolean reason?)
+                                         {:kind     k :label (web/kind-label k nil) :party (some-> party name) :price (boolean price) :reason (boolean reason?) :hint (kind-hint k)
                                           :newItems (case new-items true "all" :outputs "outputs" nil)}))}}))
 
 
@@ -987,7 +1031,7 @@
         images    (when (seq sources)
                     (:images (web/read-or-nil context :tover.marketplace.products.model/stock-item-images {})))]
     (when (and work catalogue accepted)
-      (operations-grid (assoc view :catalogue catalogue :pending (:entries work) :findings (:findings work) :accepted accepted :currency currency
+      (operations-grid (assoc view :catalogue catalogue :pending (:entries work) :findings (:findings work) :costs (:costs work) :accepted accepted :currency currency
                               :sources sources :source source :provenance origin :moves moves :imports imports :listings listings :images images
                               :actors (into {} (map (juxt (comp str :actor) :actor-label))
                                             (actors/enrich context (map #(hash-map :actor %)
@@ -1304,7 +1348,7 @@
       [:div.sheet-actions
        (source-select props)
        (into [:select.operations-add {:aria-label (i18n/t "Add operation")} [:option {:value ""} (i18n/t "Add operation")]]
-             (for [k operation-kinds] [:option {:value k} (web/kind-label k nil)]))
+             (for [k operation-kinds] [:option {:value k :title (kind-hint k)} (web/kind-label k nil)]))
        (web/mode-switch {})
        (web/column-picker {})
        [:button.sheet-icon-button.stock-pending-filter {:type "button" :aria-pressed "false" :title (i18n/t "Preview pending changes") :aria-label (i18n/t "Preview pending changes")} (ui/sheet-icon :preview)]
@@ -1331,6 +1375,8 @@
   [catalogue held workspace-id entry-id v lines]
   (let [lines  (vec (map-indexed (fn [i line] (assoc line "line-id" (str entry-id "-" i))) (filter #(seq (get % "item")) lines)))
         step   (fn [saved values] (operation-input catalogue held workspace-id entry-id 0 values saved))
+        ;; An opening's date is sent only when the member set it; else Tover finds it.
+        dated  (when (and (= "opening" (v "kind")) (seq (v "occurred-at"))) [{"field" "occurred-at" "value" (v "occurred-at")}])
         header (for [field ["supplier" "store" "counterparty" "from-warehouse" "to-warehouse" "reason" "direction" "amount"] :when (seq (v field))]
                  (if (= ["purchase" "supplier"] [(v "kind") field])
                    {"field" field "referenceName" (v field)}
@@ -1339,7 +1385,7 @@
                  {"field" field "line-id" (get line "line-id") "side" (get line "side" "") "value" (get line field)})]
     (reduce step
             (assoc (step nil {"field" "create" "kind" (v "kind") "value" (v "occurred-at")}) :lines [])
-            (concat header cells))))
+            (concat dated header cells))))
 
 
 (defaction add-operation

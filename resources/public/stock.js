@@ -208,7 +208,9 @@ class StockWorkbench extends InventoryWorkbench {
     // A new row's details live in the filter; typing can outrun the table read that carries them.
     const typed = detail.id.startsWith('new-row:') ? Object.fromEntries(['variant', 'article', 'barcodes', 'unit', 'unit-cost', 'category-id', 'store-id']
       .filter(key => this.scope[key] !== undefined).map(key => [key, this.scope[key]])) : {};
-    const values = { 'occurred-at': now(), ...base, ...typed, ...detail.extra, [detail.field]: detail.value };
+    // A new opening has no date yet: the server finds it, until the member sets one. A count happens now.
+    const dated = base.kind === 'correction' ? { 'occurred-at': now() } : base['occurred-at'] ? {} : { 'default-date': 'true' };
+    const values = { ...dated, ...base, ...typed, ...detail.extra, [detail.field]: detail.value };
     const request = { id, values, revision: detail.revision, target: 'target' in detail ? detail.target : detail };
     if (this.pending) { this.queued.set(slot, request); return; }
     this.save(slot, request);

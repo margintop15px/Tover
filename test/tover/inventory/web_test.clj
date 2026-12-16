@@ -137,10 +137,10 @@
                       item  {:cells cells :total {:quantity (+ (first main) (first shop)) :value (reduce + 0M (keep :value (vals cells)))}}
                       model (web/stock-grid (update-in table [:products 0 :items 0] merge item) {:mode "money" :entries []})]
                   (conj (mapv #(:value (column model "tee-m" %)) ["main" "shop" "total"]) (:title (column model "tee-m" "total")))))]
-    (testing "Board 13 · stock without a unit cost is a dash, never 0.00"
-      (is (= ["—" "" "—" nil] (shown [3 nil] [0 100M])))
-      (is (= ["—" "" "—" nil] (shown [-3 nil] [0 100M])) "sold before anything was bought"))
-    (is (= ["500.00" "—" "500.00" "Includes unvalued stock"] (shown [5 100M] [3 nil])) "a partly valued total says so")
+    (testing "Board 13 · stock without a unit cost says so (chapter 14), never 0.00"
+      (is (= ["not specified" "" "not specified" nil] (shown [3 nil] [0 100M])))
+      (is (= ["not specified" "" "not specified" nil] (shown [-3 nil] [0 100M])) "sold before anything was bought"))
+    (is (= ["500.00" "not specified" "500.00" "Includes unvalued stock"] (shown [5 100M] [3 nil])) "a partly valued total says so")
     (is (= ["-2500.00" "" "-2500.00" nil] (shown [-1 2500M] [0 100M])) "a negative balance shows the amount its total counts")
     (is (= ["" "" "0.00" nil] (shown [0 100M] [0 100M])))))
 
@@ -575,6 +575,28 @@
     (is (= [{:entry "x" :revision 1}] (map #(select-keys % [:entry :revision]) (get-in (column model "tee-m" "unit-cost") [:target :entries])))
         "unit cost edits the amendment")
     (is (= "stock-describe-row" (get-in (column model "tee-m" "occurred-at") [:target :type])) "and so does the date")))
+
+
+(deftest a-cell-and-the-operation-are-one-entry
+  (let [line  {:line-id "e-0" :stock-item-id "tee-m" :warehouse-id "attic" :quantity 4}
+        one   {:entry-id "e" :revision 1 :kind "opening" :default-date true :lines [line]}
+        table (assoc-in (update table :warehouses conj {:id "attic" :name "Attic"}) [:products 0 :items 0 :cells "attic"]
+                        {:quantity 0 :value 0M :average nil :valued? true :pending? true})
+        cell  (fn [table & entries] (column (web/stock-grid table {:mode "units" :entries (vec entries) :scope {:pending true :editing ["tee-m"]}}) "tee-m" "attic"))]
+    (is (= ["e" "true"] [(get-in (cell table one) [:target :entry]) (get-in (cell table one) [:target :values "default-date"])]) "the cell edits the pending opening")
+    (is (true? (:readOnly (cell table one (assoc one :entry-id "f")))) "two pending openings: read-only")
+    (is (= "correction" (get-in (cell (assoc-in table [:products 0 :items 0 :cells "attic" :history?] true)) [:target :values "kind"])) "once accepted, a count")
+    (is (true? (:default-date (web/entry-input {:products [] :stock-items [{:stock-item-id "tee-m"}] :warehouses []} workspace "e" 1
+                                               {"stock-item-id" "tee-m" "quantity" "6" "default-date" "true"} nil)))
+        "an edit there keeps the date Tover's")))
+
+
+(deftest describing-an-opening-keeps-tovers-date-until-it-is-set
+  (let [input (fn [values]
+                (with-redefs [runtime/read-model (fn [& _] {:entries [{:entry-id "e" :revision 3 :kind "opening" :default-date true :lines []}]})]
+                  (:input (web/describe-entry {} (merge {:workspaceId workspace :entryId "e" :revision 3 :commandId "c"} values)))))]
+    (is (true? (:default-date (input {:reason "Stocktake"}))))
+    (is (nil? (:default-date (input {:occurredAt "2026-11-01T00:00:00Z"}))))))
 
 
 (deftest an-amendment-keeps-its-target

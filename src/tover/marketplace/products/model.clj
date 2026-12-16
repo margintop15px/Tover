@@ -18,7 +18,8 @@
     [tover.catalogues.records :as records]
     [tover.marketplace.connections.model :as connections]
     [tover.marketplace.sync.model :as sync]
-    [tover.marketplace.sync.observations :as observations]))
+    [tover.marketplace.sync.observations :as observations]
+    [tover.workspaces.currency.model :as currency]))
 
 
 ;; Data model (element details on the board)
@@ -239,3 +240,33 @@
    :cofx   [[:images ::item-images (fn [_ _] {})]]}
   [{:keys [images]} _]
   {:images images})
+
+
+;; Costs (board chapter 14 § Kind Opening)
+
+
+(defn item-costs
+  "The cost the seller entered at Ozon for each of `item-ids`: above 0, in `currency`, on a listing with a confirmed
+  mapping; of several such listings the one with the least id."
+  {:malli/schema [:=> [:cat [:maybe [:map-of :string :map]] [:maybe [:map-of :string :map]] :string [:sequential :string]] [:map-of :string :string]]}
+  [mappings listings currency item-ids]
+  (let [wanted (set item-ids)]
+    (reduce (fn [costs {:keys [external-product-id stock-item-id state]}]
+              (let [{:keys [cost cost-currency]} (get listings external-product-id)]
+                (cond-> costs
+                  (and (= "confirmed" state) (wanted stock-item-id) (not (contains? costs stock-item-id))
+                       (= currency cost-currency) (some-> cost parse-double pos?))
+                  (assoc stock-item-id cost))))
+            {}
+            (sort-by :external-product-id (vals mappings)))))
+
+
+(defmethod runtime/coeffect ::seller-costs
+  [_ context {:keys [stock-item-ids]}]
+  (let [mappings (when (seq stock-item-ids) (runtime/coeffect ::mappings context {}))
+        wanted   (into {} (filter (comp (set stock-item-ids) :stock-item-id val)) mappings)]
+    (if (empty? wanted)
+      {}
+      (item-costs wanted (sync/load-rows context ::sync/external-products (vec (keys wanted)))
+                  (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))
+                  stock-item-ids))))
