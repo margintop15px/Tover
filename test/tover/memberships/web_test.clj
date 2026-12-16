@@ -3,6 +3,7 @@
   offline fixtures: Olga Owner and Max Member in the development workspace."
   (:require
     [bel.core :as bel]
+    [bel.realtime :as realtime]
     [clojure.string :as str]
     [clojure.test :refer [deftest is use-fixtures]]
     [ring.util.codec :as codec]
@@ -105,6 +106,55 @@
       (is (some? (:removed_at (membership services fixtures/member-id)))))))
 
 
+;; Invite again: the form carries the removal time as text, exactly as the row renders it.
+(deftest removed-member-is-invited-again-from-their-row
+  (support/with-application
+    (fn [{:keys [browser] :as services}]
+      (as-owner services)
+      (act! services :tover.memberships.web/remove-member fixtures/member-id {})
+      (let [body     (page ((:request! browser) :get "/team"))
+            reviewed (second (re-find #"name=\"reviewed-removal\" value=\"([^\"]+)\"" body))
+            invite   (fn [params]
+                       ((:request! browser) :post (bel/action-url :tover.invitations.issue.web/invite)
+                                            (merge {"command-id"    (str (random-uuid)) "workspace-id" workspace
+                                                    "invitation-id" (str (random-uuid)) "email"        "member@example.test" "role" "member"}
+                                                   params)))
+            general  (invite {})]
+        (is (= 409 (:status general)))
+        (is (str/includes? (page general) "Use Invite again in their row."))
+        (is (= 422 (:status (invite {"reviewed-removal" "yesterday"}))))
+        (is (= 303 (:status (invite {"reviewed-removal" reviewed}))))))))
+
+
+(deftest refused-action-keeps-what-was-entered
+  (support/with-application
+    (fn [services]
+      (as-owner services)
+      (let [long-reason (str/join (repeat 501 "x"))
+            refused     (act! services :tover.memberships.web/change-role fixtures/member-id {"role"       "admin" "reason" long-reason
+                                                                                              "row-action" "tover.memberships.web/change-role"})
+            body        (page refused)]
+        (is (= 422 (:status refused)))
+        (is (str/includes? body "The reason can be at most 500 characters."))
+        (is (= 1 (count (re-seq (re-pattern (str "value=\"" long-reason "\"")) body))) "only in the refused form")
+        (is (re-find #"<option value=\"admin\" selected[^>]*>" body))
+        (is (not (str/includes? body "maxlength")))
+        (is (= "member" (:role (membership services fixtures/member-id))))))))
+
+
+(deftest losing-access-reaches-open-pages
+  (doseq [action [:tover.memberships.web/suspend :tover.memberships.web/remove-member]]
+    (support/with-application
+      (fn [services]
+        (as-owner services)
+        ;; Effects run on their own thread after the commit.
+        (let [published (promise)]
+          (with-redefs [realtime/publish! (fn [_ _ event] (deliver published event) nil)]
+            (act! services action fixtures/member-id {})
+            (is (= {:topic :tover.inventory.web/changed :scope-id fixtures/workspace-id :data {}}
+                   (deref published 5000 nil)))))))))
+
+
 (deftest owner-cannot-suspend-themselves
   (support/with-application
     (fn [services]
@@ -145,6 +195,19 @@
         (is (= {:status "removed" :removal_kind "left"}
                (select-keys (membership services fixtures/member-id) [:status :removal_kind])))
         (is (str/includes? (page (follow browser response)) "You left Development workspace."))))))
+
+
+(deftest refused-departure-keeps-the-reason
+  (support/with-application
+    (fn [{:keys [browser] :as services}]
+      (support/sign-in! services browser "member@example.test" {:workspace-id fixtures/workspace-id :uri "/settings"})
+      (let [long-reason (str/join (repeat 501 "x"))
+            refused     ((:request! browser) :post (bel/action-url :tover.memberships.departure.web/leave)
+                                             {"command-id"        (str (random-uuid)) "workspace-id" workspace
+                                              "expected-revision" "1"                 "reason"       long-reason})]
+        (is (= 422 (:status refused)))
+        (is (str/includes? (page refused) long-reason))
+        (is (= "active" (:status (membership services fixtures/member-id))))))))
 
 
 (deftest sole-owner-is-blocked-from-leaving

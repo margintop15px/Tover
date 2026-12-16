@@ -16,7 +16,8 @@
 
 
 (def ^:private route-data
-  {:tover/access :manager :bel/error-page ::team/team :tover/problems team/problems})
+  {:tover/access   :manager      :bel/error-page ::team/team :bel/retain ["membership-id" "row-action" "role" "reason"]
+   :tover/problems team/problems})
 
 
 (defn- member-command

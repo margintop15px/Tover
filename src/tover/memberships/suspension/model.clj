@@ -69,7 +69,8 @@
     (model/check-target! target expected-revision #{"active"} model/not-active)
     {:events [{:type ::workspace-member-suspended
                :data (cond-> (assoc (common target) :status "suspended" :suspended-by actor :suspended-at now)
-                       reason (assoc :suspension-reason reason))}]}))
+                       reason (assoc :suspension-reason reason))}]
+     :fx     (model/access-ended target)}))
 
 
 (defcommand reinstate-workspace-member

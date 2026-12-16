@@ -184,7 +184,7 @@
   (check-recipient! recipient)
   ;; A form prepared before the latest removal, or without reviewing it, cannot authorize rejoining.
   (when (and (= "removed" (:status recipient)) (not= reviewed-removal (:removed-at recipient)))
-    (throw (ex-info "This person was removed from the workspace. Review the removal before inviting them again."
+    (throw (ex-info "This person was removed from the workspace. Use Invite again in their row."
                     {:type :removal-review-required})))
   ;; An offer invalidated by a later removal can no longer be accepted; it is closed like an expired one.
   (let [live? (and open (.isAfter ^java.time.Instant (:expires-at open) now) (not (invalidated? recipient open)))]

@@ -46,4 +46,5 @@
                               :previous-status (:status target)             :status       "removed"              :removal-kind "removed"
                               :revision        (model/next-revision target)
                               :removed-by      actor :removed-at now}
-                       reason (assoc :reason reason))}]}))
+                       reason (assoc :reason reason))}]
+     :fx     (model/access-ended target)}))

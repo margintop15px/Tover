@@ -180,21 +180,32 @@
          [:input {:type "hidden" :name "expected-revision" :value (str revision)}]]))
 
 
-(defn- reason-field
-  {:malli/schema [:=> [:cat] schema/Hiccup]}
-  []
-  [:label (i18n/t "Reason (optional)") [:input {:name "reason" :maxlength 500}]])
+(defn- refused
+  "What was entered in this row's `action` form when its command was just refused, else nil."
+  {:malli/schema [:=> [:cat :map :qualified-keyword :string] [:maybe :map]]}
+  [{:keys [params]} action membership-id]
+  (when (and (= membership-id (:membership-id params)) (= (str (symbol action)) (:row-action params)))
+    params))
+
+
+(defn- reason-fields
+  "The optional reason and the form's name, so a refusal can show the entered values in the same form."
+  {:malli/schema [:=> [:cat :qualified-keyword [:maybe :map]] [:vector :any]]}
+  [action entered]
+  [[:input {:type "hidden" :name "row-action" :value (str (symbol action))}]
+   [:label (i18n/t "Reason (optional)") [:input {:name "reason" :value (:reason entered)}]]])
 
 
 (defn- confirm
   "A row action behind a disclosure: what happens, an optional reason and the confirming button."
-  {:malli/schema [:=> [:cat :map :qualified-keyword :string :string [:* :any]] schema/Hiccup]}
-  [request action label explanation & fields]
-  [:details.management-disclosure
-   [:summary label]
-   [:div.management-form
-    [:p.management-secondary explanation]
-    (apply form request action label (concat fields [(reason-field)]))]])
+  {:malli/schema [:=> [:cat :map model/Member :qualified-keyword :string :string [:* :any]] schema/Hiccup]}
+  [request member action label explanation & fields]
+  (let [entered (refused request action (str (:membership-id member)))]
+    [:details.management-disclosure {:open (some? entered)}
+     [:summary label]
+     [:div.management-form
+      [:p.management-secondary explanation]
+      (apply form request action label (concat fields (reason-fields action entered)))]]))
 
 
 (defn- member-actions
@@ -202,7 +213,8 @@
   {:malli/schema [:=> [:cat :map model/Member :int] [:maybe schema/Hiccup]]}
   [request {:keys [actions own?] :as member} my-revision]
   (let [{:keys [roles suspend? reinstate? remove? grant? transfer?]} actions
-        fields (row-fields request member)]
+        fields (row-fields request member)
+        entered (refused request :tover.memberships.web/change-role (str (:membership-id member)))]
     (when (or (seq roles) suspend? reinstate? remove? grant? transfer?)
       [:div.management-member-actions
        (when (seq roles)
@@ -211,27 +223,27 @@
                         [[:label (i18n/t "Role")
                           [:select {:name "role"}
                            (for [role roles]
-                             [:option {:value role :selected (= role (:role member))} (role-label role)])]]
+                             [:option {:value role :selected (= role (or (:role entered) (:role member)))} (role-label role)])]]
                          (when own?
                            [:input {:type "hidden" :name "own" :value "true"}])
                          (when own?
-                           [:p.management-secondary (i18n/t "Changing your own role to Member removes your access to this page.")])
-                         (reason-field)])))
+                           [:p.management-own-role (i18n/t "Changing your own role to Member removes your access to this page.")])]
+                        (reason-fields :tover.memberships.web/change-role entered))))
        (when suspend?
-         (apply confirm request :tover.memberships.web/suspend (i18n/t "Suspend access")
+         (apply confirm request member :tover.memberships.web/suspend (i18n/t "Suspend access")
                 (i18n/t "They lose this workspace at once and keep their role. Their work stays.") fields))
        (when reinstate?
-         (apply confirm request :tover.memberships.web/reinstate (i18n/t "Reinstate")
+         (apply confirm request member :tover.memberships.web/reinstate (i18n/t "Reinstate")
                 (i18n/t "Restores this membership with the same role.") fields))
        (when remove?
          [:div.management-action-danger
-          (apply confirm request :tover.memberships.web/remove-member (i18n/t "Remove from workspace")
+          (apply confirm request member :tover.memberships.web/remove-member (i18n/t "Remove from workspace")
                  (i18n/t "Returning needs a new invitation. Their accepted work stays.") fields)])
        (when grant?
-         (apply confirm request :tover.memberships.web/grant-ownership (i18n/t "Make owner")
+         (apply confirm request member :tover.memberships.web/grant-ownership (i18n/t "Make owner")
                 (i18n/t "They get full Owner authority. You stay an Owner.") fields))
        (when transfer?
-         (apply confirm request :tover.memberships.web/transfer-ownership (i18n/t "Transfer ownership")
+         (apply confirm request member :tover.memberships.web/transfer-ownership (i18n/t "Transfer ownership")
                 (i18n/t "They become Owner and you become Admin. To keep your role, use Make owner.")
                 (conj fields [:input {:type "hidden" :name "my-expected-revision" :value (str my-revision)}])))])))
 
@@ -396,13 +408,15 @@
              ;; The short id tells apart workspaces with the same name.
              [:p.management-subtitle (:name workspace) " · " (subs (str (:workspace-id workspace)) 0 8)]]
             [:div.management-content
-             [:details.management-disclosure {:open (or (contains? params :email) (contains? params :role))}
+             ;; A refused row action also keeps its role, but belongs to its own row.
+             [:details.management-disclosure
+              {:open (and (not (contains? params :membership-id)) (or (contains? params :email) (contains? params :role)))}
               [:summary (i18n/t "Invite member")]
               [:div.management-form
                (apply form request :tover.invitations.issue.web/invite (i18n/t "Send invitation")
                       [:label (i18n/t "Email")
                        [:input {:name "email" :type "email" :required true :value (get params :email "")}]]
-                      (role-select (get params :role))
+                      (role-select (when-not (contains? params :membership-id) (get params :role)))
                       (invite-fields request))
                [:p.management-secondary (i18n/t "The invitation is valid for 7 days.")]]]
              (if (:failed? team)

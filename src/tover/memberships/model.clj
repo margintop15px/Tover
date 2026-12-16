@@ -104,7 +104,7 @@
   {:malli/schema [:=> [:cat [:maybe :map] :int [:set :string] [:tuple :keyword :string]] :nil]}
   [target expected-revision statuses [type message]]
   (when-not (and target (= expected-revision (:revision target)))
-    (fail! :changed-since-review "This member changed. Reload the page."))
+    (fail! :changed-since-review "This member was changed. Check their row and try again."))
   (when-not (contains? statuses (:status target))
     (fail! type message))
   nil)
@@ -170,6 +170,14 @@
             :tover.memberships.departure.model/workspace-member-left           {:set [:status :revision :removed-at :removal-kind]}
             :tover.memberships.ownership.model/workspace-ownership-granted     {:set [:role :revision]}
             :tover.memberships.ownership.model/workspace-ownership-transferred {:set [:role :revision]}}})
+
+
+(defn access-ended
+  "After the commit: every open page of the workspace re-checks its access, so the person who lost it is sent to
+  the workspace chooser at once."
+  {:malli/schema [:=> [:cat :map] [:vector :any]]}
+  [{:keys [workspace-id]}]
+  [[:bel/publish {:topic :tover.inventory.web/changed :scope-id workspace-id :data {}}]])
 
 
 (def facts

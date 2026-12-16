@@ -5,6 +5,7 @@
     [malli.core :as m]
     [malli.error :as error]
     [malli.experimental.time :as time]
+    [malli.experimental.time.transform :as time-transform]
     [malli.transform :as mt]))
 
 
@@ -15,6 +16,8 @@
 (def input-transformer
   (mt/transformer
     (mt/string-transformer)
+    ;; A form posts an instant as ISO text.
+    (time-transform/time-transformer)
     (mt/default-value-transformer)))
 
 

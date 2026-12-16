@@ -115,6 +115,8 @@ html[data-theme=dark] .theme-icon-dark { display: none; }
 .management-primary { overflow-wrap: anywhere; }
 .management-name { font-weight: 500; }
 .management-secondary { display: block; margin-top: 2px; color: var(--iw-muted); font-size: 12px; overflow-wrap: anywhere; }
+.management-own-role { display: none; margin: 6px 0; padding: 6px 8px; border-radius: 3px; background: var(--iw-amber-fill); color: var(--iw-amber); font-size: 12px; white-space: normal; }
+form:has(option[value=member]:checked) > .management-own-role { display: block; }
 .management-current { display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 3px; background: var(--iw-soft); color: var(--iw-muted); font-size: 11px; font-weight: 400; }
 .management-role, .management-status { white-space: nowrap; }
 .management-mobile-meta { display: none; }
@@ -150,7 +152,9 @@ html[data-theme=dark] .theme-icon-dark { display: none; }
   .management-table th, .management-table td { padding: 8px; }
   .management-table .management-role, .management-table .management-status { display: none; }
   .management-mobile-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; color: var(--iw-muted); font-size: 12px; }
-  .management-current { display: block; width: fit-content; margin: 4px 0 0; }
+  .management-own-role { display: none; margin: 6px 0; padding: 6px 8px; border-radius: 3px; background: var(--iw-amber-fill); color: var(--iw-amber); font-size: 12px; white-space: normal; }
+form:has(option[value=member]:checked) > .management-own-role { display: block; }
+.management-current { display: block; width: fit-content; margin: 4px 0 0; }
   .management-actions { width: 44%; white-space: normal; }
   .management-actions form { display: block; }
   .management-actions button { max-width: 100%; overflow-wrap: anywhere; }

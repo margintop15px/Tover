@@ -209,7 +209,7 @@ for (const locale of ['en', 'ru']) {
     }
   });
 
-  test(`${locale}: managers change roles, suspend, reinstate, remove and hand over ownership; the old Owner leaves`, async ({ page }) => {
+  test(`${locale}: managers change roles, suspend, reinstate, remove and hand over ownership; the old Owner leaves`, async ({ page, browser, baseURL }) => {
     const person = name => `actions-${name}-${locale}@example.test`;
     const workspace = `Actions ${locale}`;
     const member = (action, email) => rowFor(page, email).locator(`form[action="/action/tover.memberships.web/${action}"]`);
@@ -240,7 +240,25 @@ for (const locale of ['en', 'ru']) {
     await expect(member('suspend', person('owner'))).toHaveCount(0);
     await expect(member('remove-member', person('owner'))).toHaveCount(0);
 
+    // The warning shows only while the manager's own role would become Member.
+    const own = member('change-role', person('owner'));
+    const warning = own.getByText(t('Changing your own role to Member removes your access to this page.'));
+    await expect(warning).not.toBeVisible();
+    await own.locator('[name=role]').selectOption('member');
+    await expect(warning).toBeVisible();
+    await own.locator('[name=role]').selectOption('admin');
+    await expect(warning).not.toBeVisible();
+
     const change = member('change-role', person('member'));
+    // A reason over 500 characters is refused whole; the role and the reason stay entered.
+    await change.locator('[name=role]').selectOption('admin');
+    await change.locator('[name=reason]').fill('x'.repeat(501));
+    await change.locator('button').click();
+    await expect(page.getByRole('alert')).toContainText(t('The reason can be at most 500 characters.'));
+    await expect(change.locator('[name=role]')).toHaveValue('admin');
+    await expect(change.locator('[name=reason]')).toHaveValue('x'.repeat(501));
+    await expect(role(person('member'))).toHaveText(t('Member'));
+    await change.locator('[name=reason]').fill('');
     await change.locator('[name=role]').selectOption('admin');
     await change.locator('button').click();
     await expect(outcome).toHaveText(t('Role changed.'));
@@ -251,11 +269,20 @@ for (const locale of ['en', 'ru']) {
     await reveal(stale);
     await stale.locator('[name=expected-revision]').evaluate(input => { input.value = '1'; });
     await stale.locator('button').click();
-    await expect(page.getByRole('alert')).toContainText(t('This member changed. Reload the page.'));
+    await expect(page.getByRole('alert')).toContainText(t('This member was changed. Check their row and try again.'));
     await page.goto('/team');
     await expect(status(person('member'))).toHaveText(t('Active'));
 
+    // The suspended member's open page leaves the workspace by itself, without any action there.
+    const memberContext = await browser.newContext({ baseURL });
+    const memberPage = await memberContext.newPage();
+    await login(memberPage, person('member'), locale);
+    await open(memberPage, workspace, t);
+    await expect(memberPage.locator('#stock-grid')).toBeVisible();
     await confirm('suspend', person('member'), 'Holiday cover ended');
+    await memberPage.waitForURL(url => url.pathname === '/workspace', { timeout: 10_000 });
+    await expect(rowFor(memberPage, workspace)).toHaveCount(0);
+    await memberContext.close();
     await expect(outcome).toHaveText(t('Access suspended.'));
     await expect(status(person('member'))).toContainText(t('Suspended'));
     await expect(status(person('member'))).toContainText('Holiday cover ended');
@@ -268,6 +295,9 @@ for (const locale of ['en', 'ru']) {
     await expect(outcome).toHaveText(t('Removed from the workspace.'));
     await expect(status(person('admin'))).toHaveText(t('Removed'));
     await expect(rowFor(page, person('admin')).locator('summary', { hasText: t('Invite again') })).toHaveCount(1);
+    await rowFor(page, person('admin')).locator('summary', { hasText: t('Invite again') }).click();
+    await rowFor(page, person('admin')).getByRole('button', { name: t('Send invitation'), exact: true }).click();
+    await expect(page.locator('tr[data-invitation-id]').filter({ hasText: person('admin') }).locator('.management-status')).toHaveText(t('Pending'));
 
     await confirm('grant-ownership', person('heir'));
     await expect(outcome).toHaveText(t('Ownership granted.'));

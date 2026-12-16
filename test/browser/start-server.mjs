@@ -94,8 +94,11 @@ const program = `
                           (invitation "00000000-0000-4000-8000-000000000202" "expired@example.test" "admin" "pending"
                                       (java.time.Instant/parse "2026-01-08T00:00:00Z"))])))))
   ` : ''}
-  (def system (system/start! (app/system-config ${port} ${JSON.stringify(join(project, 'inventory'))}
-                           (select-keys services [:provider :session-store :limits :bel/system :origin :development?]))))
+  (def system (system/start! (cond-> (app/system-config ${port} ${JSON.stringify(join(project, 'inventory'))}
+                                                        (select-keys services [:provider :session-store :limits :bel/system :origin :development?]))
+                               ;; Commands publish to open pages, as resources/tover/config.edn wires them.
+                               ${process.env.TOVER_BROWSER_MANAGEMENT_FIXTURES === 'true'}
+                               (assoc-in [:tover.app/handler :bel/system :resources :realtime] (integrant.core/ref :tover.app/realtime)))))
   ${process.env.TOVER_BROWSER_MARKETPLACE_FIXTURES === 'true' ? `
   ;; Marketplace 7 · Unified preview: an Ozon connection of the development workspace whose synced operations wait on
   ;; the Operations page. Fixture data only: nothing here calls a marketplace.

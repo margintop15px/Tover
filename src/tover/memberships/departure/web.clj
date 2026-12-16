@@ -41,7 +41,7 @@
         (i18n/t "You are the only active Owner. Make another member an Owner or transfer ownership on the Team page first.")]
 
        :else
-       [:details.management-disclosure
+       [:details.management-disclosure {:open (contains? (:params request) :reason)}
         [:summary (i18n/t "Leave {workspace}" {:workspace name})]
         [:div.management-form.management-action-danger
          [:p.management-secondary
@@ -51,13 +51,13 @@
                [:input {:type "hidden" :name "workspace-id" :value (str workspace-id)}]
                [:input {:type "hidden" :name "workspace-name" :value (str name)}]
                [:input {:type "hidden" :name "expected-revision" :value (str (:revision eligibility))}]
-               [:label (i18n/t "Reason (optional)") [:input {:name "reason" :maxlength 500}]])]])]))
+               [:label (i18n/t "Reason (optional)") [:input {:name "reason" :value (get-in request [:params :reason])}]])]])]))
 
 
 (defaction leave
   {:schema     [:map [:command-id [:string {:min 1 :max 100}]] [:workspace-id :uuid] [:expected-revision :int]
                 [:workspace-name {:optional true} [:maybe [:string {:max 200}]]] [:reason {:optional true} [:maybe :string]]]
-   :route-data {:tover/access   :workspace :bel/error-page :tover.workspaces.currency.web/settings
+   :route-data {:tover/access   :workspace :bel/error-page :tover.workspaces.currency.web/settings :bel/retain ["reason"]
                 :tover/problems {:last-owner      409 :changed-since-review 409 :not-a-member 409
                                  :reason-too-long 422 :forbidden            [403 "You are not an active member of this workspace."]}}}
   [{:keys [request]} {:keys [command-id workspace-id workspace-name] :as input}]
