@@ -28,6 +28,9 @@
   [:map
    [:candidate-index {:optional true} [:maybe :map]]
    [:guard-index {:optional true} [:maybe :map]]
+   ;; `products` by id, and by identifier per connection (`with-indexes`).
+   [:listing-rows {:optional true} [:map-of :string :map]]
+   [:listing-indexes {:optional true} [:map-of :string :map]]
    [:connection {:optional true} [:maybe :map]]
    [:products {:optional true} [:sequential :map]]
    [:mappings {:optional true} [:map-of :string :map]]
@@ -116,7 +119,7 @@
   "Ozon disposed of units from supplies")
 
 
-(defn- json
+(defn json
   "Stored JSON text, or the value itself when already read."
   {:malli/schema [:=> [:cat :any] :any]}
   [value]
@@ -134,7 +137,7 @@
   #{"returned" "returnedtoozon" "receivedbyseller"})
 
 
-(defn- received-by-seller?
+(defn received-by-seller?
   {:malli/schema [:=> [:cat :map] :boolean]}
   [operation]
   (= "receivedbyseller" (status operation)))
@@ -293,6 +296,12 @@
           {} (filter #(= connection-id (:connection-id %)) (:products facts))))
 
 
+(defn- connection-index
+  {:malli/schema [:=> [:cat :map :string] :map]}
+  [facts connection-id]
+  (or (get-in facts [:listing-indexes connection-id]) (listing-index facts connection-id)))
+
+
 (defn- listing
   "By SKU, then product id, then article; an identifier two listings hold resolves to none."
   {:malli/schema [:=> [:cat :map [:maybe [:sequential :map]]] [:maybe :string]]}
@@ -328,7 +337,9 @@
   {:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
   [facts external-product-id]
   (when external-product-id
-    (some-> (some #(when (= external-product-id (:external-product-id %)) %) (:products facts))
+    (some-> (if-let [rows (:listing-rows facts)]
+              (get rows external-product-id)
+              (some #(when (= external-product-id (:external-product-id %)) %) (:products facts)))
             (update :identifiers #(vec (json %)))
             (update :attributes #(vec (json %))))))
 
@@ -354,10 +365,13 @@
 
 
 (defn with-indexes
-  "`facts` with `guard-facts` indexed once, for candidates and the Mapping Guard, for every line of an intake round."
+  "`facts` with the listings, and `guard-facts` for candidates and the Mapping Guard, indexed once for every line of an
+  intake round."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [guard-facts] :as facts}]
-  (cond-> facts
+  [{:keys [guard-facts products] :as facts}]
+  (cond-> (assoc facts
+                 :listing-rows (into {} (map (juxt :external-product-id identity)) products)
+                 :listing-indexes (into {} (map (juxt identity #(listing-index facts %))) (distinct (keep :connection-id products))))
     guard-facts (assoc :candidate-index (candidates/catalogue-index guard-facts) :guard-index (guard/catalogue-index guard-facts))))
 
 
@@ -399,49 +413,55 @@
     []))
 
 
+(defn resolve-item
+  "The stock item the listing's confirmed mapping, else its one preselected candidate, names; otherwise the listing,
+  or a `line` of none, as a new item. With the `:mapping` and its findings."
+  {:malli/schema [:=> [:cat :map [:maybe :string] :map] :map]}
+  [facts listing-id line]
+  (let [listing  (listing-row facts listing-id)
+        mapping  (get-in facts [:mappings listing-id])
+        mapped   (when (= "confirmed" (:state mapping)) (:stock-item-id mapping))
+        item     (or mapped (candidate facts listing))
+        findings (when mapped (guard-findings facts listing mapping))]
+    (cond-> {}
+      listing-id (assoc :external-product-id listing-id)
+      mapping (assoc :mapping mapping)
+      item (assoc :stock-item-id item)
+      (not item) (merge (new-item listing line))
+      (seq findings) (assoc :findings findings))))
+
+
 (defn resolve-lines
   "Every line of the operation, in order: the stock item its confirmed mapping, else its one preselected candidate,
   names; otherwise the listing as a new item. Its warehouse is the confirmed one, else the Ozon warehouse's name."
   {:malli/schema [:=> [:cat Facts Operation] [:vector ResolvedLine]]}
   [facts {:keys [connection-id] :as operation}]
-  (let [index (listing-index facts connection-id)
+  (let [index (connection-index facts connection-id)
         kind  (entry-kind operation)]
     (mapv (fn [{:keys [line-key identifiers quantity] :as line}]
-            (let [listing-id (listing index identifiers)
-                  listing    (listing-row facts listing-id)
-                  mapping    (get-in facts [:mappings listing-id])
-                  mapped     (when (= "confirmed" (:state mapping)) (:stock-item-id mapping))
-                  item       (or mapped (candidate facts listing))
-                  warehouse  (line-warehouse facts operation line)
-                  price      (when (#{"sale" "customer-return"} kind) (unit-price facts line))
-                  findings   (when mapped (guard-findings facts listing mapping))
-                  stated     (or (:warehouse line) (:from-warehouse operation))]
-              (cond-> (merge {:line-key line-key} warehouse)
+            (let [warehouse (line-warehouse facts operation line)
+                  price     (when (#{"sale" "customer-return"} kind) (unit-price facts line))
+                  stated    (or (:warehouse line) (:from-warehouse operation))]
+              (cond-> (merge {:line-key line-key} warehouse (resolve-item facts (listing index identifiers) line))
                 (and (nil? warehouse) stated (str/includes? stated ":fbo:")
                      (not (#{"return" "rfbs-return" "supply" "supply-shortage" "removal"} (:kind operation))))
                 (assoc :unclustered true)
-                listing-id (assoc :external-product-id listing-id)
-                mapping (assoc :mapping mapping)
-                item (assoc :stock-item-id item)
-                (not item) (merge (new-item listing line))
                 (whole-quantity quantity) (assoc :quantity (whole-quantity quantity))
-                price (assoc :unit-price price)
-                (seq findings) (assoc :findings findings))))
+                price (assoc :unit-price price))))
           (json (:lines operation)))))
 
 
-(defn- line-external-warehouse
+(defn stated-warehouse
   "The Ozon warehouse a line's warehouse is taken from, as `line-warehouse` takes it: none for a transfer's lines (the
   entry's), an rFBS return, or an FBO return received by the seller; a disposal's is the removal's warehouse."
   {:malli/schema [:=> [:cat :map :map :map] [:maybe :string]]}
   [facts {:keys [kind return-schema related-operation from-warehouse] :as operation} line]
-  (cluster-of facts
-              (case kind
-                "return" (when-not (and (= "fbo" return-schema) (received-by-seller? operation))
-                           (get-in facts [:operations related-operation :from-warehouse]))
-                ("rfbs-return" "supply") nil
-                "removal" (when (:disposed operation) from-warehouse)
-                (or (:warehouse line) from-warehouse))))
+  (case kind
+    "return" (when-not (and (= "fbo" return-schema) (received-by-seller? operation))
+               (get-in facts [:operations related-operation :from-warehouse]))
+    ("rfbs-return" "supply") nil
+    "removal" (when (:disposed operation) from-warehouse)
+    (or (:warehouse line) from-warehouse)))
 
 
 (defn line-links
@@ -451,11 +471,11 @@
   {:malli/schema [:=> [:cat Facts Operation] [:map-of :string [:map [:external-product-id {:optional true} :string]
                                                                [:external-warehouse-id {:optional true} :string]]]]}
   [facts {:keys [connection-id] :as operation}]
-  (let [index (listing-index facts connection-id)]
+  (let [index (connection-index facts connection-id)]
     (into {} (map (fn [{:keys [line-key identifiers] :as line}]
                     [line-key (into {} (remove (comp nil? val))
                                     {:external-product-id   (listing index identifiers)
-                                     :external-warehouse-id (line-external-warehouse facts operation line)})]))
+                                     :external-warehouse-id (cluster-of facts (stated-warehouse facts operation line))})]))
           (json (:lines operation)))))
 
 
