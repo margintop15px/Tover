@@ -356,7 +356,7 @@
                          {:value (or (some-> occurred-at str) "") :editor {:type "date"} :target (target "occurred-at")}
                          (supplier-cell ctx facts target)
                          (store-cell ctx facts target)
-                         {:value (or reason "") :editor {:type "text"} :target (target "reason")}])
+                         {:value (web/reason-label reason) :editor {:type "text"} :target (target "reason")}])
         line-row  (fn [line class cells]
                     (-> {:id (str gid "|" line) :groupId gid :entry entry :line (not-empty line) :cells cells}
                         (add-class (when entry "operations-pending")) (add-class class)))
@@ -461,7 +461,7 @@
                               {:value (str occurred-at) :date true}
                               {:value (get-in label [:supplier supplier-id] "")}
                               {:value (get-in label [:store store-id] "")}
-                              {:value (or reason "")}
+                              {:value (web/reason-label reason)}
                               (thumb ctx line)
                               {:value (get-in label [:product (:product-id i)] "")}
                               (cond-> {:value (or (:variant-label i) "")}
@@ -603,7 +603,7 @@
                :let [now (facts r)
                      was (if before (facts before) (facts latest))
                      date (str (:occurred-at (or before latest)))]]
-           {:revision   revision :recordedAt (str recorded-at) :reason (or reason "") :cancelled (boolean cancelled)
+           {:revision   revision :recordedAt (str recorded-at) :reason (web/reason-label reason) :cancelled (boolean cancelled)
             :occurredAt (if (= date (str occurred-at)) "" (str occurred-at))
             :actor      (get actors (str actor) (i18n/t "Unavailable user"))
             :facts      (cond (nil? before) (if (= now was) [] now)
@@ -912,7 +912,8 @@
                       "stores"     (options (:stores catalogue) :store-id nil)}
      :columns        (mapv (fn [k] (cond-> {:key k :label (i18n/t (if (and money? (= "quantity" k)) "Amount" (column-labels k))) :width (column-widths k)}
                                      (not (#{"select" "expand" "actions" "thumb"} k)) (assoc :sortKey k :filterKey k)
-                                     (#{"kind" "item"} k) (assoc :required true)
+                                     ;; The date and the product (with its picture) stay even where a saved layout hid them.
+                                     (#{"kind" "occurred-at" "product" "item"} k) (assoc :required true)
                                      (= "kind" k) (assoc :fixed true)))
                            keys)
      :rows           rows

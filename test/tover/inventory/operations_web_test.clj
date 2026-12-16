@@ -10,7 +10,9 @@
     [dev.onionpancakes.chassis.core :as chassis]
     [tover.inventory.entries.model :as entries]
     [tover.inventory.operations.web :as operations]
-    [tover.inventory.web :as web])
+    [tover.inventory.web :as web]
+    [tover.marketplace.operations.proposals :as proposals]
+    [tover.shared.i18n :as i18n])
   (:import
     [java.time Instant]))
 
@@ -958,3 +960,20 @@
       (let [model (shown {:preview? true :pending [(assoc-in purchase [:lines 0 :warehouse-id] "old")]})]
         (is (= ["" "back" "main" "old"] (map :value (:options (:editor (cell-at model "p|p-0" "warehouse"))))))
         (is (nil? (:choices (:editor (cell-at model "p|p-0" "warehouse")))))))))
+
+
+(deftest ozon-write-off-reasons-read-in-the-members-language
+  (binding [i18n/*locale* "ru"]
+    (let [entry    (fn [reason] {:entry-id "w" :revision 1 :kind "write-off" :occurred-at at :reason reason
+                                 :lines    [{:line-id "w-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 1}]})
+          accepted {:record-id "a" :record-revision-id "a#1" :kind "write-off" :occurred-at at :reason proposals/disposed-reason
+                    :lines     [{:position 0 :stock-item-id "tee-m" :warehouse-id "main" :quantity-change -1}]}]
+      (is (= "недостача при приёмке Ozon" (:value (cell-at (pending-grid (entry proposals/shortage-reason)) "w|w-0" "reason"))))
+      (is (= "утилизировано Ozon" (:value (cell-at (shown {:pending [] :accepted [accepted]}) "a|0" "reason"))))
+      (is (= "Disposed by Ozon, box 4" (:value (cell-at (pending-grid (entry "Disposed by Ozon, box 4")) "w|w-0" "reason")))
+          "a member's own text stays as typed"))))
+
+
+(deftest columns-that-cannot-be-hidden
+  (doseq [preview? [true false]]
+    (is (= ["kind" "occurred-at" "product" "item"] (map :key (filter :required (:columns (shown {:preview? preview?}))))))))

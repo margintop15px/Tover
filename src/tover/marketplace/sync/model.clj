@@ -1102,7 +1102,9 @@
    ;; Stored figures, by id, that observations of the run may add to.
    [:figures {:optional true} [:fn fn?]]
    ;; Failed tries to record a batch, by connection: [[run domain batch key] count].
-   [:attempts {:optional true} :any]])
+   [:attempts {:optional true} :any]
+   ;; The connector's `:verify`: whether Ozon still accepts the key.
+   [:verify {:optional true} [:fn fn?]]])
 
 
 (defn- context-for
@@ -1181,12 +1183,26 @@
                     {:setback {:type :unexpected-response}}))))))
 
 
+(defn- refusal
+  "Why Ozon refused a read. It answers 403 to every call of a deleted key, as it does for one data type a working key
+  may not read, so the key itself is checked before any data is struck off (board 41, 2026-12-16). No answer about the
+  key ends the run like any provider that does not answer."
+  {:malli/schema [:=> [:cat [:maybe :map] [:maybe ozon/Env] [:maybe [:fn fn?]]] [:maybe :map]]}
+  [setback env verify]
+  (if (and verify (= :unavailable (:type setback)))
+    (case (:verification-outcome (verify (select-keys env [:client-id :api-key])))
+      "rejected" {:type :credentials-rejected}
+      "unreachable" {:type :retries-exhausted}
+      setback)
+    setback))
+
+
 (defn fetch-request
   "Check the run's remaining work and read its next batch: the command that records it, or the setback it met, or
   closes the run; both when the setback came after something was read. Reads the provider outside any store
   transaction."
   {:malli/schema [:=> [:cat FetchItem] [:or bel/ProcessorRequest [:vector bel/ProcessorRequest]]]}
-  [{:keys [workspace-id run positions env figures attempts] :or {figures (constantly {})} :as item}]
+  [{:keys [workspace-id run positions env figures attempts verify] :or {figures (constantly {})} :as item}]
   (let [connection-id (:connection-id run)
         run-id (:run-id run)
         request (fn [id input] {:type  :command :id id :scope {:workspace-id (parse-uuid workspace-id)}
@@ -1215,9 +1231,10 @@
                           (fail type)))
             {:keys [observations state finished? setback pending-ids] failed :run-failure}
             ;; A stored position that cannot be read is no page of the provider's either.
-            (try (read-step domain env (context-for run position item) (if (= "" batch-key) {} (edn/read-string batch-key))
-                            #(and (= "stock-by-warehouse" domain)
-                                  (observations/contradicts? (figures %) connection-id run-id %)))
+            (try (-> (read-step domain env (context-for run position item) (if (= "" batch-key) {} (edn/read-string batch-key))
+                                #(and (= "stock-by-warehouse" domain)
+                                      (observations/contradicts? (figures %) connection-id run-id %)))
+                     (update :setback refusal env verify))
                  (catch InterruptedException error (throw error))
                  (catch Exception error
                    {:run-failure (or (recording-failure error attempts connection-id [run-id domain batch-key]) (throw error))}))]
@@ -1304,6 +1321,7 @@
                           (some->> (connector/api-key marketplace workspace-id (:secret-ref connection))
                                    (ozon/env marketplace (:provider-account-id connection))))
        :attempts        (:attempts marketplace)
+       :verify          (:verify marketplace)
        :known-orders    #(known-orders context (:connection-id connection))
        :operation-skus  #(operation-skus context (:connection-id connection))
        :stored-supplies #(stored-supplies context (:connection-id connection) %)

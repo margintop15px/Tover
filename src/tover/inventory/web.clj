@@ -17,6 +17,7 @@
     [tover.inventory.stock-items.model :as stock-items]
     [tover.inventory.stock.model :as stock]
     [tover.inventory.valuation :as valuation]
+    [tover.marketplace.operations.proposals :as proposals]
     [tover.marketplace.provenance :as provenance]
     [tover.shared.i18n :as i18n]
     [tover.shared.schema :as schema]
@@ -300,6 +301,13 @@
                 (into (when preview? [(describe "occurred-at" {:type "date"}) (describe "reason" {:type "text"})]))
                 (conj {:value "" :className "stock-row-actions" :actions row-actions})
                 (as-> cells (if preview? cells (mapv #(dissoc % :editor :target) cells))))}))
+
+
+(defn reason-label
+  "A reason as the member reads it: the ones an import writes are translated, any other text stays as typed."
+  {:malli/schema [:=> [:cat [:maybe :string]] :string]}
+  [reason]
+  (if (#{proposals/disposed-reason proposals/shortage-reason} reason) (i18n/t reason) (or reason "")))
 
 
 (defn kind-label
@@ -938,6 +946,7 @@
                                       :status    (if (and rows lineage) "ok" "failed")
                                       :rows      (mapv #(-> % (update :occurred-at str) (update :recorded-at str)
                                                             (assoc :warehouse (name (:warehouse-id %) (:warehouse-id %))
+                                                                   :reason (reason-label (:reason %))
                                                                    :kind-label (kind-label (:kind %) (:direction %))))
                                                        (:rows rows))
                                       :lineage   (:status lineage)})}}))

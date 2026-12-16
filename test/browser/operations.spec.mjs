@@ -287,6 +287,18 @@ test('smart input: add a purchase with Done, keep it across a reload, cancel wit
   await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
   await expect(grid.locator('thead td[data-column-key="article"]')).toHaveCount(0);
   await expect(grid.locator('thead td[data-column-key="item"]')).toHaveCount(1);
+
+  // A layout saved before the date and the product became required still shows them, and the picture beside the product.
+  await page.evaluate(() => {
+    const key = 'tover.inventory.operations-layout', layout = JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify({ ...layout, hidden: ['occurred-at', 'product', 'article'] }));
+  });
+  await page.reload();
+  await expect.poll(() => grid.evaluate(node => Boolean(node.worksheet))).toBe(true);
+  for (const key of ['occurred-at', 'thumb', 'product']) await expect(grid.locator(`thead td[data-column-key="${key}"]`)).toHaveCount(1);
+  await expect(grid.locator('thead td[data-column-key="article"]')).toHaveCount(0);
+  await page.locator('.column-picker summary').click();
+  await expect(page.locator('.column-picker-list').getByLabel('Product', { exact: true })).toBeDisabled();
   expect(errors).toEqual([]);
 });
 

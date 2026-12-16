@@ -5,7 +5,7 @@
   Client-Id at least 25 ms apart, tries a request at most 4 times (timeouts, 429 and 5xx) with
   0.5 / 1 / 2 s plus up to 0.25 s jitter, honours Retry-After and Item-Retry-After up to 30 s in place and
   turns a longer wait into `:throttled`. So does a 429 that outlasts the tries, for at least 60 s.
-  A 401 is `:credentials-rejected`, a 403 `:unavailable`.
+  A 401 is `:credentials-rejected`, a 403 `:unavailable`; the fetcher then checks whether the key itself still works.
 
   `step` reads one page or detail batch of a domain from an opaque traversal state and returns sanitized
   observations (only the facts named on the board; no buyer data, selling prices or raw payloads), the next state and

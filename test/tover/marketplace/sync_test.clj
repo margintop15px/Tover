@@ -300,6 +300,22 @@
            ((juxt :id :input) request)))))
 
 
+(deftest a-403-checks-the-key-itself
+  ;; Ozon answers every call of a deleted key with 403, as it does for one data type a working key may not read.
+  (let [asked  (atom [])
+        fetch  (fn [outcome responses]
+                 (:input (sync/fetch-request (assoc (item (run {:finished-domains finished-before-analytics}) {} responses)
+                                                    :verify (fn [credentials] (swap! asked conj credentials) {:verification-outcome outcome})))))
+        failed (fn [reason] {:run-id r :outcome "failed" :failed-domain "stock-analytics" :reason reason :unavailable-domains []})]
+    (is (= (failed "credentials rejected") (fetch "rejected" [{:status 403}])) "a refused key strikes off no data")
+    (is (true? (:domain-unavailable (fetch "verified" [{:status 403}]))) "a working key only lacks this data")
+    (is (= (failed "retries exhausted") (fetch "unreachable" [{:status 403}])) "no answer about the key: the run is tried again later")
+    (is (= [#{:client-id :api-key}] (distinct (map (comp set keys) @asked))))
+    (reset! asked [])
+    (fetch "rejected" [{:status 401}])
+    (is (empty? @asked) "a 401 already says so")))
+
+
 (deftest more-to-fetch
   (let [run     (run {:finished-domains "warehouses clusters products"})
         request (sync/fetch-request (item run {} [(fake/ok {:items [{:sku 100 :product_id 9001}]})]))]
