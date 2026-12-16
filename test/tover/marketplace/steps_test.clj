@@ -52,6 +52,13 @@
     (is (= "no effect" (steps/finished (assoc facts :aside {(:source-operation-id cancelled-before-handover) {}}) cancelled-before-handover)))))
 
 
+(deftest an-operation-before-the-start-is-finished
+  (let [facts (assoc-in facts [:connection :opening-start] "2026-11-16T00:00:00Z")]
+    (is (= "no effect" (steps/finished facts posting)))
+    (is (nil? (steps/finished facts (assoc posting :occurred-at "2026-11-17T09:00:00Z"))))
+    (is (nil? (steps/finished facts no-time-terminal)))))
+
+
 (deftest member-fills-the-gap
   (testing "the proposal names the missing time"
     (is (= ["actual time"] (steps/missing facts no-time-terminal))))

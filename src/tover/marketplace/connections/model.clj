@@ -127,6 +127,9 @@
    [:last-completed-sync-at {:optional true} At]
    [:run-state {:optional true} [:enum "open" "completed" "failed"]]
    [:started-at {:optional true} At]
+   ;; Where its records begin, 30 days before its first run (board 45 · Calculate Ozon opening stock). None on a store
+   ;; connected before this was kept.
+   [:opening-start {:optional true} At]
    [:consecutive-failures {:optional true} [:int {:min 0 :max 5}]]
    [:next-attempt-at {:optional true} At]
    [:resume-not-before {:optional true} At]])
@@ -185,7 +188,7 @@
             ::connection-credentials-replaced {:set [:secret-ref :account-currency :key-expires-at :readable-domains
                                                      :credentials-state :replaced-by :replaced-at :consecutive-failures :next-attempt-at]}
             ;; Chapter 41 sync events (declared in tover.marketplace.sync.model).
-            :tover.marketplace.sync.model/marketplace-sync-started   {:set [:run-id :run-state :started-at]}
+            :tover.marketplace.sync.model/marketplace-sync-started   {:set [:run-id :run-state :started-at :opening-start]}
             :tover.marketplace.sync.model/marketplace-sync-completed {:set [:run-state :last-completed-sync-at :readable-domains
                                                                             :consecutive-failures :next-attempt-at]}
             :tover.marketplace.sync.model/marketplace-sync-failed    {:set [:run-state :readable-domains :consecutive-failures

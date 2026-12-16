@@ -13,11 +13,13 @@
     [tover.marketplace.products.guard :as guard]
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.observations :as observations]
-    [tover.marketplace.sync.ozon :as ozon]))
+    [tover.marketplace.sync.ozon :as ozon])
+  (:import
+    [java.time Instant]))
 
 
 (def Facts
-  "`products` the connection's listings (identifiers parsed or JSON text), `mappings` product mappings and
+  "`connection` the connection row, `products` the connection's listings (identifiers parsed or JSON text), `mappings` product mappings and
   `warehouse-mappings` warehouse mappings by external id, `external-warehouses` the observed Ozon warehouses by
   external id, `guard-facts` the catalogue (products, stock items, barcodes, definitions) candidates and the Mapping
   Guard read, `operations` source operations by id (a return's original posting), `currency` the Workspace
@@ -26,6 +28,7 @@
   [:map
    [:candidate-index {:optional true} [:maybe :map]]
    [:guard-index {:optional true} [:maybe :map]]
+   [:connection {:optional true} [:maybe :map]]
    [:products {:optional true} [:sequential :map]]
    [:mappings {:optional true} [:map-of :string :map]]
    [:warehouse-mappings {:optional true} [:map-of :string :map]]
@@ -173,6 +176,15 @@
     "supply-shortage" (when (= "completed" (status operation)) "write-off")
     "removal" (when (and (= "completed" (status operation)) (not (supply-removal? operation))) (if disposed "write-off" "transfer"))
     nil))
+
+
+(defn before-start?
+  "Board 45 · Calculate Ozon opening stock: whether the operation happened before the connection's records begin. Its
+  effect is in the opening stock."
+  {:malli/schema [:=> [:cat :map :map] :boolean]}
+  [facts {:keys [occurred-at]}]
+  (let [start (get-in facts [:connection :opening-start])]
+    (boolean (and start occurred-at (.isBefore (Instant/parse occurred-at) (Instant/parse start))))))
 
 
 (defn- confirmed-warehouse
@@ -535,11 +547,12 @@
 
 (defn proposal
   "Board `Propose Imported Operation` § entry: the pending entry the operation becomes with the facts still
-  missing and its findings, or nil when it has no inventory effect. A line Tover cannot resolve keeps the Ozon
+  missing and its findings, or nil when it has no inventory effect or happened before the connection's records
+  begin. A line Tover cannot resolve keeps the Ozon
   listing as a new item, and a warehouse it cannot resolve keeps the Ozon warehouse's name."
   {:malli/schema [:=> [:cat Facts Operation] [:maybe Proposal]]}
   [facts {:keys [source-operation-id occurred-at from-warehouse to-warehouse] :as operation}]
-  (when-let [kind (entry-kind operation)]
+  (when-let [kind (when-not (before-start? facts operation) (entry-kind operation))]
     (when-let [operation (if (= "supply" (:kind operation))
                            (let [moved (remove uncounted? (json (:lines operation)))]
                              (when (seq moved) (assoc operation :lines (observations/write-json (vec moved)))))

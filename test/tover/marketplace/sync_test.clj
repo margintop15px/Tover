@@ -209,7 +209,7 @@
 
 
 (deftest scheduled-start
-  (let [plan (start {:connection (assoc connection :last-completed-sync-at "2026-12-10T05:00:00Z" :run-state "completed")} {})]
+  (let [plan (start {:connection (assoc connection :run-id "R0" :last-completed-sync-at "2026-12-10T05:00:00Z" :run-state "completed")} {})]
     (is (= {:run-id             r :connection-id                  c      :trigger "schedule" :triggered-by (str "connector:" c)
             :domains            (connections/encode-domains all-domains)
             :starting-positions (json/write-json-str (into (sorted-map) (for [d ["fbs-postings" "fbo-postings" "returns" "rfbs-returns" "removals"]]
@@ -244,15 +244,59 @@
 
 
 (deftest first-run-reads-30-days
-  (let [positions (sync/starting-positions all-domains {} (t "2026-12-01T00:00:00Z"))]
+  (let [positions (sync/starting-positions all-domains {} (t "2026-12-01T00:00:00Z") nil)]
     (is (= {"fbs-postings" "2026-11-01T00:00:00Z" "fbo-postings" "2026-11-01T00:00:00Z" "returns" "2026-11-01T00:00:00Z"
             "rfbs-returns" "2026-11-01T00:00:00Z" "removals"     "2026-11-01T00:00:00Z"}
            positions))))
 
 
+;; Chapter 45 · Calculate Ozon opening stock: one start for the connection's records
+
+
+(deftest the-first-run-fixes-the-start
+  (let [started   #(event (decide ::sync/start-marketplace-sync {:connection %1 :positions {} :actor (parse-uuid c) :now (t %2)}
+                                  {:attempt-id "a1" :run-id r :connection-id c :trigger "schedule"})
+                          ::sync/marketplace-sync-started)
+        first-run (started connection "2026-12-16T10:00:00Z")]
+    (is (= "2026-11-16T10:00:00Z" (:opening-start first-run)))
+    (is (nil? (:opening-start (started (assoc connection :run-id "R0" :run-state "failed" :opening-start "2026-11-16T10:00:00Z") "2026-12-18T10:00:00Z")))
+        "a later run never changes it")
+    (is (nil? (:opening-start (started (assoc connection :run-id "R0" :run-state "completed" :last-completed-sync-at "2026-12-01T10:00:00Z")
+                                       "2026-12-16T10:00:00Z")))
+        "a store connected before this has none")))
+
+
+(deftest a-domain-unread-by-a-failed-first-run-starts-there-too
+  (let [starts (fn [connection positions]
+                 (json/read-json (:starting-positions (event (decide ::sync/start-marketplace-sync
+                                                                     {:connection connection :positions positions :actor (parse-uuid c) :now (t "2026-12-18T10:00:00Z")}
+                                                                     {:attempt-id "a2" :run-id r :connection-id c :trigger "schedule"})
+                                                             ::sync/marketplace-sync-started))))
+        failed (assoc connection :run-id "R0" :run-state "failed" :opening-start "2026-11-16T10:00:00Z")]
+    (is (= ["2026-12-15T10:00:00Z" "2026-11-16T10:00:00Z"]
+           (map (starts failed {"fbs-postings" {:covered-until "2026-12-16T10:00:00Z"}}) ["fbs-postings" "returns"])))
+    (is (= "2026-11-18T10:00:00Z"
+           (get (starts (assoc failed :run-state "completed" :last-completed-sync-at "2026-12-17T09:00:00Z") {}) "returns"))
+        "data the key could read only later is read for 30 days, as before")))
+
+
+(deftest dated-domains-are-read-up-to-the-stock-snapshot
+  (let [finished (connections/encode-domains (take-while #(not= "fbo-postings" %) all-domains))
+        ozon     (fake/env (constantly (fake/ok {:postings []})))
+        request  (fn [extra] (sync/fetch-request (merge (item (run {:finished-domains finished :started-at "2026-12-10T10:00:00Z"}) {} [])
+                                                        {:env (:env ozon)} extra)))
+        window   #(get-in % [:input :next-position :window-to])]
+    (is (= "2026-12-10T10:00:00Z" (window (request {}))))
+    (is (= "2026-12-10T10:20:00Z" (window (request {:stock-read-at "2026-12-10T10:20:00Z"}))))
+    (is (re-find #"2026-12-10T10:20:00Z" (pr-str (last @(:calls ozon)))) "Ozon is asked for it too")
+    (is (= "2026-12-10T10:00:00Z"
+           (:covered-until (event (record {:run (run {:started-at "2026-12-10T10:00:00Z"})} {:domain-finished true}) ::sync/source-domain-traversed)))
+        "covered until the run's start")))
+
+
 (deftest later-run-overlaps-1-day
   (is (= "2026-12-09T06:00:00Z"
-         (get (sync/starting-positions all-domains {"fbs-postings" {:covered-until "2026-12-10T06:00:00Z"}} (t "2026-12-11T06:00:00Z"))
+         (get (sync/starting-positions all-domains {"fbs-postings" {:covered-until "2026-12-10T06:00:00Z"}} (t "2026-12-11T06:00:00Z") nil)
               "fbs-postings"))))
 
 

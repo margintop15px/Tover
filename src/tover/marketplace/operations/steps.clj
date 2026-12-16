@@ -40,11 +40,11 @@
 
 
 (defn finished
-  "`no effect` or `set aside` (roadmap decision 5), else nil: an operation that is neither waits for a member."
+  "`no effect` (also one from before the connection's records begin) or `set aside` (roadmap decision 5), else nil: an operation that is neither waits for a member."
   {:malli/schema [:=> [:cat :map :map] [:maybe [:enum "no effect" "set aside"]]]}
   [facts operation]
   (cond
-    (and (nil? (proposals/entry-kind operation)) (:terminal operation)) "no effect"
+    (or (proposals/before-start? facts operation) (and (nil? (proposals/entry-kind operation)) (:terminal operation))) "no effect"
     (set-aside? facts (:source-operation-id operation)) "set aside"
     :else nil))
 

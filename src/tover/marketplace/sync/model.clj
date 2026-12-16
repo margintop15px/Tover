@@ -203,7 +203,9 @@
 
 (defevent marketplace-sync-started
   {:schema [:map [:run-id Ref] [:connection-id Ref] [:trigger Trigger] [:triggered-by :string] [:domains :string]
-            [:starting-positions Text] [:started-at At] [:run-state [:= "open"]]]})
+            [:starting-positions Text] [:started-at At] [:run-state [:= "open"]]
+            ;; On the connection's first run only.
+            [:opening-start {:optional true} At]]})
 
 
 (defevent source-batch-recorded
@@ -452,14 +454,15 @@
 
 
 (defn starting-positions
-  "Window start per included dated domain: 30 days before the first run, else covered-until minus 1 day."
-  {:malli/schema [:=> [:cat [:sequential :string] [:map-of :string :map] validation/Instant] [:map-of :string :string]]}
-  [domains positions now]
+  "Window start per included dated domain: covered-until minus 1 day; never covered, the connection's `opening-start`,
+  else 30 days before now."
+  {:malli/schema [:=> [:cat [:sequential :string] [:map-of :string :map] validation/Instant [:maybe At]] [:map-of :string :string]]}
+  [domains positions now opening-start]
   (into (sorted-map)
         (for [domain domains
               :when  (contains? ozon/dated-domains domain)
               :let   [covered (instant (get-in positions [domain :covered-until]))]]
-          [domain (str (if covered (.minus covered ozon/overlap) (.minus now ozon/first-run-days)))])))
+          [domain (str (cond covered (.minus covered ozon/overlap) opening-start opening-start :else (.minus now ozon/first-run-days)))])))
 
 
 (def StartMarketplaceSync
@@ -497,13 +500,19 @@
       :else
       ;; Board 41 · Observe Ozon clusters: a key verified before the clusters domain existed reads it too; a 403
       ;; strikes it off the run like any domain.
-      (let [domains (decode (str (:readable-domains connection) " clusters"))]
+      ;; Board 45: the first run fixes where the connection's records begin. Until a run completes, what a failed one
+      ;; left unread starts there too; a kind of data the key can read only later starts 30 days back.
+      (let [domains (decode (str (:readable-domains connection) " clusters"))
+            start   (if (:run-id connection)
+                      (when-not (:last-completed-sync-at connection) (:opening-start connection))
+                      (str (.minus ^Instant now ^Duration ozon/first-run-days)))]
         {:events [{:type ::marketplace-sync-started
-                   :data {:run-id             run-id :connection-id connection-id :trigger trigger
-                          :triggered-by       (if (= "schedule" trigger) (str "connector:" connection-id) (str actor))
-                          :domains            (encode domains)
-                          :starting-positions (observations/write-json (starting-positions domains positions now))
-                          :started-at         (str now) :run-state  "open"}}]}))))
+                   :data (cond-> {:run-id             run-id :connection-id connection-id :trigger trigger
+                                  :triggered-by       (if (= "schedule" trigger) (str "connector:" connection-id) (str actor))
+                                  :domains            (encode domains)
+                                  :starting-positions (observations/write-json (starting-positions domains positions now start))
+                                  :started-at         (str now) :run-state  "open"}
+                           (nil? (:run-id connection)) (assoc :opening-start start))}]}))))
 
 
 (def RecordSourceObservations
@@ -1101,17 +1110,27 @@
    [:known-orders {:optional true} [:fn fn?]] [:stored-supplies {:optional true} [:fn fn?]]
    ;; Stored figures, by id, that observations of the run may add to.
    [:figures {:optional true} [:fn fn?]]
+   ;; When the run finished reading stock by warehouse.
+   [:stock-read-at {:optional true} [:maybe At]]
    ;; Failed tries to record a batch, by connection: [[run domain batch key] count].
    [:attempts {:optional true} :any]
    ;; The connector's `:verify`: whether Ozon still accepts the key.
    [:verify {:optional true} [:fn fn?]]])
 
 
+(defn- window-end
+  "Where the run's dated windows end: its start, or when it finished reading stock, so that an operation in between is
+  read with the stock it changed."
+  {:malli/schema [:=> [:cat :map [:maybe At]] :string]}
+  [run stock-read-at]
+  (later stock-read-at (:started-at run)))
+
+
 (defn- context-for
   "What a domain step may know: the run's window, refetch ids and lookups over the connection's records."
   {:malli/schema [:=> [:cat :map [:maybe :map] FetchItem] ozon/Context]}
   [run {:keys [domain covered-until first-covered-at refetch-ids]}
-   {:keys [products known-orders stored-supplies operation-skus]
+   {:keys [products known-orders stored-supplies operation-skus stock-read-at]
     :or   {known-orders (constantly #{}) stored-supplies (constantly []) operation-skus (constantly #{})}}]
   (let [from     (window-start run domain)
         products (lookup products)
@@ -1130,7 +1149,7 @@
              :sku->products   (fn [] (sku->products @listings))
              :known-orders    (lookup known-orders)
              :stored-supplies (lookup stored-supplies)}
-      from (assoc :window {:from from :to (:started-at run)})
+      from (assoc :window {:from from :to (window-end run stock-read-at)})
       covered-until (assoc :settled-before (str (.minus ^Instant (instant covered-until) ^Duration ozon/overlap)))
       (and first-covered-at (seq refetch)) (assoc :reread-from first-covered-at))))
 
@@ -1219,7 +1238,7 @@
             record    (fn [key cursor input]
                         (assoc (request ::record-source-observations
                                         (merge {:run-id          run-id :domain      domain :batch-key key
-                                                :next-position   (cond-> {:cursor cursor} from (assoc :window-from from :window-to (:started-at run)))
+                                                :next-position   (cond-> {:cursor cursor} from (assoc :window-from from :window-to (window-end run (:stock-read-at item))))
                                                 :domain-finished false :observations []
                                                 :adapter-version ozon/adapter-version}
                                                input))
@@ -1320,6 +1339,7 @@
        :env             (when-not (some-> (instant (:key-expires-at connection)) (.isBefore (Instant/now)))
                           (some->> (connector/api-key marketplace workspace-id (:secret-ref connection))
                                    (ozon/env marketplace (:provider-account-id connection))))
+       :stock-read-at   (let [pass (str (:run-id run) "/stock-by-warehouse")] (get-in (load-rows context ::stock-passes [pass]) [pass :traversed-at]))
        :attempts        (:attempts marketplace)
        :verify          (:verify marketplace)
        :known-orders    #(known-orders context (:connection-id connection))

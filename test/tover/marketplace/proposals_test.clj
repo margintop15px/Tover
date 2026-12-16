@@ -634,3 +634,17 @@
         (assoc (supply-return "a" "100" "1" "2026-11-24") :connection-id "c2")
         removal-given-out))
     (is (= 3 (get-in (proposal shortage) [:entry :lines 0 :quantity])) "the write-off itself is unchanged")))
+
+
+;; Board 45 · Calculate Ozon opening stock: what happened before the first window is in the opening
+
+
+(deftest an-operation-before-the-start-is-not-proposed
+  (let [started  (assoc facts :connection {:connection-id connection :opening-start "2026-11-16T00:00:00Z"})
+        old      (assoc supply :occurred-at "2026-10-01T08:00:00Z" :lines (supply-lines [["100" 25 24]]))
+        shortage (proposals/shortage-operation old)]
+    (is (nil? (proposals/proposal started old)))
+    (is (nil? (proposals/proposal started shortage)))
+    (is (some? (proposals/proposal started (assoc old :occurred-at "2026-11-16T00:00:00Z"))) "the start itself is inside")
+    (is (some? (proposals/proposal facts old)) "a store without a start")
+    (is (= ["actual time"] (filter #{"actual time"} (:missing (proposals/proposal started (assoc supply :occurred-at nil))))) "no time stated")))

@@ -569,6 +569,21 @@
         (is (nil? (import (source-id "P1"))))))))
 
 
+(deftest an-unedited-entry-that-falls-before-the-start-is-withdrawn
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! entry pending entry-of]} (setup! repo)]
+        (seed! ctx ::sync/marketplace-sync-started
+               {:run-id             "r1" :connection-id c  :trigger       "schedule"             :triggered-by "x" :domains "products" :run-state "open"
+                :starting-positions "{}" :started-at    at :opening-start "2026-11-05T00:00:00Z"})
+        (observe! (operation "P1" 1 :occurred-at nil :complete false :missing (observations/write-json ["actual time"])))
+        (intake!)
+        (is (= "pending" (:status (pending (entry-of "P1")))))
+        (observe! (operation "P1" 2 :occurred-at "2026-11-04T10:00:00Z"))
+        (is (= 1 (intake!)))
+        (is (= "discarded" (:status (entry (entry-of "P1")))))))))
+
+
 ;; Marketplace 7 · Review Focus 4 and 5
 
 
