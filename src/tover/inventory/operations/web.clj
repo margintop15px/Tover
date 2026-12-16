@@ -288,7 +288,7 @@
           index         (or (get by-name kind) (acceptance/name-index rows id-key))
           id            (get index (acceptance/text-key name))]
       (if id
-        {:text (get-in label [kind id] name) :create? false}
+        {:text (get-in label [kind id] name) :create? false :id id}
         {:text name :create? true}))))
 
 
@@ -403,7 +403,12 @@
                                                              :title (i18n/t "{item} already has article {article}. Pick that stock item, or rename the variant."
                                                                             {:item (get-in label [:item (:stock-item-id same)] (:variant-label same)) :article have}))
                                                 :else cell))
-                                        {:value (or (:variant-label i) (:variant-label line) "") :readOnly true})
+                                        ;; Board 32a: a line naming a product Tover has creates its stock item, unless the product has that variant.
+                                        (will-create {:value (or (:variant-label i) (:variant-label line) "") :readOnly true}
+                                                     (and (:id made)
+                                                          (not-any? #(and (= "active" (:status %)) (= (:id made) (:product-id %))
+                                                                          (= (acceptance/text-key (:variant-label line)) (acceptance/text-key (:variant-label %))))
+                                                                    (:stock-items catalogue)))))
                           counterpart (when (= "defect" kind) (movements/counterpart (:stock-items catalogue) (:stock-item-id line)))
                           ;; A defect moves the units to the item's defective twin, in the same warehouse.
                           variant     (cond-> variant

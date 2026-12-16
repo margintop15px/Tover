@@ -661,6 +661,18 @@
       (is (= "Old (archived)" (second (named "Футболка M" "old"))) "an archived match is the archived record, which blocks"))))
 
 
+(deftest a-new-item-of-a-known-product-is-marked
+  (testing "Board 32a · an Ozon line whose name is a product Tover has creates only the stock item, so «Позиция» is marked"
+    (let [created (fn [line]
+                    (let [entry (update-in import-unknown [:lines 0] merge line)
+                          model (connected {:pending [entry] :preview? true})
+                          row   (str (:entry-id entry) "|c:fbo-posting:P7/1")]
+                      (map #(boolean (re-find #"operations-will-create" (str (:className (cell-at model row %))))) ["product" "item"])))]
+      (is (= [false true] (created {:product-name "  t-shirt "})))
+      (is (= [false false] (created {:product-name "T-shirt" :variant-label "m"})) "a variant the product has is that stock item")
+      (is (= [true false] (created {:product-name "Футболка M"})) "a new product carries the marker itself"))))
+
+
 (deftest an-imported-row-notes-its-proposal
   (let [entry    (:entry-id import-unknown)
         row      (str entry "|c:fbo-posting:P7/1")

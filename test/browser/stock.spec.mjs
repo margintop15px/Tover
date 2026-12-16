@@ -199,6 +199,19 @@ test('wrong cost: Edit on the opening in history amends it in Preview', async ({
   await expect(page.locator('.stock-history-rows tr.stock-history-superseded')).toHaveCount(1);
   await expect(page.locator('.stock-history-rows tr.stock-history-superseded')).toContainText('100');
   await expect(page.locator('.stock-history-rows tr:not(.stock-history-superseded)').filter({ hasText: 'Opening', visible: true })).toContainText('120');
+  // The bar of an operation accepted a moment ago still shows its whole label.
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await cell(page, itemM, warehouse, '7');
+  await page.locator('#stock-grid input.inventory-select-all').check();
+  await page.locator('.stock-submit').click();
+  await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
+  await row.getByRole('button', { name: 'History' }).click();
+  await page.getByRole('tab', { name: 'Lineage' }).click();
+  const latest = page.locator('.stock-timeline-bar.is-current');
+  await expect(latest).toHaveText('Correction · 7');
+  await shot(page, 'timeline-latest');
+  expect(await latest.evaluate(node => [node.scrollWidth <= node.clientWidth,
+    node.getBoundingClientRect().right <= node.closest('.stock-timeline').getBoundingClientRect().right])).toEqual([true, true]);
   expect(errors).toEqual([]);
 });
 

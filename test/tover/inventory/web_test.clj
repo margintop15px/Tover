@@ -130,6 +130,21 @@
       "Preview is always in units"))
 
 
+(deftest money-mode-says-what-has-no-value
+  (let [shown (fn [main shop]
+                (let [cell  (fn [[quantity average]] {:quantity quantity :average average :value (when average (* quantity average)) :valued? (some? average) :pending? false})
+                      cells {"main" (cell main) "shop" (cell shop)}
+                      item  {:cells cells :total {:quantity (+ (first main) (first shop)) :value (reduce + 0M (keep :value (vals cells)))}}
+                      model (web/stock-grid (update-in table [:products 0 :items 0] merge item) {:mode "money" :entries []})]
+                  (conj (mapv #(:value (column model "tee-m" %)) ["main" "shop" "total"]) (:title (column model "tee-m" "total")))))]
+    (testing "Board 13 · stock without a unit cost is a dash, never 0.00"
+      (is (= ["—" "" "—" nil] (shown [3 nil] [0 100M])))
+      (is (= ["—" "" "—" nil] (shown [-3 nil] [0 100M])) "sold before anything was bought"))
+    (is (= ["500.00" "—" "500.00" "Includes unvalued stock"] (shown [5 100M] [3 nil])) "a partly valued total says so")
+    (is (= ["-2500.00" "" "-2500.00" nil] (shown [-1 2500M] [0 100M])) "a negative balance shows the amount its total counts")
+    (is (= ["" "" "0.00" nil] (shown [0 100M] [0 100M])))))
+
+
 (deftest submit-sets-time-and-reason
   (let [at    (java.time.Instant/parse "2026-11-19T10:00:00Z")
         lines [{:line-id "e-0" :stock-item-id "tee-m" :quantity 5} {:line-id "e-1" :stock-item-id "tee-m" :quantity 2}]

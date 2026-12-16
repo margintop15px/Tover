@@ -138,6 +138,10 @@
         acc-q       (get-in accepted [:total :quantity] 0)
         acc-v       (get-in accepted [:total :value] 0M)
         average     (average-cost (vals (:cells accepted)))
+        ;; Board 13 · in Money, stock without a valuation is a dash, and a total holding some of it says so.
+        in-stock    (remove (comp zero? :quantity) (vals (:cells accepted)))
+        valued?     (boolean (some :value in-stock))
+        unvalued?   (not-every? :value in-stock)
         store-name  (into {} (map (juxt :store-id :name)) stores)
         editor      (fn [path]
                       (case path
@@ -217,7 +221,7 @@
                       (let [ls    (by-w w)
                             line  (first ls)
                             cell  (get-in accepted [:cells w])
-                            shown (cond money? (if (and cell (pos? (:quantity cell))) (money (:value cell 0M)) "")
+                            shown (cond money? (if (and cell (not (zero? (:quantity cell)))) (money (:value cell)) "")
                                         cell (str (:quantity cell)) :else "")
                             count (counts w)
                             moved (get operations w)]
@@ -294,10 +298,14 @@
                 (into (map (fn [[path]] (field path (get details path)))) item-fields)
                 (conj cost)
                 (into (map w-cell) warehouses)
-                (conj (cond-> {:value     (if money? (money (+ acc-v pend-v)) (str (+ acc-q pend-q count-q)))
+                (conj (cond-> {:value     (cond (not money?) (str (+ acc-q pend-q count-q))
+                                                (and unvalued? (not valued?) (empty? lines)) (money nil)
+                                                :else (money (+ acc-v pend-v)))
                                :className (str "inventory-cell-number stock-total" (when (or (seq lines) (seq counts)) " stock-cell-pending"))}
                         (seq lines) (assoc :title (i18n/t "Includes pending openings"))
-                        (and (not money?) (seq counts)) (assoc :title (i18n/t "Includes pending changes"))))
+                        (and (not money?) (seq counts)) (assoc :title (i18n/t "Includes pending changes"))
+                        (and money? unvalued? (or valued? (seq lines)))
+                        (-> (assoc :title (i18n/t "Includes unvalued stock")) (update :className str " stock-finding stock-finding-info"))))
                 (into (when preview? [(describe "occurred-at" {:type "date"}) (describe "reason" {:type "text"})]))
                 (conj {:value "" :className "stock-row-actions" :actions row-actions})
                 (as-> cells (if preview? cells (mapv #(dissoc % :editor :target) cells))))}))
