@@ -702,6 +702,7 @@
         (is (every? #(and (re-find #"operations-will-create" (:className %)) (= "Will be created on submit" (:title %)))
                     [(cell-at model row "product") (cell-at model row "warehouse") (cell-at model leg "warehouse")]))
         (is (= "Хоругвино → Тверь" (column model leg "warehouse")) "both named warehouses in the one route cell")
+        (is (= ["Хоругвино" ["Хоругвино" "Тверь"]] (map #(get-in (cell-at model % "warehouse") [:editor :blank]) [row leg])) "the editor says the names while nothing is chosen")
         (is (= ["T-shirt" "M"] [(column model leg "product") (column model leg "item")]) "a resolved line has no marker")
         (is (not (re-find #"operations-will-create" (or (:className (cell-at model leg "product")) ""))))
         (is (not (str/includes? (pr-str (:rows model)) "will be created)")) "no text suffix"))))

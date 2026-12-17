@@ -404,9 +404,11 @@
         ro        {:value "" :readOnly true}
         wh-named  (fn [id name] (when-not (or id (get-in label [:warehouse id])) (named ctx :warehouse name)))
         wh-name   (fn [id name] (or (get-in label [:warehouse id]) (:text (wh-named id name)) ""))
+        ;; What an editor's empty choice stands for: the warehouse known by name only, kept while nothing else is chosen.
+        blank     (fn [id name] (if id "" (wh-name id name)))
         wh-cell   (fn [cell id name] (will-create (assoc cell :value (if (contains? cell :editor) (or id "") (wh-name id name))) (:create? (wh-named id name))))
         wh        (fn [id name field t] (wh-cell {:display (wh-name id name)
-                                                  :editor  (merge {:type "select" :allowEmpty true} (choice (:warehouses catalogue) :warehouse-id id "warehouses" nil)) :target (t field)}
+                                                  :editor  (merge (cond-> {:type "select" :allowEmpty true} (seq (blank id name)) (assoc :blank (blank id name))) (choice (:warehouses catalogue) :warehouse-id id "warehouses" nil)) :target (t field)}
                                                  id name))
         ;; A transfer's route, one cell for the operation: `from|to` ids, a missing side shown as —.
         route     (fn [t]
@@ -419,7 +421,8 @@
                                     :editor  (let [whs  (:warehouses catalogue)
                                                    from (choice whs :warehouse-id from-warehouse-id "warehouses" nil)
                                                    to   (choice whs :warehouse-id to-warehouse-id "warehouses" nil)]
-                                               (merge {:type "route" :sides [(i18n/t "From warehouse") (i18n/t "To warehouse")]}
+                                               (merge {:type  "route" :sides [(i18n/t "From warehouse") (i18n/t "To warehouse")]
+                                                       :blank [(blank from-warehouse-id from-warehouse-name) (blank to-warehouse-id to-warehouse-name)]}
                                                       (if (or (:options from) (:options to))
                                                         {:options (vec (distinct (concat (options whs :warehouse-id from-warehouse-id) (options whs :warehouse-id to-warehouse-id))))}
                                                         from)))

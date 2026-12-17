@@ -221,6 +221,13 @@ test('a missing source warehouse marks the route', async ({ page }) => {
   const from = line(sourceless);
   await expect(cell(page, from, 'warehouse')).toHaveClass(/stock-finding-missing/);
   await expect(cell(page, from, 'warehouse')).toHaveText('— → Tver');
+  // Tver is only a name until Submit creates it: the editor shows it, and leaving it keeps it.
+  await cell(page, from, 'warehouse').dblclick();
+  const sides = grid(page).locator('.inventory-route-editor select');
+  await expect(sides.nth(0).locator('option:checked')).toHaveText('');
+  await expect(sides.nth(1).locator('option:checked')).toHaveText('Tver');
+  await sides.nth(0).press('Escape');
+  await expect(cell(page, from, 'warehouse')).toHaveText('— → Tver');
   // Ticked, the check's problem marks the route, not the quantity.
   await box(page, sourceless).check();
   await expect(cell(page, from, 'warehouse')).toHaveClass(/stock-finding-error/);

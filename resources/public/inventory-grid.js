@@ -1182,7 +1182,7 @@ export class InventoryGrid extends HTMLElement {
     const raw = attempt?.value ?? cell.value ?? '';
     if (type === 'select') {
       for (const option of cell.editor.options || []) {
-        const element = document.createElement('option'); element.value = option.value; element.textContent = option.label; input.append(element);
+        const element = document.createElement('option'); element.value = option.value; element.textContent = option.label || (option.value === '' && cell.editor.blank) || ''; input.append(element);
       }
       input.value = raw;
     } else {
@@ -1291,7 +1291,7 @@ export class InventoryGrid extends HTMLElement {
     const values = String(this._attempts.get(pathKey(cell.target))?.value ?? cell.value ?? '').split('|');
     const selects = cell.editor.sides.map((label, index) => {
       const select = document.createElement('select');
-      for (const option of cell.editor.options || []) select.append(new Option(option.label, option.value));
+      for (const option of cell.editor.options || []) select.append(new Option(option.label || (option.value === '' && cell.editor.blank?.[index]) || '', option.value));
       select.value = values[index] ?? ''; select.title = label;
       select.setAttribute('aria-label', label);
       select.addEventListener('mousedown', event => event.stopPropagation());
