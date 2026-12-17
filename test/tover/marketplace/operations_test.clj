@@ -849,6 +849,28 @@
         (is (= ["Пункт выдачи Ozon"] (map :place (vals (:lines (runtime/read-model ctx ::operations/pending-import-listings {:entry-ids [(provenance/import-entry-id id)]}))))))))))
 
 
+(deftest a-move-becomes-a-sale-and-a-return-once-the-handover-is-known
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! pending]} (setup! repo)
+            posting (str c ":fbo-posting:F1")
+            return (str c ":return:R1")
+            kinds #(mapv (comp :kind pending provenance/import-entry-id) [posting return])
+            fbo (fn [revision & {:as fields}]
+                  (merge (dissoc (operation "F1" revision :kind "fbo-posting" :status "cancelled" :terminal true :from-warehouse (str c ":fbo:7")) :occurred-at)
+                         {:source-operation-id posting :entity-id posting :source-revision-id (str posting "#" revision)} fields))]
+        (observe! (fbo 1))
+        (observe! (merge (dissoc (operation "R1" 1 :kind "return" :status "ReturnedToOzon" :return-schema "fbo" :related-operation posting) :from-warehouse)
+                         {:source-operation-id return :entity-id return :source-revision-id (str return "#1")}))
+        (intake!)
+        (is (= [nil "transfer"] (kinds)))
+        (is (= 0 (intake!)))
+        (observe! (fbo 2 :occurred-at "2026-11-08T09:00:00Z" :handed-over-at "2026-11-08T09:00:00Z"))
+        (intake!)
+        (is (= ["sale" "customer-return"] (kinds)))
+        (is (= [nil nil] ((juxt :from-warehouse-id :to-warehouse-name) (pending (provenance/import-entry-id return)))))))))
+
+
 (deftest a-pending-sale-is-re-proposed-with-its-cluster
   (support/with-store
     (fn [repo _]
