@@ -334,10 +334,12 @@
 
 
 (defn- undecided?
-  "Whether an operation of any store that sells the item is undecided."
+  "Whether an operation of any store that sells the item is undecided, or a move of its returns to a cluster, proposed
+  with the opening stock, is pending: that one may explain the difference."
   {:malli/schema [:=> [:cat Facts :string] :boolean]}
   [facts item]
-  (boolean (some #(contains? (:undecided %) item) (cons facts (sellers facts item)))))
+  (boolean (or (some #(contains? (:undecided %) item) (cons facts (sellers facts item)))
+               (some (fn [{:keys [entry-id lines]}] (and (provenance/return-cover-id? entry-id) (some #(= item (:stock-item-id %)) lines))) (:pending facts)))))
 
 
 (defn- state

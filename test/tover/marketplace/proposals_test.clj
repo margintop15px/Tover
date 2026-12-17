@@ -556,6 +556,57 @@
         "acceptance links the cluster, never the warehouse")))
 
 
+(def returns-facts
+  "Clusters 7 (ПУШКИНО_1_РФЦ, linked to ozon-7) and 4007 (two warehouses), and a warehouse in no cluster."
+  (update facts :external-warehouses merge spb-externals
+          (into {} (for [[id name cluster] [["7" "ПУШКИНО_1_РФЦ" "7"] ["31" "РОСТОВ-НА-ДОНУ_РФЦ" "4007"] ["32" "КАЗАНЬ_РФЦ_НОВЫЙ" "4007"]
+                                            ["33" "ДВОЙНОЙ_РФЦ" "7"] ["34" "ДВОЙНОЙ РФЦ" "4007"] ["35" "ПВЗ_РФЦ" nil]]]
+                     [(str "c1:fbo:" id) (cond-> {:external-warehouse-id (str "c1:fbo:" id) :connection-id connection :source-id id :warehouse-type "fbo" :name name}
+                                           cluster (assoc :cluster-id (str "c1:ozon-cluster:" cluster)))]))))
+
+
+(deftest a-return-arrives-where-ozon-put-it
+  (let [placed #(-> (proposal returns-facts (cond-> fbo-return % (assoc :return-place %))) (get-in [:entry :lines]) first ((juxt :warehouse-id :warehouse-name)))
+        spb    [nil "Ozon · Санкт-Петербург и СЗО"]
+        kept   [nil "Ozon · Возвраты"]]
+    (are [place expected] (= expected (placed place))
+      "ПУШКИНО_1_РФЦ" ["ozon-7" nil]
+      "РОСТОВ-НА-ДОНУ_ВОЗВРАТЫ_РФЦ" spb
+      "КАЗАНЬ_РФЦ_НОВЫЙ_ВОЗВРАТЫ" spb
+      "КАЗАНЬ_РФЦ _ВОЗВРАТЫ" kept
+      "ДВОЙНОЙ_РФЦ" kept
+      "ПВЗ_РФЦ" kept
+      "Пункт выдачи Ozon" kept
+      nil kept)
+    (is (= "c1:ozon-cluster:4007" (get-in (proposals/line-links returns-facts (assoc fbo-return :return-place "КАЗАНЬ_РФЦ_НОВЫЙ_ВОЗВРАТЫ")) ["1" :external-warehouse-id])))
+    (is (= ["home"] (map :warehouse-id (get-in (proposal returns-facts (assoc fbo-return :status "ReceivedBySeller" :return-place "ПУШКИНО_1_РФЦ")) [:entry :lines])))
+        "received by the seller")))
+
+
+(deftest an-undated-cancelled-order-that-came-back-is-a-move
+  (let [cancelled (assoc fbo-posting :status "cancelled" :occurred-at nil)
+        facts     (assoc-in returns-facts [:operations "c1:fbo-posting:F1"] cancelled)
+        came-back #(proposal facts (cond-> fbo-return % (assoc :return-place %)))]
+    (is (nil? (proposal facts cancelled)) "nothing says the order left")
+    (testing "to another cluster, at the receipt"
+      (is (= {:entry    {:kind  "transfer" :occurred-at "2026-11-12T10:00:00Z" :from-warehouse-id "ozon-7" :to-warehouse-name "Ozon · Санкт-Петербург и СЗО"
+                         :lines [{:line-id "c1:return:R1/1" :stock-item-id "red" :quantity 1}]}
+              :missing  []
+              :findings []}
+             (came-back "КАЗАНЬ_РФЦ_НОВЫЙ_ВОЗВРАТЫ"))))
+    (testing "to an unnamed place"
+      (is (= "Ozon · Возвраты" (get-in (came-back nil) [:entry :to-warehouse-name]))))
+    (testing "to the cluster it was sent from: nothing"
+      (is (nil? (came-back "ПУШКИНО_1_РФЦ"))))
+    (testing "an order whose warehouse Ozon did not name lacks it"
+      (is (= ["warehouse"] (:missing (proposal (update-in facts [:operations "c1:fbo-posting:F1"] dissoc :from-warehouse) fbo-return)))))
+    (testing "still a return when the order was handed over, came back to the seller or is unknown"
+      (doseq [[facts op] [[(assoc-in facts [:operations "c1:fbo-posting:F1" :handed-over-at] "2026-11-05T09:00:00Z") fbo-return]
+                          [facts (assoc fbo-return :status "ReceivedBySeller")]
+                          [(update facts :operations dissoc "c1:fbo-posting:F1") fbo-return]]]
+        (is (= "customer-return" (get-in (proposal facts op) [:entry :kind])))))))
+
+
 (deftest an-unlinked-cluster-takes-the-warehouse-of-another-store
   (let [facts (-> facts (update :external-warehouses merge spb-externals) (assoc :cluster-warehouses {"4007" "w-msk"}))
         lines #(map (juxt :warehouse-id :warehouse-name) (get-in (proposal % spb-sale) [:entry :lines]))

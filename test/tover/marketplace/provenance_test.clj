@@ -160,6 +160,15 @@
   (is (= [[::sync/mark-dirty {:connection-id "a"}] [::sync/mark-dirty {:connection-id "b"}]] (provenance/dirty-fx ["b" "a" "b" nil]))))
 
 
+(deftest a-covering-move-names-its-return-and-cluster
+  (let [id (provenance/return-cover-id "c1" "c1:300" "c1:return:R1" "c1:ozon-cluster:7")]
+    (is (= "returned:c1|:300|:return:R1|:ozon-cluster:7" id))
+    (is (= [true false false] ((juxt provenance/return-cover-id? provenance/move-entry-id? provenance/import-entry-id?) id)))
+    (is (= {:connection-id "c1" :item ":300" :listing "c1:300" :place "c1:ozon-cluster:7"} (provenance/return-cover id)))
+    (is (nil? (:listing (provenance/return-cover (provenance/return-cover-id "c1" "red" "c1:return:R1" "c1:ozon-cluster:7")))))
+    (is (= "c1" (provenance/connection-of nil id)))))
+
+
 (deftest a-cluster-is-one-place-for-every-store
   (let [cluster (fn [connection id] {:external-warehouse-id (str connection ":ozon-cluster:" id) :warehouse-type "ozon-cluster"})
         member  {:external-warehouse-id "a:fbo:1" :warehouse-type "fbo" :cluster-id "a:ozon-cluster:4007"}]

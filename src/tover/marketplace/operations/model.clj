@@ -184,6 +184,13 @@
          :currency             (currency/current (first (records/all-records context ::currency/workspace-currencies :currency-key)))}))))
 
 
+(defn- calculated?
+  "Whether the entry was proposed with the opening stock: an opening or a covering move."
+  {:malli/schema [:=> [:cat :string] :boolean]}
+  [entry-id]
+  (or (provenance/opening-entry-id? entry-id) (provenance/return-cover-id? entry-id)))
+
+
 (defn- opening-line-ids
   "The stored line ids of the calculated openings `entry-ids`, by entry id."
   {:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string [:vector :string]]]}
@@ -195,16 +202,19 @@
 
 
 (defn- opening-listings
-  "The listing of each calculated opening's lines by line id: its own, or the first one linked to its stock item."
+  "The listing of each calculated opening's or covering move's lines by line id: its own, or the first one linked to its stock item."
   {:malli/schema [:=> [:cat :map [:sequential :string] [:map-of :string :map]] [:map-of :string :map]]}
   [context entry-ids listings]
   (let [linked (when (seq entry-ids)
                  (into {} (comp (filter #(= "confirmed" (:state %))) (map (juxt (juxt :connection-id :stock-item-id) :external-product-id)))
                        (sort-by :external-product-id #(compare %2 %1) (vals (runtime/coeffect ::products/mappings context {})))))]
     (into {} (for [[entry-id line-ids] (opening-line-ids context entry-ids)
-                   :let                [connection-id (provenance/opening-connection entry-id)
-                                        item (subs (provenance/opening-item entry-id) (inc (count connection-id)))
-                                        listing (get listings (or (provenance/opening-listing entry-id) (get linked [connection-id item])))]
+                   :let                [connection-id (provenance/connection-of nil entry-id)
+                                        {:keys [item listing]} (if (provenance/return-cover-id? entry-id)
+                                                                 (provenance/return-cover entry-id)
+                                                                 {:item    (subs (provenance/opening-item entry-id) (inc (count connection-id)))
+                                                                  :listing (provenance/opening-listing entry-id)})
+                                        listing (get listings (or listing (get linked [connection-id item])))]
                    :when               listing
                    line-id             line-ids]
                [line-id (proposals/listing-fields listing)]))))
@@ -213,18 +223,20 @@
 (defn import-listings
   "Marketplace 7 · the Ozon listing each line of the import entries and calculated openings `entry-ids` names, as
   `proposals/listing-fields`, by line id; lines naming no single listing are left out. `:place` names the Ozon warehouse
-  an operation took the goods from when it lies in no cluster, as the row itself says only the returns warehouse."
+  an operation took the goods from when it lies in no cluster, as the row itself says only the returns warehouse, and
+  the place Ozon stated of a return."
   {:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string :map]]}
   [context entry-ids]
-  (let [openings   (filterv provenance/opening-entry-id? entry-ids)
+  (let [openings   (filterv calculated? entry-ids)
         operations (vec (vals (load-operations context (mapv provenance/import-source (filter provenance/import-entry-id? entry-ids)))))
         listings   (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %}))
-                         (sort (into (set (map :connection-id operations)) (map provenance/opening-connection) openings)))
+                         (sort (into (set (map :connection-id operations)) (map #(provenance/connection-of nil %)) openings)))
         by-id      (into {} (map (juxt :external-product-id identity)) listings)
         facts      {:products            listings :operations (by-source operations)
                     :external-warehouses (into {} (mapcat #(external-warehouses context {:connection-id %})) (distinct (map :connection-id operations)))}
-        place      (fn [{:keys [from-warehouse]}]
-                     (when (proposals/unclustered? facts from-warehouse) (get-in facts [:external-warehouses from-warehouse :name])))]
+        place      (fn [{:keys [from-warehouse return-place]}]
+                     (or return-place
+                         (when (proposals/unclustered? facts from-warehouse) (get-in facts [:external-warehouses from-warehouse :name]))))]
     (into (opening-listings context openings by-id)
           (for [{:keys [source-operation-id] :as operation} operations
                 [line-key {:keys [external-product-id]}]    (proposals/line-links facts operation)
@@ -254,11 +266,12 @@
   ;; id except the connections' listings, definitions and every connection's warehouse mappings (the FBO rule).
   [context entry-ids]
   (let [openings   (filterv provenance/opening-entry-id? entry-ids)
+        covers     (filterv provenance/return-cover-id? entry-ids)
         operations (vec (vals (load-operations context (mapv provenance/import-source (filter provenance/import-entry-id? entry-ids)))))]
-    (if (and (empty? operations) (empty? openings))
+    (if (and (empty? operations) (empty? openings) (empty? covers))
       {}
       (let [related     (sync/load-rows context ::sync/source-operations (vec (keep :related-operation operations)))
-            connection? (into (set (map :connection-id operations)) (map provenance/opening-connection) openings)
+            connection? (into (set (map :connection-id operations)) (map #(provenance/connection-of nil %)) (concat openings covers))
             listings    (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %})) (sort connection?))
             externals   (into {} (mapcat #(external-warehouses context {:connection-id %})) (sort connection?))
             mappings    (runtime/coeffect ::warehouses/mappings context {})
@@ -267,10 +280,13 @@
                                        [line-key link] (proposals/line-links facts operation)]
                                    [(str source-operation-id "/" line-key) link]))
             lines       (into lines (mapcat (fn [[entry-id line-ids]] (provenance/opening-links entry-id line-ids))) (opening-line-ids context openings))
-            moves       (into {} (for [{:keys [source-operation-id from-warehouse to-warehouse]} operations]
+            lines       (into lines (for [id covers :let [{:keys [listing]} (provenance/return-cover id)] :when listing] [id {:external-product-id listing}]))
+            moves       (into {} (for [{:keys [source-operation-id kind from-warehouse to-warehouse]} (map #(proposals/effective facts %) operations)]
                                    [(provenance/import-entry-id source-operation-id)
                                     (into {} (remove (comp nil? val)) {:from (proposals/cluster-of facts from-warehouse)
-                                                                       :to   (proposals/supply-place facts to-warehouse)})]))
+                                                                       :to   ((if (= "return-move" kind) proposals/cluster-of proposals/supply-place) facts to-warehouse)})]))
+            moves       (into moves (for [id covers :let [{:keys [connection-id place]} (provenance/return-cover id)]]
+                                      [id {:from (provenance/returns-place connection-id) :to place}]))
             used        (set (keep :external-product-id (vals lines)))
             definitions (filterv (comp connection? :connection-id)
                                  (records/all-records context ::sync/field-definitions :field-definition-id))]

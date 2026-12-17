@@ -838,6 +838,17 @@
             (is (= 2 (:revision (pending id))))))))))
 
 
+(deftest a-return-row-says-the-place-ozon-stated
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake!]} (setup! repo)
+            id (str c ":return:R1")]
+        (observe! (assoc (operation "R1" 1 :kind "return" :status "ReturnedToOzon" :return-schema "fbo" :return-place "Пункт выдачи Ozon")
+                         :source-operation-id id :entity-id id :source-revision-id (str id "#1")))
+        (is (= 1 (intake!)))
+        (is (= ["Пункт выдачи Ozon"] (map :place (vals (:lines (runtime/read-model ctx ::operations/pending-import-listings {:entry-ids [(provenance/import-entry-id id)]}))))))))))
+
+
 (deftest a-pending-sale-is-re-proposed-with-its-cluster
   (support/with-store
     (fn [repo _]

@@ -18,6 +18,7 @@
     [tover.marketplace.provenance :as provenance]
     [tover.marketplace.sync.model :as sync]
     [tover.marketplace.sync.observations :as observations]
+    [tover.marketplace.sync.ozon :as ozon]
     [tover.support :as support]
     [tover.workspaces.currency.model :as currency]))
 
@@ -696,7 +697,7 @@
     (earlier! setup true)
     (is (= 1 (propose! setup)))
     (is (= {(opening-id "blue") [[3 "Ozon · Возвраты"]]} (openings-of ctx)) "the false 92 is gone, the line without a warehouse has one")
-    (is (= ["proposed" 2 start "R-045" #{(str c ":fbo-posting:F1") (str c ":supply:S1")}]
+    (is (= ["proposed" 3 start "R-045" #{(str c ":fbo-posting:F1") (str c ":supply:S1")}]
            ((juxt :state :rules :start :snapshot-run (comp set observations/read-json :counted)) (stock-state ctx c))))
     (is (= 0 (propose! setup)) "once"))
   (testing "an opening without lines goes, and returns when there is stock for it"
@@ -709,6 +710,93 @@
       (is (= 1 (propose! setup)))
       (is (= {(opening-id "blue") [[4 "ozon-7"]]} (openings-of ctx)))
       (is (= 3 (:revision (some #(when (= (opening-id "blue") (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))))))))
+
+
+(defn- came-back
+  "An FBO return of `quantity` of `sku` Ozon received on the 10th in a place it did not name."
+  {:malli/schema [:=> [:cat :string :string :string [:* :any]] [:tuple :qualified-keyword :map]]}
+  [id sku quantity & {:as fields}]
+  (let [operation-id (place c (str "return:" id))]
+    [::sync/source-operation-observed
+     (merge (dissoc (operation-of c id 1) :from-warehouse)
+            {:source-operation-id operation-id :entity-id operation-id         :source-revision-id (str operation-id "#1") :kind "return" :status "ReturnedToOzon" :return-schema "fbo"
+             :refetch-key         id           :lines     (lines sku quantity)}
+            fields)]))
+
+
+(defn- covers-of
+  "The pending covering moves: {entry id [time from to quantity]}."
+  {:malli/schema [:=> [:cat :map] :map]}
+  [ctx]
+  (into {} (for [{:keys [entry-id kind occurred-at lines] :as entry} (runtime/coeffect ::entries/pending ctx {})
+                 :when (and (= "transfer" kind) (provenance/return-cover-id? entry-id))]
+             [entry-id [(str occurred-at) (or (:from-warehouse-id entry) (:from-warehouse-name entry)) (or (:to-warehouse-id entry) (:to-warehouse-name entry)) (mapv :quantity lines)]])))
+
+
+(deftest an-unplaced-return-is-moved-to-the-cluster-with-a-surplus
+  (let [cover  (provenance/return-cover-id c "blue" (place c "return:R1") (place c "ozon-cluster:7"))
+        return (provenance/import-entry-id (place c "return:R1"))]
+    (with-setup {:keys [ctx intake! balance] :as setup}
+      (seed-all! ctx (geography c))
+      (load! ctx c {["200" "fbo:7"] 3} [(came-back "R1" "200" "1")])
+      (intake!)
+      (propose! setup)
+      (is (= {(opening-id "blue") [[2 "ozon-7"]]} (openings-of ctx)))
+      (is (= {cover ["2026-11-10T09:00:01Z" "Ozon · Возвраты" "ozon-7" [1]]} (covers-of ctx)))
+      (is (= ["200"] (map :sku (vals (:lines (runtime/read-model ctx ::operations/pending-import-listings {:entry-ids [cover]}))))))
+      (testing "accepting all ends at Ozon's stock"
+        (save! ctx (opening-id "blue") #(assoc-in % [:lines 0 :unit-cost] "1"))
+        (accept! ctx (opening-id "blue") return cover)
+        (is (= 3 (balance "blue" "ozon-7")))
+        (let [returned (some #(when (= "Ozon · Возвраты" (:name %)) (:warehouse-id %)) (records/all-records ctx :tover.catalogues.warehouses.model/warehouses :warehouse-id))]
+          (is (= 0 (balance "blue" returned)))))
+      (is (= [0 {}] [(propose! setup) (covers-of ctx)]) "once"))
+    (testing "a deleted one is not proposed again"
+      (with-setup {:keys [ctx] :as setup}
+        (seed-all! ctx (geography c))
+        (load! ctx c {["200" "fbo:7"] 3} [(came-back "R1" "200" "1")])
+        (propose! setup)
+        (discard! ctx cover)
+        (is (= [0 {}] [(propose! setup) (covers-of ctx)]))))
+    (testing "an unlinked listing in an unlinked cluster is named, and linked when accepted"
+      (with-setup {:keys [ctx intake!] :as setup}
+        (seed-all! ctx (conj (geography c) (teapot) roubles))
+        (load! ctx c {["300" "fbo:8"] 1} [(came-back "R1" "300" "1")])
+        (intake!)
+        (propose! setup)
+        (let [id (provenance/return-cover-id c (place c "300") (place c "return:R1") (place c "ozon-cluster:4007"))]
+          (is (= {} (openings-of ctx)))
+          (is (= "proposed" (:state (stock-state ctx c))))
+          (is (= {id ["2026-11-10T09:00:01Z" "Ozon · Возвраты" "Ozon · Санкт-Петербург и СЗО" [1]]} (covers-of ctx)))
+          (accept! ctx return id)
+          (is (= #{(place c "ozon-cluster:4007") (provenance/returns-place c)}
+                 (into #{} (comp (filter #(= "confirmed" (:state %))) (map :external-warehouse-id) (filter #{(place c "ozon-cluster:4007") (provenance/returns-place c)}))
+                       (records/all-records ctx :tover.marketplace.warehouses.model/warehouse-mappings :external-warehouse-id)))))))))
+
+
+(deftest a-renewal-waits-for-the-places-of-returns
+  (with-setup {:keys [ctx] :as setup}
+    (earlier! setup false (came-back "R1" "200" "1"))
+    (is (= 0 (propose! setup)) "the return was read by an earlier adapter")
+    (is (= {(opening-id "blue") [[92 "ozon-7"]]} (openings-of ctx)))
+    (seed-all! ctx [(came-back "R1" "200" "1" :revision 2 :source-revision-id (str (place c "return:R1") "#2") :adapter-version ozon/adapter-version :return-place "СПБ_ШУШАРЫ_РФЦ_ВОЗВРАТЫ")])
+    (is (= 1 (propose! setup)))
+    (is (= [{} {}] [(openings-of ctx) (covers-of ctx)]) "the return lies in its own cluster")))
+
+
+(deftest a-renewal-covers-only-untouched-openings
+  (let [back   (came-back "R1" "200" "1" :adapter-version ozon/adapter-version)
+        ;; Ozon held 91 after a sale of 1: a supply of 90 leaves 2 unexplained.
+        supply (supplied "S1" "90" :status "REPORT_REJECTED" :revision 2 :source-revision-id (str c ":supply:S1#2"))]
+    (doseq [[decision change! opening covers] [["none" (fn [_]) {(opening-id "blue") [[1 "ozon-7"]]} 1]
+                                               ["edited" (fn [ctx] (save! ctx (opening-id "blue") #(assoc-in % [:lines 0 :quantity] "50"))) {(opening-id "blue") [[50 "ozon-7"]]} 0]
+                                               ["deleted" (fn [ctx] (discard! ctx (opening-id "blue"))) {} 0]]]
+      (testing decision
+        (with-setup {:keys [ctx] :as setup}
+          (earlier! setup false back supply)
+          (change! ctx)
+          (is (= 1 (propose! setup)))
+          (is (= [opening covers] [(openings-of ctx) (count (covers-of ctx))])))))))
 
 
 (deftest a-renewed-calculation-leaves-members-decisions

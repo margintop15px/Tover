@@ -127,9 +127,9 @@
 
 
 (deftest returned-units-belong-to-the-returns-place
-  (testing "a return does not come back to the cluster it was sold from"
+  (testing "a return in a pickup point does not come back to the cluster it was sold from"
     (is (= {["red" moscow] 12 ["red" returns] 0}
-           (openings (calculate [(figure "red" "1" 10)] [(sale "F1" {:quantity 2}) (returned "R1" "F1" {:quantity 2})])))))
+           (openings (calculate [(figure "red" "1" 10)] [(sale "F1" {:quantity 2}) (returned "R1" "F1" {:quantity 2 :return-place "Пункт выдачи Ozon"})])))))
   (testing "stock in pickup points, sales from them and returns follow the same formula"
     (is (= {["red" returns] 1}
            (openings (calculate [(figure "red" "9" 2)] [(sale "F1" {:from-warehouse "c1:fbo:9"}) (returned "R1" "F1" {:quantity 2})])))))
@@ -137,6 +137,53 @@
     (let [[item] (:items (calculate [(figure "red" "9" 1)] [(returned "R1" "GONE" {})]))]
       (is (= [] (:reasons item)))
       (is (= [[returns 1 1]] (map (juxt :place :current :returned) (:lines item)))))))
+
+
+(defn- covers
+  "Each covering move of a calculation as [item place quantity day]."
+  {:malli/schema [:=> [:cat :map] [:vector :any]]}
+  [calculated]
+  (vec (for [{:keys [item covers]} (:items calculated) {:keys [place quantity occurred-at]} covers] [item place quantity (subs occurred-at 0 10)])))
+
+
+(deftest a-return-counts-where-it-arrived
+  (let [came-back (returned "R1" "F1" {:quantity 2 :return-place "РФЦ 3" :occurred-at "2026-12-05T09:00:00Z"})]
+    (is (= {["red" moscow] 2 ["red" spb] 0} (openings (calculate [(figure "red" "3" 2)] [(sale "F1" {:quantity 2}) came-back]))))
+    (testing "an order cancelled before its handover moved between the clusters, and was not sold"
+      (let [cancelled  (sale "F1" {:quantity 2 :status "cancelled" :occurred-at nil})
+            calculated (calculate [(figure "red" "3" 2)] [cancelled came-back])]
+        (is (= {["red" moscow] 2 ["red" spb] 0} (openings calculated)))
+        (is (= [[] ["c1:return:R1"]] [(:reasons (first (:items calculated))) (:counted calculated)]))
+        (testing "within one cluster nothing moved"
+          (is (= {["red" moscow] 5} (openings (calculate [(figure "red" "1" 5)] [cancelled (assoc came-back :return-place "РФЦ 2")])))))))))
+
+
+(deftest an-unplaced-return-covers-a-surplus
+  (let [late       {:occurred-at "2026-12-10T09:00:00Z"}
+        back       (fn [id m] (returned id "GONE" (merge late m)))
+        calculated (calculate [(figure "red" "1" 3)] [(back "R1" {})])]
+    (testing "it is moved from the returns to the cluster, and only the rest is opening stock"
+      (is (= {["red" moscow] 2 ["red" returns] 0} (openings calculated)))
+      (is (= [["red" moscow 1 "2026-12-10"]] (covers calculated)))
+      (is (= "c1:return:R1" (:source (first (:covers (first (:items calculated))))))))
+    (testing "an unknown name covers, a pickup point and a named warehouse do not"
+      (is (= 1 (count (covers (calculate [(figure "red" "1" 3)] [(back "R1" {:return-place "НЕИЗВЕСТНЫЙ_РФЦ"})])))))
+      (is (= [] (covers (calculate [(figure "red" "1" 3)] [(back "R1" {:return-place "Пункт выдачи Ozon"})]))))
+      (is (= [] (covers (calculate [(figure "red" "1" 3)] [(back "R1" {:return-place "РФЦ 3"})])))))
+    (testing "units the cluster already lacked before the first such return are opening stock"
+      (let [sold (sale "F1" {:quantity 3})]
+        (is (= [] (covers (calculate [] [sold (back "R1" {})]))))
+        (is (= [["red" moscow 1 "2026-12-10"]] (covers (calculate [(figure "red" "1" 1)] [sold (back "R1" {})]))))))
+    (testing "the earliest return first, to the cluster with the largest surplus"
+      (let [calculated (calculate [(figure "red" "1" 2) (figure "red" "3" 3)] [(back "R1" {:quantity 2 :occurred-at "2026-12-12T09:00:00Z"}) (back "R2" {:quantity 2})])]
+        (is (= [["red" spb 2 "2026-12-10"] ["red" moscow 2 "2026-12-12"]] (covers calculated)))
+        (is (= {["red" moscow] 0 ["red" spb] 1 ["red" returns] 0} (openings calculated)))))
+    (testing "a return Ozon still holds outside the clusters went nowhere"
+      (is (= [] (covers (calculate [(figure "red" "1" 3) (figure "red" "9" 1)] [(back "R1" {})])))))
+    (testing "where the caller allows no move, none is made"
+      (let [calculated (calculation/calculate (assoc facts :operations {"c1:return:R1" (back "R1" {})})
+                                              {:start start :snapshot-run "R1" :snapshot-at snapshot :figures [(figure "red" "1" 3)] :cover? (constantly false)})]
+        (is (= [[] 3] [(covers calculated) (get (openings calculated) ["red" moscow])]))))))
 
 
 (deftest a-supply-with-a-disputed-report-counts
@@ -245,7 +292,8 @@
             facts      (assoc facts :operations (into {} (map (juxt :source-operation-id identity)) operations))
             place      {moscow "moscow" spb "spb" returns "returned"}
             opened     (into {} (map (fn [[[item at] n]] [[item (place at)] n])) (openings calculated))
-            accepted   (apply merge-with + opened (keep #(some-> (proposals/proposal facts %) :entry signed) operations))
+            covered    (for [[item at quantity] (covers calculated)] {[item (place at)] quantity [item "returned"] (- quantity)})
+            accepted   (apply merge-with + opened (concat covered (keep #(some-> (proposals/proposal facts %) :entry signed) operations)))
             current    (reduce (fn [acc {:keys [external-product-id external-warehouse-id present]}]
                                  (update acc [(if (= "c1:blue" external-product-id) "blue" "red") (case external-warehouse-id "c1:fbo:3" "spb" "c1:fbo:9" "returned" "moscow")]
                                          (fnil + 0) present))

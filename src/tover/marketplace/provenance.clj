@@ -309,6 +309,31 @@
    :name                  "Возвраты"})
 
 
+(defn return-cover-id
+  "Board 45 · Propose Ozon opening stock · the pending Transfer of a return, whose place Ozon did not name, to the
+  cluster whose surplus it explains: `returned:<connection>|<item>|<return>|<cluster>`, ids of the connection without
+  it. Its only line has the same id."
+  {:malli/schema [:=> [:cat :string :string :string :string] :string]}
+  [connection-id item source-operation-id place]
+  (str "returned:" connection-id "|" (str/join "|" (map #(within connection-id %) [item source-operation-id place]))))
+
+
+(defn return-cover-id?
+  {:malli/schema [:=> [:cat [:maybe :string]] :boolean]}
+  [entry-id]
+  (boolean (some-> entry-id (str/starts-with? "returned:"))))
+
+
+(defn return-cover
+  "What a covering Transfer's id names: its `:connection-id`, `:item`, the item's `:listing` when it is an unmapped
+  one, and the cluster, `:place`."
+  {:malli/schema [:=> [:cat :string] :map]}
+  [entry-id]
+  (let [[connection-id item _ place] (str/split (subs entry-id (count "returned:")) #"\|")]
+    (cond-> {:connection-id connection-id :item item :place (str connection-id place)}
+      (str/starts-with? item ":") (assoc :listing (str connection-id item)))))
+
+
 (defn opening-links
   "What acceptance links for each of a calculated opening's `line-ids`: its unmapped listing, and its Ozon cluster or
   returns place (an Ozon warehouse in no cluster links nothing)."
@@ -416,7 +441,7 @@
 
 
 (defmulti link-facts
-  "For the import entries and calculated openings `entry-ids`: `:lines` {line-id {:external-product-id :external-warehouse-id}} (the Ozon
+  "For the import entries, calculated openings and covering moves `entry-ids`: `:lines` {line-id {:external-product-id :external-warehouse-id}} (the Ozon
   listing and warehouse each line of its source operation names), `:entries` {entry-id {:from :to}} (a transfer's
   Ozon warehouses), `:listings` {id {:connection-id :revision :basis}} (`:basis` the listing's part of the identity
   basis), `:product-mappings`, `:external-warehouses` and `:warehouse-mappings` (every connection's) by external id.
@@ -429,7 +454,7 @@
 
 (defmethod runtime/coeffect ::links
   [_ context {:keys [entry-ids]}]
-  (if (seq entry-ids) (link-facts context (vec (filter (some-fn import-entry-id? opening-entry-id?) entry-ids))) {}))
+  (if (seq entry-ids) (link-facts context (vec (filter (some-fn import-entry-id? opening-entry-id? return-cover-id?) entry-ids))) {}))
 
 
 (defn- warehouse-link
@@ -449,10 +474,11 @@
 
 
 (defn- linking?
-  "Whether acceptance saves the links of the entry's lines: an imported operation, or a calculated opening."
+  "Whether acceptance saves the links of the entry's lines: an imported operation, a calculated opening, or a
+  covering move."
   {:malli/schema [:=> [:cat [:maybe :map] [:maybe :string]] :boolean]}
   [facts entry-id]
-  (boolean (or (opening-entry-id? entry-id) (import-row facts entry-id))))
+  (boolean (or (opening-entry-id? entry-id) (return-cover-id? entry-id) (import-row facts entry-id))))
 
 
 (defn- warehouse-links
@@ -638,11 +664,12 @@
 
 
 (defn connection-of
-  "The connection a pending import, correction, detected move or calculated opening entry came from, or nil."
+  "The connection a pending import, correction, detected move, calculated opening or covering move came from, or nil."
   {:malli/schema [:=> [:cat [:maybe :map] [:maybe :string]] [:maybe :string]]}
   [facts entry-id]
   (cond (move-entry-id? entry-id) (move-connection entry-id)
         (or (opening-entry-id? entry-id) (opening-correction-id? entry-id)) (opening-connection entry-id)
+        (return-cover-id? entry-id) (:connection-id (return-cover entry-id))
         :else (:connection-id (or (import-row facts entry-id) (correction-row facts entry-id)))))
 
 

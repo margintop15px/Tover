@@ -31,6 +31,8 @@
    ;; `products` by id, and by identifier per connection (`with-indexes`).
    [:listing-rows {:optional true} [:map-of :string :map]]
    [:listing-indexes {:optional true} [:map-of :string :map]]
+   ;; `external-warehouses` in one cluster by name per connection (`with-indexes`).
+   [:place-index {:optional true} :map]
    [:connection {:optional true} [:maybe :map]]
    [:products {:optional true} [:sequential :map]]
    [:mappings {:optional true} [:map-of :string :map]]
@@ -169,13 +171,15 @@
 
 
 (defn entry-kind
-  "Board 45 slice 2 · the kind table: what the operation's evidence becomes, or nil for none."
+  "Board 45 slice 2 · the kind table: what the operation's evidence becomes, or nil for none. A return may become
+  something else by its posting: read it through `effective` first."
   {:malli/schema [:=> [:cat Operation] [:maybe :string]]}
-  [{:keys [kind occurred-at handed-over-at disposed] :as operation}]
+  [{:keys [kind occurred-at handed-over-at disposed from-warehouse to-warehouse] :as operation}]
   (case kind
     ("fbs-posting" "fbo-posting") (when (or occurred-at handed-over-at (contains? ozon/after-handover (status operation))) "sale")
     ("return" "rfbs-return") (when (return-counts? operation) "customer-return")
     "supply" (when (ozon/counted-supply (status operation)) "transfer")
+    "return-move" (when (not= from-warehouse to-warehouse) "transfer")
     "supply-shortage" (when (ozon/counted-supply (status operation)) "write-off")
     "removal" (when (and (= "completed" (status operation)) (not (supply-removal? operation))) (if disposed "write-off" "transfer"))
     nil))
@@ -294,12 +298,72 @@
        (if return-schema (= "fbo" return-schema) (boolean (some-> related-operation (str/includes? ":fbo-posting:"))))))
 
 
+(defn- place-key
+  "What names of one place share: Ozon adds «ВОЗВРАТЫ» to the name of its warehouse, and spaces or underscores vary."
+  {:malli/schema [:=> [:cat [:maybe :string]] :string]}
+  [name]
+  (-> (or name "") str/upper-case (str/replace "ВОЗВРАТЫ" "") (str/replace #"[\s_]+" "")))
+
+
+(defn- place-index
+  "{[connection-id place-key] fbo warehouse id} of the Ozon warehouses in a cluster; a name that lies in several
+  clusters places nothing."
+  {:malli/schema [:=> [:cat :map] :map]}
+  [facts]
+  (into {} (for [[k rows] (group-by (juxt :connection-id (comp place-key :name))
+                                    (filter #(and (= "fbo" (:warehouse-type %)) (not= "" (place-key (:name %)))) (vals (:external-warehouses facts))))
+                 :when    (and (= 1 (count (distinct (map :cluster-id rows)))) (:cluster-id (first rows)))]
+             [k (first (sort (map :external-warehouse-id rows)))])))
+
+
+(defn return-warehouse-id
+  "Board 41 § Return place: the Ozon warehouse in a cluster whose name is the place of a return, or nil for a pickup
+  point, no name or an unknown one. Ozon numbers return places apart from warehouses, so only the name tells."
+  {:malli/schema [:=> [:cat :map :map] [:maybe :string]]}
+  [facts {:keys [connection-id return-place]}]
+  (when return-place
+    (get (or (:place-index facts) (place-index facts)) [connection-id (place-key return-place)])))
+
+
+(defn unplaced-return?
+  "Whether Ozon received the return in a place it did not name, or named none of its warehouses. A pickup point is
+  named: the unit is there."
+  {:malli/schema [:=> [:cat :map :map] :boolean]}
+  [facts {:keys [return-place] :as operation}]
+  (and (fbo-return? operation) (= "returnedtoozon" (status operation)) (nil? (return-warehouse-id facts operation))
+       (not (str/starts-with? (str/lower-case (or return-place "")) "пункт выдачи"))))
+
+
+(defn- arrival
+  "Where an FBO return Ozon received is: the named Ozon warehouse, else the returns place."
+  {:malli/schema [:=> [:cat :map :map] :string]}
+  [facts {:keys [connection-id] :as operation}]
+  (or (return-warehouse-id facts operation) (provenance/returns-place connection-id)))
+
+
+(defn effective
+  "Board 45 § Returns by the place Ozon states: the operation as its effect reads it. A return Ozon received of an FBO
+  posting cancelled without a handover time is no customer return, as nothing was sold: it is a `return-move` from the
+  posting's cluster to where the return arrived, with no effect within one place. Any other operation is itself, and
+  so is a return marked `:customer-return`, which a member or an accepted record keeps as one."
+  {:malli/schema [:=> [:cat :map :map] :map]}
+  [facts {:keys [related-operation customer-return] :as operation}]
+  (let [posting (get-in facts [:operations related-operation])]
+    (if-not (and (not customer-return) (fbo-return? operation) (= "returnedtoozon" (status operation))
+                 (= "fbo-posting" (:kind posting)) (observations/cancelled? (:status posting)) (not (:occurred-at posting)) (not (:handed-over-at posting)))
+      operation
+      (let [from (cluster-of facts (:from-warehouse posting))]
+        (cond-> (assoc operation :kind "return-move" :to-warehouse (cluster-of facts (arrival facts operation))
+                       :missing (observations/write-json (cond-> (vec (remove #{"receiving warehouse"} (json (:missing operation)))) (nil? from) (conj "warehouse"))))
+          from (assoc :from-warehouse from))))))
+
+
 (declare stated-warehouse)
 
 
 (defn- return-warehouse
   "Board kind table: an FBO return received by the seller takes the connection's only seller warehouse, else the
-  workspace default (prefilled); one received by Ozon the returns place; an FBS return the original posting's
+  workspace default (prefilled); one received by Ozon goes where it arrived (`arrival`); an FBS return the original posting's
   warehouse. An rFBS return is not prefilled."
   {:malli/schema [:=> [:cat :map :map] [:maybe :map]]}
   [facts {:keys [kind connection-id] :as operation}]
@@ -317,7 +381,7 @@
   [facts operation line]
   (case (:kind operation)
     ("return" "rfbs-return") (return-warehouse facts operation)
-    ("supply" "supply-shortage") nil
+    ("supply" "supply-shortage" "return-move") nil
     ;; A disposal is a write-off at the removal's warehouse; a removal given out is a transfer (the entry's).
     "removal" (when (:disposed operation) (warehouse facts (:from-warehouse operation)))
     (warehouse facts (or (:warehouse line) (:from-warehouse operation)))))
@@ -409,7 +473,8 @@
   [{:keys [guard-facts products] :as facts}]
   (cond-> (assoc facts
                  :listing-rows (into {} (map (juxt :external-product-id identity)) products)
-                 :listing-indexes (into {} (map (juxt identity #(listing-index facts %))) (distinct (keep :connection-id products))))
+                 :listing-indexes (into {} (map (juxt identity #(listing-index facts %))) (distinct (keep :connection-id products)))
+                 :place-index (place-index facts))
     guard-facts (assoc :candidate-index (candidates/catalogue-index guard-facts) :guard-index (guard/catalogue-index guard-facts))))
 
 
@@ -474,16 +539,17 @@
   "Every line of the operation, in order: the stock item its confirmed mapping, else its one preselected candidate,
   names; otherwise the listing as a new item. Its warehouse is the confirmed one, else the Ozon warehouse's name."
   {:malli/schema [:=> [:cat Facts Operation] [:vector ResolvedLine]]}
-  [facts {:keys [connection-id] :as operation}]
-  (let [index (connection-index facts connection-id)
-        kind  (entry-kind operation)]
+  [facts stated]
+  (let [{:keys [connection-id] :as operation} (effective facts stated)
+        index (connection-index facts connection-id)
+        kind (entry-kind operation)]
     (mapv (fn [{:keys [line-key identifiers quantity] :as line}]
             (let [warehouse (line-warehouse facts operation line)
                   price     (when (#{"sale" "customer-return"} kind) (unit-price facts line))
                   stated    (or (:warehouse line) (:from-warehouse operation))]
               (cond-> (merge {:line-key line-key} warehouse (resolve-item facts (listing index identifiers) line))
                 (and (nil? warehouse) stated (str/includes? stated ":fbo:")
-                     (not (#{"return" "rfbs-return" "supply" "supply-shortage" "removal"} (:kind operation))))
+                     (not (#{"return" "rfbs-return" "return-move" "supply" "supply-shortage" "removal"} (:kind operation))))
                 (assoc :unclustered true)
                 (whole-quantity quantity) (assoc :quantity (whole-quantity quantity))
                 price (assoc :unit-price price))))
@@ -492,14 +558,14 @@
 
 (defn stated-warehouse
   "The Ozon warehouse a line's warehouse is taken from, as `line-warehouse` takes it: none for a transfer's lines (the
-  entry's), an rFBS return, or an FBO return received by the seller; the returns place for one Ozon received; a
+  entry's), an rFBS return, or an FBO return received by the seller; where it arrived for one Ozon received; a
   disposal's is the removal's warehouse."
   {:malli/schema [:=> [:cat :map :map :map] [:maybe :string]]}
-  [facts {:keys [kind connection-id related-operation from-warehouse] :as operation} line]
+  [facts {:keys [kind related-operation from-warehouse] :as operation} line]
   (case kind
     "return" (cond (not (fbo-return? operation)) (get-in facts [:operations related-operation :from-warehouse])
-                   (not (received-by-seller? operation)) (provenance/returns-place connection-id))
-    ("rfbs-return" "supply") nil
+                   (not (received-by-seller? operation)) (arrival facts operation))
+    ("rfbs-return" "supply" "return-move") nil
     "removal" (when (:disposed operation) from-warehouse)
     (or (:warehouse line) from-warehouse)))
 
@@ -510,8 +576,9 @@
   links its reviewed lines resolve."
   {:malli/schema [:=> [:cat Facts Operation] [:map-of :string [:map [:external-product-id {:optional true} :string]
                                                                [:external-warehouse-id {:optional true} :string]]]]}
-  [facts {:keys [connection-id] :as operation}]
-  (let [index (connection-index facts connection-id)]
+  [facts stated]
+  (let [{:keys [connection-id] :as operation} (effective facts stated)
+        index (connection-index facts connection-id)]
     (into {} (map (fn [{:keys [line-key identifiers] :as line}]
                     [line-key (into {} (remove (comp nil? val))
                                     {:external-product-id   (listing index identifiers)
@@ -611,8 +678,9 @@
   begin. A line Tover cannot resolve keeps the Ozon
   listing as a new item, and a warehouse it cannot resolve keeps the Ozon warehouse's name."
   {:malli/schema [:=> [:cat Facts Operation] [:maybe Proposal]]}
-  [facts {:keys [source-operation-id occurred-at from-warehouse to-warehouse] :as operation}]
-  (when-let [kind (when-not (before-start? facts operation) (entry-kind operation))]
+  [facts stated]
+  (when-let [[kind {:keys [source-operation-id occurred-at from-warehouse to-warehouse] :as operation}]
+             (when-not (before-start? facts stated) (let [operation (effective facts stated)] (some-> (entry-kind operation) (vector operation))))]
     (when-let [operation (if (= "supply" (:kind operation))
                            (let [moved (remove uncounted? (json (:lines operation)))]
                              (when (seq moved) (assoc operation :lines (observations/write-json (vec moved)))))

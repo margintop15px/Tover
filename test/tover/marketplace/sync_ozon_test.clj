@@ -955,6 +955,16 @@
     (is (= ["fbo" "ReceivedBySeller" "2026-07-27T10:00:00Z"] ((juxt :return-schema :status :occurred-at) r)))))
 
 
+(deftest fbo-return-received-by-ozon-names-its-place
+  (let [place #(:return-place (first (observe-return (merge {:schema "FBO" :visual {:status {:sys_name "ReturnedToOzon"}} :place {:id 1925 :name "КАЗАНЬ_РФЦ_НОВЫЙ_ВОЗВРАТЫ"}} %))))]
+    (is (= "КАЗАНЬ_РФЦ_НОВЫЙ_ВОЗВРАТЫ" (place {})))
+    (is (nil? (place {:place {:id 0 :name ""}})) "a blank name states no place")
+    (is (nil? (place {:schema "FBS"})) "the seller's own stock comes back to the seller")
+    (is (nil? (place {:visual {:status {:sys_name "ReceivedBySeller"}}})))
+    (is (nil? (place {:visual {:status {:sys_name "MovingToOzon"}}})) "not there yet")
+    (names-no-place (observe-return {:schema "FBO" :visual {:status {:sys_name "ReturnedToOzon"}} :place {:id 1925 :name "КАЗАНЬ_РФЦ_НОВЫЙ_ВОЗВРАТЫ"}}))))
+
+
 (deftest fbo-return-lacks-receiving-warehouse
   (names-no-place (observe-return {:schema "FBO" :place {:id 88 :name "Hub"}})))
 
@@ -1196,6 +1206,14 @@
       (is (:finished? listed)))))
 
 
+(deftest returns-read-by-an-earlier-adapter-are-read-again-first
+  (let [{:keys [env calls]} (env (fn [_ _] (ok {:returns [] :has_next false})))
+        context             {:window {:from "2026-12-09T06:00:00Z" :to "2026-12-10T06:00:00Z"} :refetch-ids ["P-1"] :stale-returns (constantly ["P-1" "P-2"])}
+        {:keys [state]}     (ozon/step "returns" env context {})]
+    (is (= {:posting_numbers ["P-1" "P-2"]} (get-in (first @calls) [:body :filter])))
+    (is (:finished? (ozon/step "returns" env context state)) "then the window, as ever")))
+
+
 (deftest non-terminal-posting-outside-the-window-is-refetched
   (let [{:keys [env calls]} (env (fn [path body]
                                    (case path
@@ -1313,5 +1331,5 @@
          (:to-warehouse (supply-to {:storage_warehouse {:warehouse_id 1020001 :name "СПБ_ШУШАРЫ_РФЦ"}})))))
 
 
-(deftest supplies-are-read-again-under-ozon-4
-  (is (= "ozon-4" ozon/adapter-version)))
+(deftest operations-are-read-again-under-ozon-5
+  (is (= "ozon-5" ozon/adapter-version)))

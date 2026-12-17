@@ -805,6 +805,16 @@
            ((juxt :missing :complete) (after-revision handed (assoc cancelled :missing ["actual time" "line quantity"])))))))
 
 
+(deftest a-return-keeps-the-place-once-stated
+  (let [returned #(ozon/fbo-fbs-return {"id"       7 "schema" "Fbo" "posting_number" "P" "visual" {"status" {"sys_name" "ReturnedToOzon"}} "product" {"sku" 100 "quantity" 1}
+                                        "logistic" {"final_moment" moment} "place" {"id" 1925 "name" %1} "compensation_status" {"status" {"sys_name" %2}}})
+        row      (after-revision (returned "ПУШКИНО_1_РФЦ" "") (returned "" "Sent"))]
+    (is (= [2 "ПУШКИНО_1_РФЦ"] ((juxt :revision :return-place) row)))
+    (is (= row (after-revision (returned "ПУШКИНО_1_РФЦ" "") (returned "" "Sent") (returned "" "Sent"))) "the same payload adds no revision")
+    (is (= "КАЗАНЬ_РФЦ" (:return-place (after-revision (returned "ПУШКИНО_1_РФЦ" "") (returned "КАЗАНЬ_РФЦ" "")))) "a newly stated place wins")
+    (is (nil? (:return-place (after-revision (returned "" "")))))))
+
+
 (deftest fbs-handover-survives-cancellation
   (let [posting #(ozon/fbs-posting {"posting_number" "P" "status" %1 "fact_delivery_date" %2 "delivery_method" {"warehouse_id" 3}
                                     "products"       [{"sku" 100 "quantity" 1}]})
@@ -824,9 +834,9 @@
         [old]         (revise {} posting "ozon-1")
         [again first] (revise old posting)
         [_ second]    (revise again posting)]
-    (is (= "ozon-4" ozon/adapter-version))
+    (is (= "ozon-5" ozon/adapter-version))
     (is (= [[::sync/source-operation-observed] [::sync/source-operation-seen]] [first second]))
-    (is (= [2 "ozon-4" (:payload-hash (old id))] ((juxt :revision :adapter-version :payload-hash) (again id))))))
+    (is (= [2 "ozon-5" (:payload-hash (old id))] ((juxt :revision :adapter-version :payload-hash) (again id))))))
 
 
 (deftest operation-evidence-is-recorded
@@ -1050,7 +1060,7 @@
   (let [plan (record {:position {:covered-until "2026-12-09T06:00:00Z"}} {:domain-finished true})]
     (is (= {:run-id       r :connection-id c :domain "products" :covered-until "2026-12-10T06:00:00Z"
             :traversed-at "2026-12-11T06:00:00Z" :position-id      (str c "/products")    :finished-domains "products"
-            :pass-id      (str r "/products")    :first-covered-at "2026-12-10T06:00:00Z"}
+            :pass-id      (str r "/products")    :first-covered-at "2026-12-10T06:00:00Z" :adapter-version  "ozon-1"}
            (event plan ::sync/source-domain-traversed)))
     (is (= "2026-12-12T06:00:00Z"
            (:covered-until (event (record {:position {:covered-until "2026-12-12T06:00:00Z"}} {:domain-finished true})
@@ -2013,6 +2023,53 @@
           (is (= [] (sync! 2)) "a settled completed supply is not read again"))
         (is (= [10 20] (sync! 3)) "after the adapter changed, each is read once more")
         (is (= [] (sync! 4)) "and only once")))))
+
+
+(deftest returns-recorded-by-an-older-adapter-are-read-again-once
+  (support/with-store
+    (fn [repo _]
+      (let [calls       (atom [])
+            returned    {:id    7 :schema "Fbo" :posting_number "F-1" :visual {:status {:sys_name "ReturnedToOzon"}} :logistic {:final_moment "2026-11-24T10:00:00Z"}
+                         :place {:id 1925 :name "КАЗАНЬ_РФЦ_НОВЫЙ_ВОЗВРАТЫ"} :product {:sku 100 :quantity 1}}
+            marketplace {:verify (constantly nil) :repo repo :key key-bytes :pacer (atom {})
+                         :post   (fn [path body _]
+                                   (if (= "/v1/returns/list" path)
+                                     (let [postings (get-in body [:filter :posting_numbers])]
+                                       (swap! calls conj postings)
+                                       ;; The window lists it in the first run only.
+                                       {:status 200 :body (json/write-json-str {:returns  (if (or postings (= 1 (count @calls))) [returned] [])
+                                                                                :has_next false})})
+                                     (update (ozon path body) :body json/write-json-str)))}
+            system      (support/bel-system {:repo repo :marketplace marketplace})
+            ctx         (assoc (context system) :scope scope)
+            row         #(runtime/read-model ctx ::connections/connections {:connection-id c})
+            finish!     #(loop [left 60]
+                           (when (and (pos? left) (= "open" (:run-state (row))))
+                             (runtime/run-processors! system) (recur (dec left))))
+            sync!       (fn [n]
+                          (reset! calls [])
+                          (runtime/execute! ctx ::sync/start-marketplace-sync
+                                            {:command-id (str "s" n) :input {:attempt-id (str "s" n) :run-id (str "R" n) :connection-id c :trigger "member"}})
+                          (finish!)
+                          (remove nil? @calls))
+            place       #(:return-place (first (records/all-records ctx ::sync/source-operations :source-operation-id)))]
+        (runtime/execute! ctx ::stores/register-store {:command-id "st1" :input {:store-id "s" :name "Ozon shop"}})
+        (runtime/execute! ctx ::connections/connect-marketplace-account
+                          {:command-id "connect-1"
+                           :input      {:connection-id        c :store-id                  "s"   :provider         "ozon"                 :client-id "123"
+                                        :secret-ref           (connector/store-secret! marketplace workspace "k")
+                                        :verification-outcome "verified" :account-currency "RUB" :readable-domains ["products" "returns"]}})
+        (with-redefs [ozon/adapter-version "ozon-old"
+                      ozon/fbo-fbs-return  (let [read ozon/fbo-fbs-return] #(dissoc (read %) :return-place))]
+          (runtime/run-processors! system)
+          (finish!)
+          (is (= [nil] @calls)))
+        (is (nil? (place)))
+        (is (not (sync/places-read? ctx c)))
+        (is (= [["F-1"]] (sync! 2)) "outside the window by now, so it is read by its posting")
+        (is (= "КАЗАНЬ_РФЦ_НОВЫЙ_ВОЗВРАТЫ" (place)))
+        (is (sync/places-read? ctx c))
+        (is (= [] (sync! 3)) "and only once")))))
 
 
 (deftest only-an-absent-or-undecryptable-key-rejects-the-credentials

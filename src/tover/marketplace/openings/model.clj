@@ -3,7 +3,10 @@
   (`openings.calculation`) becomes ordinary pending openings, one per item with a line per Ozon cluster, saved by the
   connector; a member accepts them. It happens once per connection: later loads change nothing, and what a member
   deleted stays deleted. A calculation made under earlier rules (`rules`) is made again once, from its own start and
-  snapshot; that changes only pending openings no member touched.
+  snapshot; that changes only pending openings no member touched, and waits until the returns name their places.
+
+  A cluster's surplus that returns without a stated place explain (`calculation/covers`) is no opening stock: beside
+  the opening, the connector saves a pending Transfer of each such return from the returns warehouse.
 
   Stores of one workspace share a cluster's warehouse, where an item has one opening: a later store adds its part to
   the opening an earlier one proposed, as an amendment once that is accepted. Every store's calculation is kept
@@ -47,8 +50,10 @@
 
 
 (def rules
-  "The version of the calculation's rules. 2 (board, 2026-12-17): Ozon's returns place, disputed supplies, no zero lines."
-  2)
+  "The version of the calculation's rules. 2 (board, 2026-12-17): Ozon's returns place, disputed supplies, no zero lines.
+  3 (board, 2026-12-17): returns count where they arrived, an undated cancelled order that came back is a move, and
+  returns without a place cover surpluses."
+  3)
 
 
 (def OpeningStock
@@ -203,8 +208,9 @@
   correction, and `:other?` history that no store's calculation covers."
   {:malli/schema [:=> [:cat :map :string] :map]}
   [{:keys [history entries stocks]} connection-id]
-  (let [covered? (fn [record-id] (and (provenance/import-entry-id? record-id)
-                                      (some #(.startsWith ^String (provenance/import-source record-id) (str % ":")) (conj (keys stocks) connection-id))))
+  (let [covered? (fn [record-id] (or (provenance/return-cover-id? record-id)
+                                     (and (provenance/import-entry-id? record-id)
+                                          (some #(.startsWith ^String (provenance/import-source record-id) (str % ":")) (conj (keys stocks) connection-id)))))
         found    (reduce (fn [found [{:keys [kind record-id] :as record} line]]
                            (update found (pair line) merge
                                    (cond (= "opening" kind) {:accepted record}
@@ -234,12 +240,12 @@
 
 
 (defn- entry-events
-  "The connector saving `entry` with `lines`; `stored` is the pending entry it replaces."
+  "The connector saving `entry`, an opening unless it says otherwise, with `lines`; `stored` is the pending entry it replaces."
   {:malli/schema [:=> [:cat :string [:maybe :map] :map [:sequential :map]] [:vector :map]]}
   [connection-id stored {:keys [entry-id] :as entry} lines]
   (into [{:type ::entries/shared-inventory-entry-saved
-          :data (merge (into {} (remove (comp nil? val)) entry)
-                       {:kind "opening" :status "pending" :revision (inc (:revision stored 0)) :saved-by (sync/connector-actor connection-id)})}]
+          :data (merge {:kind "opening"} (into {} (remove (comp nil? val)) entry)
+                       {:status "pending" :revision (inc (:revision stored 0)) :saved-by (sync/connector-actor connection-id)})}]
         (entries/line-events entry-id (vec (:lines stored)) (vec lines))))
 
 
@@ -320,6 +326,22 @@
           (:lines item)))
 
 
+(defn- cover-events
+  "The pending Transfers of the returns that cover the items' surpluses, each a second after its receipt."
+  {:malli/schema [:=> [:cat :map :string [:sequential :map]] [:vector :map]]}
+  [facts connection-id items]
+  (into [] cat
+        (for [{:keys [item line covers]} items {:keys [source place quantity occurred-at]} covers
+              :let [id (provenance/return-cover-id connection-id item source place)
+                    from (proposals/warehouse facts (provenance/returns-place connection-id))
+                    to (proposals/warehouse facts place)]]
+          (entry-events connection-id nil {:entry-id          id :kind "transfer"
+                                           :occurred-at       (.plusSeconds (Instant/parse occurred-at) 1)
+                                           :from-warehouse-id (:warehouse-id from) :from-warehouse-name (:warehouse-name from)
+                                           :to-warehouse-id   (:warehouse-id to) :to-warehouse-name     (:warehouse-name to)}
+                        [(assoc line :line-id id :quantity quantity)]))))
+
+
 (defn- known-costs
   "The cost of every item (`openings/costs`) and unmapped listing."
   {:malli/schema [:=> [:cat :map [:sequential :map]] :map]}
@@ -355,17 +377,21 @@
                                 (when (:snapshot-at run) {:snapshot-at (:snapshot-at run)}) more)})]
     (if (seq missing)
       [(result "access missing" {})]
-      (let [{:keys [items counted]} (calculation/calculate (assoc facts :operations (with-members-values facts (vec (keys (:operations facts))))) {:start start :snapshot-run (:run-id run) :snapshot-at (:snapshot-at run) :figures figures})
+      (let [standing                (index facts connection-id)
+            {:keys [items counted]} (calculation/calculate (assoc facts :operations (with-members-values facts (vec (keys (:operations facts)))))
+                                                           {:start  start :snapshot-run (:run-id run) :snapshot-at (:snapshot-at run) :figures figures
+                                                            ;; Where an opening may not be proposed, its stock is not Tover's to explain.
+                                                            :cover? (fn [{:keys [line]} place] (some? (target facts standing (merge line (proposals/warehouse facts place)))))})
             facts                   (assoc facts :costs (known-costs facts items))
-            standing                (index facts connection-id)
             placed                  (mapv #(placed facts connection-id standing %) items)
             own (for [{:keys [item parts]} placed :let [lines (filter (comp #{:own} :to) parts)] :when (seq lines)]
                   (entry-events connection-id nil {:entry-id    (provenance/opening-entry-id connection-id (:item item))
                                                    :occurred-at (Instant/parse start)}
                                 (map :line lines)))]
-        (-> [(result (if (some (comp seq :parts) placed) "proposed" "nothing to propose") {:counted (observations/write-json counted)})]
+        (-> [(result (if (or (some (comp seq :parts) placed) (some (comp seq :covers) items)) "proposed" "nothing to propose") {:counted (observations/write-json counted)})]
             (into (map #(item-event connection-id (:item %) 1 now)) placed)
             (into cat own)
+            (into (cover-events facts connection-id items))
             (into (addition-events facts connection-id (remove (comp #{:own} :to) (mapcat :parts placed)))))))))
 
 
@@ -451,14 +477,20 @@
 
 (defn renewal-events
   "Board `Propose Ozon Opening Stock` § one-time recalculation: the stored calculation made again by the current rules,
-  from its own start, snapshot and stated stock, at `now`. Accepted, edited and deleted openings stay."
+  from its own start, snapshot and stated stock, at `now`. Accepted, edited and deleted openings stay, and returns
+  cover nothing of their items."
   {:malli/schema [:=> [:cat :map :string inst?] [:vector :map]]}
-  [{:keys [stocks items operations] :as facts} connection-id now]
+  [{:keys [stocks items operations entries] :as facts} connection-id now]
   (let [{:keys [start snapshot-run snapshot-at]} (get stocks connection-id)
         own (into {} (comp (filter #(= connection-id (:connection-id %))) (map (juxt :item identity))) (vals items))
+        standing (index facts connection-id)
+        untouched (into #{} (comp (filter #(and (not (:amends %)) (not (edited? facts %)))) (map :entry-id)) entries)
+        cover? (fn [{:keys [item line]} place]
+                 (and (every? (comp untouched proposed-in) (keep :line-id (:lines (get own item))))
+                      (some? (target facts standing (merge line (proposals/warehouse facts place))))))
         facts (assoc facts :own-items (set (keys own)) :pending-only true
                      :operations (with-members-values facts (vec (keys operations))))
-        calculated (calculation/calculate facts {:start start :snapshot-run snapshot-run :snapshot-at snapshot-at :stored (sort-by :item (vals own))})
+        calculated (calculation/calculate facts {:start start :snapshot-run snapshot-run :snapshot-at snapshot-at :stored (sort-by :item (vals own)) :cover? cover?})
         facts (assoc facts :costs (known-costs facts (:items calculated)))
         plain #(observations/write-json (dissoc % :connection-id :revision))
         renewed (for [{:keys [item] :as after} (:items calculated)
@@ -469,9 +501,10 @@
                             lines (into (mapv #(cond-> % (proposed (:place %)) (assoc :line-id (proposed (:place %)))) (:lines after))
                                         (for [[place id] proposed :when (not (places place))] (assoc (calculation/line place {}) :line-id id)))]]
                   [before (recalculated-item facts connection-id [before (assoc after :lines lines)])])]
-    (into [{:type ::ozon-opening-stock-recalculated
-            :data {:connection-id connection-id :recalculated-at (str now) :counted (observations/write-json (:counted calculated)) :rules rules
-                   :state         (if (some :line-id (mapcat (comp :lines :item second) renewed)) "proposed" "nothing to propose")}}]
+    (into (into [{:type ::ozon-opening-stock-recalculated
+                  :data {:connection-id connection-id :recalculated-at (str now) :counted (observations/write-json (:counted calculated)) :rules rules
+                         :state         (if (or (some :line-id (mapcat (comp :lines :item second) renewed)) (some (comp seq :covers) (:items calculated))) "proposed" "nothing to propose")}}]
+                (cover-events facts connection-id (:items calculated)))
           (mapcat (fn [[before {:keys [item events]}]]
                     (cond->> events (not= (plain before) (plain item)) (into [(item-event connection-id item (inc (:revision before 0)) now)]))))
           renewed)))
@@ -608,7 +641,8 @@
       (let [stock (get (sync/load-rows context ::opening-stocks [connection-id]) connection-id)]
         (cond
           (nil? stock) [(item ::propose-ozon-opening-stock {})]
-          (outdated? stock) [(item ::propose-ozon-opening-stock {:rules rules})]
+          ;; Under the newer rules a return counts where it arrived: wait until the stored ones say where.
+          (outdated? stock) (if (sync/places-read? context connection-id) [(item ::propose-ozon-opening-stock {:rules rules})] [])
           :else (mapv #(item ::recalculate-ozon-opening-stock %) (recalculations context connection-id)))))))
 
 

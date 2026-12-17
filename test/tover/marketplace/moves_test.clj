@@ -246,6 +246,22 @@
               (is (= {:run-id "D1" :observed-at (day 21)} (:last-agreeing red))))))))))
 
 
+(deftest a-pending-covering-move-is-undecided
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx pass! differences]} (setup! repo)
+            id (provenance/return-cover-id c "red" (str c ":return:R1") (str c ":ozon-cluster:7"))]
+        (pass! "D1" (day 21) equal)
+        (pass! "D2" (day 22) moved-5)
+        (is (= "moved" (:state (item (differences) "red"))))
+        (seed-all! ctx (into [[:tover.inventory.entries.model/shared-inventory-entry-saved
+                               {:entry-id          id       :kind            "transfer" :status "pending" :revision 1 :saved-by (sync/connector-actor c) :occurred-at (java.time.Instant/parse "2026-11-12T10:00:01Z")
+                                :from-warehouse-id "ozon-8" :to-warehouse-id "ozon-7"}]]
+                             (map (juxt :type :data))
+                             (entries/line-events id [] [{:line-id id :stock-item-id "red" :quantity 1}])))
+        (is (= "waiting for operations" (:state (item (differences) "red"))))))))
+
+
 (deftest undecided-operation
   (support/with-store
     (fn [repo _]

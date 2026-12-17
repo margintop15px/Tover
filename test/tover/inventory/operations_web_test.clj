@@ -659,6 +659,13 @@
         "units that came back")))
 
 
+(deftest a-covering-move-says-why-it-is-proposed
+  (let [cover (assoc move-transfer :entry-id "returned:c|tee-m|:return:R1|:ozon-cluster:7")
+        cell  (cell-at (connected {:preview? true :pending [cover]}) (str (:entry-id cover) "|1") "source")]
+    (is (= "Ozon · Shop" (:value cell)))
+    (is (= "Ozon did not say where it keeps this return. The cluster held more than the operations explain, so the return is taken to be there." (:title cell)))))
+
+
 (deftest no-view-tabs
   (testing "Marketplace 7 · one Operations page: connections add no marketplace views"
     (let [html (chassis/html (:html (operations/page {:model nil :connections sources})))]

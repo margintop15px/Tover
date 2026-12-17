@@ -30,8 +30,8 @@
 (def adapter-version
   "Translation version recorded with every observation. A changed reading ships as a new version, under which
   every operation is observed again once. ozon-3: a supply line's quantity is the acts' fact quantity. ozon-4: a
-  supply goes to its cluster (`macrolocal_cluster_id`)."
-  "ozon-4")
+  supply goes to its cluster (`macrolocal_cluster_id`). ozon-5: a return Ozon received names its place."
+  "ozon-5")
 
 
 (def allowlist
@@ -622,19 +622,23 @@
 
 
 (defn fbo-fbs-return
-  "`/v1/returns/list` row. `final_moment` is the receipt, by Ozon or the seller as the status says. The place
-  (pickup point, returns centre or blank) is never a warehouse, so the receiving warehouse is always missing."
+  "`/v1/returns/list` row. `final_moment` is the receipt, by Ozon or the seller as the status says. An FBO return Ozon
+  received keeps the name of its place (a returns warehouse, a pickup point or blank), never the address. It is no
+  listed warehouse, its ids are others, so the receiving warehouse is always missing: the proposal finds it by name."
   {:malli/schema [:=> [:cat :map] :map]}
   [row]
   (let [moment  (instant (get-in row ["logistic" "final_moment"]))
         posting (text (get row "posting_number"))
-        schema  (#{"fbo" "fbs"} (return-schema row))]
+        schema  (#{"fbo" "fbs"} (return-schema row))
+        status  (or (text (get-in row ["visual" "status" "sys_name"])) "unknown")
+        place   (when (and (= "fbo" schema) (= "returnedtoozon" (str/lower-case status))) (text (get-in row ["place" "name"])))]
     (operation (cond-> {:operation-kind "return" :source-id (required (text (get row "id")))
-                        :status         (or (text (get-in row ["visual" "status" "sys_name"])) "unknown")
+                        :status         status
                         :compensated    (compensated? row)
                         :lines          (lines [(get row "product")] nil)}
                  moment (assoc :occurred-at moment)
                  schema (assoc :return-schema schema)
+                 place (assoc :return-place place)
                  posting (assoc :refetch-key posting)
                  (and schema posting) (assoc :related-operation (str schema "-posting:" posting))))))
 
@@ -748,6 +752,8 @@
    ;; () -> the set of order ids of the stored supplies; (refetch ids) -> the last stated facts of those supplies.
    [:known-orders {:optional true} [:fn fn?]]
    [:stored-supplies {:optional true} [:fn fn?]]
+   ;; () -> refetch keys of the stored FBO returns an earlier adapter version read.
+   [:stale-returns {:optional true} [:fn fn?]]
    [:window {:optional true} [:map [:from :string] [:to :string]]]
    [:refetch-ids {:optional true} [:sequential :string]]
    [:skus {:optional true} [:fn fn?]]
@@ -1074,12 +1080,12 @@
   (into [] (comp (remove #(= "fbp" (return-schema %))) (map fbo-fbs-return)) rows))
 
 
-(defmethod step "returns" [_ env {:keys [refetch-ids] :as context} state]
-  ;; The list has no detail call: known non-terminal returns are read again by posting number (their
-  ;; refetch key), 50 postings per request, before the window is listed.
+(defmethod step "returns" [_ env {:keys [refetch-ids stale-returns] :as context} state]
+  ;; The list has no detail call: known non-terminal returns, and those an earlier adapter version read, are read again
+  ;; by posting number (their refetch key), 50 postings per request, before the window is listed.
   ;; ponytail: `posting_numbers` filter per the Ozon reference; confirm with a live check.
   (let [{:keys [from to]}         (window context)
-        state (if (seq state) state {:pending (vec refetch-ids)})
+        state (if (seq state) state {:pending (vec (distinct (concat refetch-ids (when stale-returns (stale-returns)))))})
         {:keys [pending last-id]} state]
     (if (seq pending)
       (let [[batch more]              (split-at 50 pending)

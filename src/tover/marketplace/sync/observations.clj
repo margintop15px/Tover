@@ -109,6 +109,7 @@
    [:from-warehouse {:optional true} Warehouse]
    [:to-warehouse {:optional true} Warehouse]
    [:return-schema {:optional true} [:enum "fbo" "fbs"]]
+   [:return-place {:optional true} :string]
    [:compensated {:optional true} :boolean]
    [:disposed {:optional true} :boolean]
    [:complete {:optional true} :boolean]
@@ -237,6 +238,14 @@
                   (assoc o :occurred-at at :missing missing :complete (empty? missing))))))))
 
 
+(defn- with-place
+  "The return with the place last stated, from the stored row like the handover time: Ozon may stop stating it."
+  {:malli/schema [:=> [:cat [:maybe :map] :map] :map]}
+  [row {:keys [operation-kind return-place] :as observation}]
+  (let [place (or return-place (:return-place row))]
+    (cond-> observation (and place (= "return" operation-kind)) (assoc :return-place place))))
+
+
 (defn entity-id
   "Source identity within the connection; names and articles are never identity."
   {:malli/schema [:=> [:cat :string :map] :string]}
@@ -345,7 +354,7 @@
   "What a source operation row stores of a resolved operation observation, beside its identity and revision."
   {:malli/schema [:=> [:cat :string :map] :map]}
   [connection-id observation]
-  (cond-> (select-keys observation [:status :terminal :complete :occurred-at :planned-at
+  (cond-> (select-keys observation [:return-place :status :terminal :complete :occurred-at :planned-at
                                     :provider-updated-at :from-warehouse :to-warehouse
                                     :handed-over-at :refetch-key :return-schema :compensated :disposed])
     true (assoc :kind (:operation-kind observation)
@@ -356,12 +365,12 @@
 
 (defn revision-operation
   "The source operation `row` as its earlier `revision` (a `::sync/source-revisions` row of it) stated it: the
-  stored facts read back as `observe` stores them, warehouses resolved against `rows` and with the handover time
-  `row` keeps. Board 45 slice 7 compares an accepted revision with a newer one."
+  stored facts read back as `observe` stores them, warehouses resolved against `rows` and with the handover time and the
+  place of a return that `row` keeps: learning the place later is no change of the source. Board 45 slice 7 compares an accepted revision with a newer one."
   {:malli/schema [:=> [:cat [:map-of :string :map] :string :map :map] :map]}
   [rows connection-id row revision]
   (let [stated      (assoc (read-json (:facts revision)) :kind "operation")
-        observation (with-handover row (resolved rows connection-id stated))]
+        observation (with-place row (with-handover row (resolved rows connection-id stated)))]
     (merge (select-keys row [:source-operation-id :entity-id :connection-id :source-id])
            (select-keys revision [:revision :payload-hash :adapter-version :facts :observed-at :source-revision-id])
            (operation-fields connection-id observation))))
@@ -384,7 +393,7 @@
         stated      (cond-> (map-warehouses #(select-keys % [:type :id]) observation)
                       (and (#{"fbo" "ozon-cluster"} (:warehouse-type observation)) (nil? (:name observation)) (:name row))
                       (assoc :name (:name row)))
-        observation (cond->> (resolved rows connection-id stated) (= "operation" kind) (with-handover row))]
+        observation (cond->> (resolved rows connection-id stated) (= "operation" kind) (with-handover row) (= "operation" kind) (with-place row))]
     (case kind
       "stock"
       (if-not row

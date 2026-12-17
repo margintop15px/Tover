@@ -44,7 +44,7 @@
   {:malli/schema [:=> [:cat :map :map] [:maybe [:enum "no effect" "set aside"]]]}
   [facts operation]
   (cond
-    (or (proposals/before-start? facts operation) (and (nil? (proposals/entry-kind operation)) (:terminal operation))) "no effect"
+    (or (proposals/before-start? facts operation) (and (nil? (proposals/entry-kind (proposals/effective facts operation))) (:terminal operation))) "no effect"
     (set-aside? facts (:source-operation-id operation)) "set aside"
     :else nil))
 

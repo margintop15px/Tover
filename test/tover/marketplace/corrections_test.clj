@@ -282,6 +282,26 @@
               (is (= 11 (balance "red" "home"))))))))))
 
 
+(deftest an-accepted-return-of-an-undated-cancelled-order-stays-a-return
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! corrections! pending]} (setup! repo)
+            return (str c ":return:R2")
+            id (provenance/import-entry-id return)
+            returned (partial return-of :return-schema "fbo" :related-operation "fbo-posting:F1")]
+        (observe! (returned))
+        (intake!)
+        (is (= "customer-return" (:kind (pending id))))
+        (accept-all! ctx "acc-r" [[id 1]])
+        (testing "its order, observed later, has no handover time: the record stays"
+          (observe! (posting :operation-kind "fbo-posting" :source-id "F1" :status "cancelled" :occurred-at nil :from-warehouse {:type "fbo" :id "7"}))
+          (is (= 0 (corrections!))))
+        (testing "a new quantity amends it as a return"
+          (observe! (returned :lines [{:line-key "1" :identifiers [{:type "sku" :value "100"}] :quantity "2"}]))
+          (is (= 1 (corrections!)))
+          (is (= ["customer-return" nil [2]] ((juxt :kind :cancel quantities) (pending (correction-id return))))))))))
+
+
 (deftest cancelled-after-handover-proposes-nothing
   (support/with-store
     (fn [repo _]

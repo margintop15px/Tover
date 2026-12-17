@@ -155,28 +155,30 @@
   {:malli/schema [:=> [:cat :map :map [:maybe :map]] :map]}
   [context shared {:keys [source-operation-id connection-id] :as operation}]
   (let [acceptance (when operation (get (sync/load-rows context ::provenance/source-acceptances [source-operation-id]) source-operation-id))
-        record-id  (:record-id acceptance)
-        row        (when record-id (get (sync/load-rows context ::provenance/source-corrections [record-id]) record-id))
-        latest     (when record-id (entries/latest-revision (:history shared) (acceptance/record-revision-id record-id 1)))
-        reflected  (when acceptance (or (:accepted-revision row) (provenance/reflected-revision acceptance)))
-        at         (fn [revision]
-                     (if (= revision (:revision operation))
-                       operation
-                       (let [id (str source-operation-id "#" revision)]
-                         (some->> (get (sync/load-rows context ::sync/source-revisions [id]) id)
-                                  (observations/revision-operation (:external-warehouses shared) connection-id operation)))))
-        accepted   (when reflected (at reflected))
+        record-id (:record-id acceptance)
+        row (when record-id (get (sync/load-rows context ::provenance/source-corrections [record-id]) record-id))
+        latest (when record-id (entries/latest-revision (:history shared) (acceptance/record-revision-id record-id 1)))
+        reflected (when acceptance (or (:accepted-revision row) (provenance/reflected-revision acceptance)))
+        at (fn [revision]
+             (if (= revision (:revision operation))
+               operation
+               (let [id (str source-operation-id "#" revision)]
+                 (some->> (get (sync/load-rows context ::sync/source-revisions [id]) id)
+                          (observations/revision-operation (:external-warehouses shared) connection-id operation)))))
+        accepted (when reflected (at reflected))
         desired-id (when latest (provenance/correction-entry-id source-operation-id (:revision latest)))
-        desired    (stored context desired-id)
+        desired (stored context desired-id)
         ;; A member's discard (a withdrawal clears the row's kind) of the proposal at the record's latest revision.
-        discarded  (when (and (:kind row) (= desired-id (:entry-id row)) (= "discarded" (get-in desired [:entry :status])))
-                     (at (provenance/reflected-revision row)))
-        related    (sync/load-rows context ::sync/source-operations
-                                   (vec (distinct (keep :related-operation [operation accepted discarded]))))
-        resolving  (-> (select-keys shared [:products :currency :external-warehouses])
-                       (assoc :mappings (merge (:mappings shared) (when acceptance (accepted-mappings context acceptance)))
-                              :warehouse-mappings (warehouses-at shared (instant (:accepted-at acceptance)))
-                              :operations related))]
+        discarded (when (and (:kind row) (= desired-id (:entry-id row)) (= "discarded" (get-in desired [:entry :status])))
+                    (at (provenance/reflected-revision row)))
+        related (sync/load-rows context ::sync/source-operations
+                                (vec (distinct (keep :related-operation [operation accepted discarded]))))
+        ;; An amendment keeps its record's kind, so a return accepted as one stays one.
+        [operation accepted discarded] (map #(cond-> % (and % (= "customer-return" (:kind latest))) (assoc :customer-return true)) [operation accepted discarded])
+        resolving (-> (select-keys shared [:products :currency :external-warehouses])
+                      (assoc :mappings (merge (:mappings shared) (when acceptance (accepted-mappings context acceptance)))
+                             :warehouse-mappings (warehouses-at shared (instant (:accepted-at acceptance)))
+                             :operations related))]
     {:operation         operation
      :connection        (:connection shared)
      :acceptance        acceptance
@@ -184,10 +186,10 @@
      :latest            latest
      :accepted-proposal (when accepted (proposals/proposal resolving accepted))
      :new-proposal      (when operation (proposals/proposal resolving operation))
-     :withdrawn?        (boolean (and operation (nil? (proposals/entry-kind operation))))
+     :withdrawn?        (boolean (and operation (nil? (proposals/entry-kind (proposals/effective resolving operation)))))
      :accepted-missing? (boolean (and reflected (nil? accepted)))
      :discarded         (when discarded
-                          {:proposal (proposals/proposal resolving discarded) :withdrawn? (nil? (proposals/entry-kind discarded))})
+                          {:proposal (proposals/proposal resolving discarded) :withdrawn? (nil? (proposals/entry-kind (proposals/effective resolving discarded)))})
      :desired-id        desired-id
      :desired           desired
      :previous          (when (and (:entry-id row) (not= desired-id (:entry-id row))) (stored context (:entry-id row)))}))

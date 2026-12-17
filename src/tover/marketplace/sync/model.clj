@@ -167,6 +167,8 @@
                  [:related-operation {:optional true} :string] [:lines Text]
                  [:from-warehouse {:optional true} :string] [:to-warehouse {:optional true} :string]
                  [:handed-over-at {:optional true} At] [:refetch-key {:optional true} :string] [:return-schema {:optional true} [:enum "fbo" "fbs"]]
+                 ;; The name of the place where Ozon received an FBO return, as last stated.
+                 [:return-place {:optional true} :string]
                  [:compensated {:optional true} :boolean] [:disposed {:optional true} :boolean]
                  [:complete :boolean] [:missing {:optional true} Text]])))
 
@@ -189,9 +191,10 @@
 
 (def StockPass
   "A finished traversal of one domain by one run. `asked`, JSON source ids of the listings a stock-by-warehouse
-  pass speaks for: one of them without a row has 0."
+  pass speaks for: one of them without a row has 0. `adapter-version` read its last batch."
   [:map
-   [:pass-id Ref] [:run-id Ref] [:connection-id Ref] [:domain Domain] [:traversed-at At] [:asked {:optional true} Text]])
+   [:pass-id Ref] [:run-id Ref] [:connection-id Ref] [:domain Domain] [:traversed-at At] [:asked {:optional true} Text]
+   [:adapter-version {:optional true} :string]])
 
 
 (def SourceRevision
@@ -218,7 +221,8 @@
 
 (defevent source-domain-traversed
   {:schema [:map [:run-id Ref] [:connection-id Ref] [:domain Domain] [:covered-until At] [:traversed-at At]
-            [:position-id Ref] [:finished-domains :string] [:first-covered-at At] [:pass-id Ref] [:asked {:optional true} Text]]})
+            [:position-id Ref] [:finished-domains :string] [:first-covered-at At] [:pass-id Ref] [:asked {:optional true} Text]
+            [:adapter-version {:optional true} :string]]})
 
 
 (defevent source-domain-unavailable
@@ -320,7 +324,7 @@
    :events {::source-operation-observed {:set (into observed-fields [:kind :status :terminal :occurred-at :planned-at
                                                                      :provider-updated-at :related-operation :lines
                                                                      :from-warehouse :to-warehouse :complete :missing
-                                                                     :handed-over-at :refetch-key :return-schema :compensated :disposed])}
+                                                                     :handed-over-at :refetch-key :return-schema :return-place :compensated :disposed])}
             ::source-operation-seen     {:set [:last-observed-at]}}})
 
 
@@ -341,7 +345,7 @@
 
 (defmodel stock-passes
   {:id     :pass-id :store :catalogue :schema StockPass :policy ::records/workspace-member
-   :events {::source-domain-traversed {:create [:run-id :connection-id :domain :traversed-at :asked]}}})
+   :events {::source-domain-traversed {:create [:run-id :connection-id :domain :traversed-at :asked :adapter-version]}}})
 
 
 (defmodel source-revisions
@@ -757,11 +761,11 @@
                  (into (observations/expired-bindings domain (merge pass-rows (select-keys rows (keys pass-rows))) (:started-at run)))
                  domain-finished
                  (conj {:type ::source-domain-traversed
-                        :data (cond-> {:run-id           run-id :connection-id connection-id :domain domain :covered-until covered
-                                       :traversed-at     at :position-id       (position-id connection-id domain)
+                        :data (cond-> {:run-id           run-id :connection-id                    connection-id   :domain domain :covered-until covered
+                                       :traversed-at     at :position-id (position-id connection-id domain)
                                        :finished-domains (encode (conj finished domain))
                                        :first-covered-at (or (:first-covered-at position) (window-start run domain) (:started-at run))
-                                       :pass-id          (str run-id "/" domain)}
+                                       :pass-id          (str run-id "/" domain) :adapter-version adapter-version}
                                 (= "stock-by-warehouse" domain)
                                 (assoc :asked (observations/write-json
                                                 (spoken-for (or pass-rows {}) (into (set named) (keep (comp :external-product-id :data)) events)))))})
@@ -1140,7 +1144,7 @@
    [:products [:fn fn?]]
    ;; () -> SKUs the connection's stored operations name.
    [:operation-skus {:optional true} [:fn fn?]]
-   [:known-orders {:optional true} [:fn fn?]] [:stored-supplies {:optional true} [:fn fn?]]
+   [:known-orders {:optional true} [:fn fn?]] [:stored-supplies {:optional true} [:fn fn?]] [:stale-returns {:optional true} [:fn fn?]]
    ;; Stored figures, by id, that observations of the run may add to.
    [:figures {:optional true} [:fn fn?]]
    ;; When the run finished reading stock by warehouse.
@@ -1163,8 +1167,8 @@
   "What a domain step may know: the run's window, refetch ids and lookups over the connection's records."
   {:malli/schema [:=> [:cat :map [:maybe :map] FetchItem] ozon/Context]}
   [run {:keys [domain covered-until first-covered-at refetch-ids]}
-   {:keys [products known-orders stored-supplies operation-skus stock-read-at]
-    :or   {known-orders (constantly #{}) stored-supplies (constantly []) operation-skus (constantly #{})}}]
+   {:keys [products known-orders stored-supplies stale-returns operation-skus stock-read-at]
+    :or   {stale-returns (constantly []) known-orders (constantly #{}) stored-supplies (constantly []) operation-skus (constantly #{})}}]
   (let [from     (window-start run domain)
         products (lookup products)
         listings (delay (vals (products)))
@@ -1181,7 +1185,8 @@
              :sku->product    (fn [] (into {} (for [p @listings, sku (skus p)] [sku (:source-id p)])))
              :sku->products   (fn [] (sku->products @listings))
              :known-orders    (lookup known-orders)
-             :stored-supplies (lookup stored-supplies)}
+             :stored-supplies (lookup stored-supplies)
+             :stale-returns   (lookup stale-returns)}
       from (assoc :window {:from from :to (window-end run stock-read-at)})
       covered-until (assoc :settled-before (str (.minus ^Instant (instant covered-until) ^Duration ozon/overlap)))
       (and first-covered-at (seq refetch)) (assoc :reread-from first-covered-at))))
@@ -1327,6 +1332,27 @@
     (into #{} (comp (map order) (remove stale)) stored)))
 
 
+(defn- stale-returns
+  "Refetch keys of a connection's stored FBO returns whose last revision an earlier adapter version read. A finished one
+  is never listed again, so it is read by its posting."
+  {:malli/schema [:=> [:cat :map :string] [:vector :string]]}
+  [context connection-id]
+  (let [returns {:connection-id connection-id :kind "return" :return-schema "fbo"}]
+    (into [] (comp (remove #{ozon/adapter-version})
+                   (mapcat #(values-where context ::source-operations :refetch-key (assoc returns :adapter-version %)))
+                   (distinct))
+          (sort (values-where context ::source-operations :adapter-version returns)))))
+
+
+(defn places-read?
+  "Whether the connection's stored returns name their places: none was read by an earlier adapter version, or a whole
+  pass of the returns ended since. A return Ozon no longer lists keeps its old revision."
+  {:malli/schema [:=> [:cat :map :string] :boolean]}
+  [context connection-id]
+  (or (empty? (stale-returns context connection-id))
+      (boolean (seq (values-where context ::stock-passes :pass-id {:connection-id connection-id :domain "returns" :adapter-version ozon/adapter-version})))))
+
+
 (defn- stored-supplies
   "The last stated facts of a connection's supplies by refetch key."
   {:malli/schema [:=> [:cat :map :string [:sequential :string]] [:sequential :map]]}
@@ -1365,6 +1391,7 @@
        :attempts        (:attempts marketplace)
        :verify          (:verify marketplace)
        :known-orders    #(known-orders context (:connection-id connection))
+       :stale-returns   #(stale-returns context (:connection-id connection))
        :operation-skus  #(operation-skus context (:connection-id connection))
        :stored-supplies #(stored-supplies context (:connection-id connection) %)
        :figures         #(load-rows context ::source-stock (stock-ids (:connection-id connection) (:run-id run) %))
