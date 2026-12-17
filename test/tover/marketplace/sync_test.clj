@@ -770,6 +770,17 @@
   "2026-11-26T10:00:00Z")
 
 
+(deftest a-supply-keeps-the-time-first-stated
+  (let [supply (fn [status at counted]
+                 (ozon/supply {"order_id" 5 "state_updated_date" at} {"supply_id" 51 "state" status "storage_warehouse" {"warehouse_id" 2}}
+                              [{"sku" 100 "quantity" 96}]
+                              [{"act_id" 1 "type" "ACCEPTANCE" "items" [{"sku_info" {"sku" 100} "declared_quantity" 96 "fact_quantity" counted}]}]))
+        row    (after-revision (supply "REPORT_REJECTED" "2026-12-02T08:00:00Z" 92) (supply "COMPLETED" "2026-12-09T08:00:00Z" 96))]
+    (is (= [2 "COMPLETED" "2026-12-02T08:00:00Z"] ((juxt :revision :status :occurred-at) row)))
+    (is (= "96" (:quantity (first (observations/read-json (:lines row))))))
+    (is (= "2026-12-09T08:00:00Z" (:occurred-at (after-revision (supply "IN_TRANSIT" "2026-12-02T08:00:00Z" 0) (supply "COMPLETED" "2026-12-09T08:00:00Z" 96)))))))
+
+
 (deftest handover-survives-cancellation
   (let [handed    (posting-in "delivering" moment)
         cancelled (posting-in "cancelled" nil)

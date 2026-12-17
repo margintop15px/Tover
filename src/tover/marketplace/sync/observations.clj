@@ -29,7 +29,8 @@
 
 
 (def WarehouseType
-  [:enum "fbo" "fbs" "rfbs" "supply-origin" "ozon-cluster"])
+  "`ozon-returns` is never observed: the place Tover keeps units in that Ozon took back (`provenance/returns-place`)."
+  [:enum "fbo" "fbs" "rfbs" "supply-origin" "ozon-cluster" "ozon-returns"])
 
 
 (def Warehouse
@@ -221,12 +222,15 @@
 
 (defn- with-handover
   "The posting with the handover time last observed. A cancelled revision that states none takes it as its own:
-  it comes from the stored row, so it is no part of the payload hash."
+  it comes from the stored row, so it is no part of the payload hash. A supply keeps the time first stated the same
+  way: its order's later changes, such as a settled dispute, do not move it."
   {:malli/schema [:=> [:cat [:maybe :map] :map] :map]}
   [row {:keys [operation-kind status occurred-at missing] :as observation}]
   (let [at (or occurred-at (:handed-over-at row))]
-    (if-not (and at (#{"fbs-posting" "fbo-posting"} operation-kind))
-      observation
+    (cond
+      (and (= "supply" operation-kind) occurred-at (:occurred-at row)) (assoc observation :occurred-at (:occurred-at row))
+      (not (and at (#{"fbs-posting" "fbo-posting"} operation-kind))) observation
+      :else
       (cond-> (assoc observation :handed-over-at at)
         (and (nil? occurred-at) (cancelled? status))
         (as-> o (let [missing (vec (remove #{"actual time"} missing))]

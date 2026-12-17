@@ -168,4 +168,8 @@
     (is (not (provenance/sharing? (cluster "a" "4007") (cluster "b" "4039"))))
     (is (not (provenance/sharing? member (assoc member :external-warehouse-id "b:fbo:2"))) "two single warehouses")
     (is (not (provenance/sharing? {:external-warehouse-id "a:fbs:1" :warehouse-type "fbs"} (cluster "b" "4007"))))
-    (is (not (provenance/sharing? nil nil)))))
+    (is (not (provenance/sharing? nil nil))))
+  (testing "the returns warehouse is one place too"
+    (let [returns (fn [store] {:external-warehouse-id (provenance/returns-place store) :connection-id store :warehouse-type "ozon-returns"})]
+      (is (provenance/sharing? (returns "a") (returns "b")))
+      (is (not (provenance/sharing? (returns "a") {:external-warehouse-id "a:ozon-cluster:4007" :warehouse-type "ozon-cluster"}))))))

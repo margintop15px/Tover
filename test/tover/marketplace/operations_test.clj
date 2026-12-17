@@ -402,10 +402,10 @@
                                :return-schema "fbo" :status "ReturnedToOzon" :occurred-at "2026-11-12T09:00:00Z" :from-warehouse nil
                                :related-operation sale :lines (lines "100" "1")))
           (is (= 1 (intake!)) "the accepted sale is not proposed again")
-          (testing "then a pending Customer return is prefilled with W and waits for a member"
+          (testing "then a pending Customer return to the returns warehouse waits for a member"
             (let [entry (pending (provenance/import-entry-id return))]
               (is (= "customer-return" (:kind entry)))
-              (is (= ["ozon-7"] (map :warehouse-id (:lines entry)))))))))))
+              (is (= ["Ozon · Возвраты"] (map :warehouse-name (:lines entry)))))))))))
 
 
 ;; Propose Imported Operation · rules and rejections
@@ -848,11 +848,14 @@
         (seed! ctx ::sync/external-warehouse-observed (external-warehouse store "fbo" "ХОРУГВИНО_РФЦ"))
         (observe! (operation "P1" 1 :from-warehouse store))
         (is (= 1 (intake!)))
-        (is (= [nil] (map :warehouse-name (:lines (pending id)))) "no cluster lists it yet")
+        (is (= ["Ozon · Возвраты"] (map :warehouse-name (:lines (pending id)))) "no cluster lists it yet")
+        (is (= ["ХОРУГВИНО_РФЦ"] (map :place (vals (:lines (runtime/read-model ctx ::operations/pending-import-listings {:entry-ids [id]})))))
+            "the row still says where Ozon sold it from")
         (seed-all! ctx [[::sync/external-warehouse-observed (external-warehouse cluster "ozon-cluster" "Москва, МО и Дальние регионы")]
                         [::sync/external-warehouse-clustered {:external-warehouse-id store :cluster-id cluster}]])
         (is (= 1 (intake!)))
-        (is (= ["Ozon · Москва, МО и Дальние регионы"] (map :warehouse-name (:lines (pending id)))))))))
+        (is (= ["Ozon · Москва, МО и Дальние регионы"] (map :warehouse-name (:lines (pending id)))))
+        (is (= [nil] (map :place (vals (:lines (runtime/read-model ctx ::operations/pending-import-listings {:entry-ids [id]}))))))))))
 
 
 (deftest warehouse-observed-later-renames-the-unedited-entry

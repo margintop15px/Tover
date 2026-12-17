@@ -469,6 +469,43 @@
                         (of-type events :tover.marketplace.warehouses.model/external-warehouse-mapped))))))))))
 
 
+(deftest returns-share-one-warehouse
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx intake!]} (setup! repo)
+            returned              (fn [store id]
+                                    (assoc (dissoc (op "return" id :return-schema "fbo" :status "ReturnedToOzon" :lines (@#'ot/lines "100" "1")) :from-warehouse)
+                                           :connection-id store :source-operation-id (str store ":return:" id) :entity-id (str store ":return:" id)
+                                           :source-revision-id (str store ":return:" id "#1")))
+            id                    (fn [store n] (str store ":return:" n))
+            links                 #(map (juxt (comp :external-warehouse-id :data) (comp :warehouse-id :data))
+                                        (concat (of-type % :tover.marketplace.warehouses.model/external-warehouse-mapped)
+                                                (of-type % :tover.marketplace.warehouses.model/warehouse-mapping-changed)))
+            choose!               (fn [source-id warehouse]
+                                    (let [{:keys [entry-id revision lines] :as entry} (pending-entry ctx source-id)]
+                                      (save! ctx entry-id revision (-> (select-keys entry [:kind])
+                                                                       (assoc :occurred-at "2026-11-12T09:00:00Z"
+                                                                              :lines (mapv #(-> % (dissoc :warehouse-name) (assoc :warehouse-id warehouse)) lines))))))]
+        (ot/connect-store! ctx "c2")
+        (doseq [n ["R1" "R2" "R3"]] (seed! ctx ::sync/source-operation-observed (returned c n)))
+        (intake!)
+        (testing "a return put in a cluster's warehouse by a member links nothing"
+          (choose! (id c "R1") "ozon-7")
+          (is (= [] (links (accept! ctx "acc-1" (id c "R1"))))))
+        (testing "the first one accepted as proposed creates the warehouse"
+          (let [events    (accept! ctx "acc-2" (id c "R2"))
+                warehouse (:warehouse-id (:data (first (of-type events :tover.catalogues.warehouses.model/warehouse-registered))))]
+            (is (= [[(provenance/returns-place c) warehouse]] (links events)))
+            (testing "the next ones of every store go there"
+              (seed! ctx ::sync/source-operation-observed (returned "c2" "R9"))
+              (intake!)
+              (is (= [warehouse warehouse] (map #(:warehouse-id (pending-line ctx %)) [(id c "R3") (id "c2" "R9")])))
+              (is (= [[(provenance/returns-place "c2") warehouse]] (links (accept! ctx "acc-3" (id "c2" "R9"))))))
+            (testing "another choice for one return keeps the link"
+              (choose! (id c "R3") "home")
+              (is (= [] (links (accept! ctx "acc-4" (id c "R3"))))))))))))
+
+
 (deftest listing-name-equals-archived-product
   (support/with-store
     (fn [repo _]

@@ -546,6 +546,11 @@
   #{"delivering" "driver_pickup" "delivered" "client_arbitration" "arbitration" "not_accepted" "sent_by_seller"})
 
 
+(def counted-supply
+  "Supply statuses in which Ozon finished counting: completed, or the seller confirms or disputes the acceptance report."
+  #{"completed" "reports_confirmation_awaiting" "report_rejected"})
+
+
 (defn handed-over?
   "Whether the posting was handed over: its status is after handover or, when cancelled, Ozon says so: by flag for
   FBS, by the handover time for FBO, which states no flag."
@@ -677,7 +682,7 @@
 
 (defn supply
   "One supply of a `/v3/supply-order/get` order with its bundle items and its acts
-  (`/v1/supply-order/act/product/get`). A completed one happened at the order's `state_updated_date`. A counted sum goes to the one bundle line
+  (`/v1/supply-order/act/product/get`). A counted one happened at the order's `state_updated_date`. A counted sum goes to the one bundle line
   of its SKU, to none when several list it; a SKU the bundle does not list adds a line."
   {:malli/schema [:=> [:cat :map :map [:sequential :map] [:sequential :map]] :map]}
   [order {:strs [supply_id state storage_warehouse macrolocal_cluster_id]} bundle-items acts]
@@ -700,8 +705,8 @@
                        (lines stated to))
         order-id (text (or (get order "order_id") (get order "id")))
         status   (or (text state) (text (get order "state")) "unknown")
-        ;; Board 2026-12-02: a completed supply happened when Ozon completed it, the order's last state change.
-        done     (when (= "COMPLETED" status) (instant (get order "state_updated_date")))]
+        ;; Board 2026-12-02: a supply happened when Ozon finished counting it, the order's last state change.
+        done     (when (counted-supply (str/lower-case status)) (instant (get order "state_updated_date")))]
     (operation (cond-> {:operation-kind "supply" :source-id (required (stated-id supply_id))
                         :status         status
                         :lines          rows}

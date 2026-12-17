@@ -61,9 +61,10 @@
 
 
 (defn- external-warehouses
+  "The connection's observed warehouses and its returns place, by id."
   {:malli/schema [:=> [:cat :map :map] [:map-of :string :map]]}
-  [context input]
-  (into {} (map (juxt :external-warehouse-id identity)) (runtime/coeffect ::warehouses/external-warehouses context input)))
+  [context {:keys [connection-id] :as input}]
+  (into {(provenance/returns-place connection-id) (provenance/returns-warehouse connection-id)} (map (juxt :external-warehouse-id identity)) (runtime/coeffect ::warehouses/external-warehouses context input)))
 
 
 (defn- warehouse-links
@@ -211,7 +212,8 @@
 
 (defn import-listings
   "Marketplace 7 · the Ozon listing each line of the import entries and calculated openings `entry-ids` names, as
-  `proposals/listing-fields`, by line id; lines naming no single listing are left out."
+  `proposals/listing-fields`, by line id; lines naming no single listing are left out. `:place` names the Ozon warehouse
+  an operation took the goods from when it lies in no cluster, as the row itself says only the returns warehouse."
   {:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string :map]]}
   [context entry-ids]
   (let [openings   (filterv provenance/opening-entry-id? entry-ids)
@@ -219,14 +221,17 @@
         listings   (into [] (mapcat #(runtime/coeffect ::products/listings context {:connection-id %}))
                          (sort (into (set (map :connection-id operations)) (map provenance/opening-connection) openings)))
         by-id      (into {} (map (juxt :external-product-id identity)) listings)
-        facts      {:products listings :operations (by-source operations)}]
+        facts      {:products            listings :operations (by-source operations)
+                    :external-warehouses (into {} (mapcat #(external-warehouses context {:connection-id %})) (distinct (map :connection-id operations)))}
+        place      (fn [{:keys [from-warehouse]}]
+                     (when (proposals/unclustered? facts from-warehouse) (get-in facts [:external-warehouses from-warehouse :name])))]
     (into (opening-listings context openings by-id)
           (for [{:keys [source-operation-id] :as operation} operations
                 [line-key {:keys [external-product-id]}]    (proposals/line-links facts operation)
                 :let [listing (get by-id external-product-id)]
                 :when listing]
             [(str source-operation-id "/" line-key)
-             (proposals/listing-fields listing)]))))
+             (cond-> (proposals/listing-fields listing) (place operation) (assoc :place (place operation)))]))))
 
 
 (defmethod runtime/coeffect ::import-listings
@@ -265,7 +270,7 @@
             moves       (into {} (for [{:keys [source-operation-id from-warehouse to-warehouse]} operations]
                                    [(provenance/import-entry-id source-operation-id)
                                     (into {} (remove (comp nil? val)) {:from (proposals/cluster-of facts from-warehouse)
-                                                                       :to   (proposals/cluster-of facts to-warehouse)})]))
+                                                                       :to   (proposals/supply-place facts to-warehouse)})]))
             used        (set (keep :external-product-id (vals lines)))
             definitions (filterv (comp connection? :connection-id)
                                  (records/all-records context ::sync/field-definitions :field-definition-id))]

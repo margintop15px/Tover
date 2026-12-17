@@ -293,16 +293,32 @@
       (when (str/starts-with? (or item "") ":") (str connection-id item)))))
 
 
+(defn returns-place
+  "Board 45 · Returns warehouse: the external warehouse id of the store's returned units Ozon holds outside every cluster.
+  Tover derives it; Ozon names no such warehouse."
+  {:malli/schema [:=> [:cat :string] :string]}
+  [connection-id]
+  (str connection-id ":ozon-returns:returns"))
+
+
+(defn returns-warehouse
+  "The returns place as an external warehouse row, as acceptance links it."
+  {:malli/schema [:=> [:cat :string] :map]}
+  [connection-id]
+  {:external-warehouse-id (returns-place connection-id) :connection-id connection-id :source-id "returns" :warehouse-type "ozon-returns"
+   :name                  "Возвраты"})
+
+
 (defn opening-links
-  "What acceptance links for each of a calculated opening's `line-ids`: its unmapped listing, and its Ozon cluster (an
-  Ozon warehouse in no cluster links nothing)."
+  "What acceptance links for each of a calculated opening's `line-ids`: its unmapped listing, and its Ozon cluster or
+  returns place (an Ozon warehouse in no cluster links nothing)."
   {:malli/schema [:=> [:cat :string [:sequential :string]] [:map-of :string :map]]}
   [entry-id line-ids]
   (into {} (for [line-id line-ids
                  :let    [place (when (str/starts-with? line-id (str entry-id "|")) (str (opening-connection entry-id) (subs line-id (inc (count entry-id)))))]]
              [line-id (cond-> {}
                         (opening-listing entry-id) (assoc :external-product-id (opening-listing entry-id))
-                        (some-> place (str/includes? ":ozon-cluster:")) (assoc :external-warehouse-id place))])))
+                        (some->> place (re-find #":ozon-(cluster|returns):")) (assoc :external-warehouse-id place))])))
 
 
 (def Facts
@@ -441,35 +457,44 @@
 
 (defn- warehouse-links
   "Each reviewed line of a pending import entry or calculated opening whose Ozon warehouse is known and resolved, with `:external` (the
-  Ozon warehouse) and `:target` (the Tover warehouse)."
+  Ozon warehouse) and `:target` (the Tover warehouse). A line to the returns place whose warehouse a member chose
+  for it alone links nothing: the workspace has another returns warehouse, or the chosen one is linked to something else."
   {:malli/schema [:=> [:cat [:maybe :map] [:sequential :map]] [:vector :map]]}
   [{:keys [links] :as facts} lines]
-  (vec (for [{:keys [entry-id warehouse-id] :as line} lines
-             :let [external (get-in links [:external-warehouses (warehouse-link links line)])]
-             :when (and warehouse-id external (linking? facts entry-id))]
-         (assoc line :external external :target warehouse-id))))
+  (let [returns? (comp #{"ozon-returns"} :warehouse-type)
+        {returning true others false} (group-by (comp boolean returns?) (filter confirmed? (vals (:warehouse-mappings links))))
+        linked (for [{:keys [entry-id warehouse-id] :as line} lines
+                     :let [external (get-in links [:external-warehouses (warehouse-link links line)])]
+                     :when (and warehouse-id external (linking? facts entry-id))]
+                 (assoc line :external external :target warehouse-id))
+        taken (into (set (map :warehouse-id others)) (comp (remove (comp returns? :external)) (map :target)) linked)
+        returned (set (map :warehouse-id returning))]
+    (filterv (fn [{:keys [external target]}]
+               (or (not (returns? external)) (and (not (taken target)) (or (empty? returned) (contains? returned target)))))
+             linked)))
 
 
 (def exclusive?
-  "Board 43/45: a Tover warehouse an Ozon warehouse or cluster is linked to is linked to no other."
-  #{"fbo" "ozon-cluster"})
+  "Board 43/45: a Tover warehouse an Ozon warehouse, cluster or returns place is linked to is linked to no other."
+  #{"fbo" "ozon-cluster" "ozon-returns"})
 
 
 (defn cluster-key
   "The Ozon id of the cluster an external warehouse or its mapping is (`macrolocal_cluster_id`), or the one an `fbo`
-  warehouse lies in; nil otherwise. Ozon numbers clusters the same for every seller account."
+  warehouse lies in; `returns` for the returns place; nil otherwise. Ozon numbers clusters the same for every seller
+  account."
   {:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
   [{:keys [external-warehouse-id cluster-id]}]
-  (some #(second (re-find #":ozon-cluster:(.+)$" (or % ""))) [external-warehouse-id cluster-id]))
+  (some #(second (re-find #":ozon-(?:cluster|returns):(.+)$" (or % ""))) [external-warehouse-id cluster-id]))
 
 
 (defn sharing?
   "Whether `a` and `b` (external warehouse rows) may share a Tover warehouse despite the exclusive rule: they are the
-  same Ozon cluster, in one store or in two, or the cluster and one of its Ozon warehouses, whose old link the cluster
+  same Ozon cluster (or the returns place), in one store or in two, or the cluster and one of its Ozon warehouses, whose old link the cluster
   migration keeps."
   {:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] :boolean]}
   [a b]
-  (boolean (and (some #(= "ozon-cluster" (:warehouse-type %)) [a b])
+  (boolean (and (some (comp #{"ozon-cluster" "ozon-returns"} :warehouse-type) [a b])
                 (some? (cluster-key a))
                 (= (cluster-key a) (cluster-key b)))))
 

@@ -3,7 +3,8 @@
 
   Ozon states only its stock now. What it held when the connection's records begin follows from the operations since:
   opening = current + sold + removed - returned - supplied, per stock item (an unmapped listing is its own item) and
-  Ozon cluster, over Ozon's own (FBO) stock. Each operation is read as its proposal reads it, so that accepting the
+  Ozon cluster, over Ozon's own (FBO) stock; what Ozon took back or holds outside every cluster is one more place, the
+  returns place. Each operation is read as its proposal reads it, so that accepting the
   opening and every proposal ends at Ozon's stock. What lacks a fact is not counted and is named as a reason to check."
   (:require
     [clojure.string :as str]
@@ -22,7 +23,7 @@
 
 
 (def Effect
-  "`place` is the Ozon cluster, or the Ozon warehouse no cluster lists."
+  "`place` is the Ozon cluster or the returns place; an Ozon warehouse itself while no cluster places it."
   [:map [:item :string] [:place :string] [:term Term] [:quantity [:int {:min 1}]]])
 
 
@@ -44,7 +45,7 @@
 
 
 (defn total
-  "The formula, below 0 when Ozon moved stock between clusters, which it does not report."
+  "The formula, below 0 when Ozon moved stock between its places, which it does not report."
   {:malli/schema [:=> [:cat :map] :int]}
   [{:keys [current sold removed returned supplied]}]
   (- (+ current sold removed) returned supplied))
@@ -74,16 +75,16 @@
 
 
 (defn- place-of
-  {:malli/schema [:=> [:cat :map :string] :string]}
-  [facts warehouse]
-  (or (proposals/cluster-of facts warehouse) warehouse))
+  {:malli/schema [:=> [:cat :map :keyword :string] :string]}
+  [facts term warehouse]
+  (or ((if (= :supplied term) proposals/supply-place proposals/cluster-of) facts warehouse) warehouse))
 
 
 (defn- ozon?
   "Whether the external warehouse holds Ozon's own stock."
   {:malli/schema [:=> [:cat :string] :boolean]}
   [warehouse]
-  (boolean (re-find #":(fbo|ozon-cluster):" warehouse)))
+  (boolean (re-find #":(fbo|ozon-cluster|ozon-returns):" warehouse)))
 
 
 (defn- movement
@@ -103,7 +104,7 @@
 
 (defn- held-in
   "The external warehouse the Tover warehouse `id` of an entry stands for, when it is not the one Ozon stated: its
-  confirmed Ozon cluster, else `\"tover\"`, which holds no Ozon stock."
+  confirmed Ozon cluster or returns place, else `\"tover\"`, which holds no Ozon stock."
   {:malli/schema [:=> [:cat :map [:maybe :string] [:maybe :string]] [:maybe :string]]}
   [facts stated id]
   (when (and id (not= id (:warehouse-id (proposals/warehouse facts stated))))
@@ -161,7 +162,7 @@
                                   (update :reasons into (map #(hash-map :item item :reason % :source source-operation-id)) reasons))
                 :else (-> found
                           (assoc-in [:items item] described)
-                          (update :effects conj {:item item :place (place-of facts warehouse) :term term :quantity units})))))
+                          (update :effects conj {:item item :place (place-of facts term warehouse) :term term :quantity units})))))
           {:effects [] :reasons [] :items {}}
           (when-let [moved (movement facts operation)]
             (map vector (proposals/json lines) (repeat moved) (proposals/resolve-lines facts operation)))) found
@@ -190,7 +191,7 @@
   "The calculated line of a place from its stated terms."
   {:malli/schema [:=> [:cat :string :map] Line]}
   [place terms]
-  (merge {:place place :clustered? (str/includes? place ":ozon-cluster:") :current 0 :sold 0 :removed 0 :returned 0 :supplied 0} terms))
+  (merge {:place place :clustered? (boolean (re-find #":ozon-(cluster|returns):" place)) :current 0 :sold 0 :removed 0 :returned 0 :supplied 0} terms))
 
 
 (defn- finished
@@ -203,16 +204,22 @@
 
 (defn calculate
   "Ozon's stock at `start`, from the warehouse stock `figures` read at `snapshot-at` and the operations in `facts`
-  between the two."
-  {:malli/schema [:=> [:cat :map [:map [:start :string] [:snapshot-run :string] [:snapshot-at :string] [:figures [:sequential :map]]]] Calculation]}
-  [facts {:keys [start snapshot-run snapshot-at figures] :as window}]
+  between the two. `stored`, items calculated before, state that stock instead: figures are kept for a while only."
+  {:malli/schema [:=> [:cat :map [:map [:start :string] [:snapshot-run :string] [:snapshot-at :string] [:figures {:optional true} [:sequential :map]]
+                                  [:stored {:optional true} [:sequential Calculated]]]] Calculation]}
+  [facts {:keys [start snapshot-run snapshot-at figures stored] :as window}]
   (let [facts   (proposals/with-indexes facts)
         item    (memoize #(item-of (proposals/resolve-item facts % {:line-key %}) nil))
+        held    (reduce (fn [found {:keys [item lines] :as calculated}]
+                          (add found {:items   {item (select-keys calculated [:item :stock-item-id :external-product-id :line])}       :reasons []
+                                      :effects (for [{:keys [place current]} lines :when (pos? current)]
+                                                 {:item item :place (place-of facts :current place) :term :current :quantity current})}))
+                        {} stored)
         stocked (reduce (fn [found {:keys [external-product-id external-warehouse-id present]}]
                           (let [{:keys [item] :as described} (item external-product-id)]
                             (add found {:items   {item described} :reasons []
-                                        :effects [{:item item :place (place-of facts external-warehouse-id) :term :current :quantity present}]})))
-                        {} (filter #(and (= "fbo" (:fulfilment-type %)) (pos? (:present %)) (:external-warehouse-id %)) figures))
+                                        :effects [{:item item :place (place-of facts :current external-warehouse-id) :term :current :quantity present}]})))
+                        held (filter #(and (= "fbo" (:fulfilment-type %)) (pos? (:present %)) (:external-warehouse-id %)) figures))
         read    (into [] (comp (filter #(concerns? window %)) (map (juxt :source-operation-id #(effects facts %))))
                       (sort-by :source-operation-id (vals (:operations facts))))]
     {:start   start :snapshot-run snapshot-run :snapshot-at snapshot-at

@@ -1216,6 +1216,8 @@
         at     {"state_updated_date" "2026-11-20T08:00:00Z"}]
     (is (= "2026-11-20T08:00:00Z" (:occurred-at (supply "COMPLETED" at))))
     (is (not-any? #{"actual time"} (:missing (supply "COMPLETED" at))))
+    (doseq [status ["REPORTS_CONFIRMATION_AWAITING" "REPORT_REJECTED"]]
+      (is (= "2026-11-20T08:00:00Z" (:occurred-at (supply status at))) "what Ozon counted is in its stock already"))
     (is (some #{"actual time"} (:missing (supply "COMPLETED" {}))) "without Ozon's time it is missing")
     (is (nil? (:occurred-at (supply "ACCEPTANCE_AT_STORAGE_WAREHOUSE" at))) "not completed: no time yet")))
 

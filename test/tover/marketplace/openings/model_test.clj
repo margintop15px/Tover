@@ -246,7 +246,10 @@
       (is (= {} (openings-of ctx))))))
 
 
-(deftest zero-needs-no-line-and-less-than-zero-a-checked-one
+(declare supplied)
+
+
+(deftest nothing-above-zero-needs-no-line
   (with-setup {:keys [ctx] :as setup}
     (let [supply (fn [id sku quantity] (-> (sale id sku quantity) (update 1 merge {:source-operation-id (str c ":supply:" id) :entity-id    (str c ":supply:" id) :kind "supply" :status "COMPLETED"
                                                                                    :from-warehouse      ot/seller             :to-warehouse ot/hub})))]
@@ -259,7 +262,13 @@
       (load! ctx c {} [(-> (sale "S1" "200" "5") (update 1 merge {:source-operation-id (str c ":supply:S1") :entity-id    (str c ":supply:S1") :kind "supply" :status "COMPLETED"
                                                                   :from-warehouse      ot/seller            :to-warehouse ot/hub}))])
       (propose! setup)
-      (is (= {(opening-id "blue") [[0 "ozon-7"]]} (openings-of ctx))))))
+      (is (= {} (openings-of ctx)))
+      (is (= "nothing to propose" (:state (stock-state ctx c)))))
+    (with-setup {:keys [ctx] :as setup}
+      (testing "also when an operation makes the calculation uncertain"
+        (load! ctx c {["200" "fbo:7"] 8} [(supplied "S1" "8") (sale "F1" "200" "1" :undated true)])
+        (propose! setup)
+        (is (= {} (openings-of ctx)))))))
 
 
 (deftest only-after-a-completed-first-load
@@ -434,20 +443,22 @@
     (propose! setup)
     (let [id       (opening-id (place c "300"))
           blockers #(:blockers (some (fn [e] (when (= id (:entry-id e)) e)) (:entries (runtime/read-model ctx ::entries/pending-entries {}))))]
-      (is (= {id [[3 nil] [6 "Ozon · Санкт-Петербург и СЗО"]]} (openings-of ctx)))
+      (is (= {id [[6 "Ozon · Санкт-Петербург и СЗО"] [3 "Ozon · Возвраты"]]} (openings-of ctx)))
       (is (= ["Teapot" "Teapot"] (map :product-name (:lines (some #(when (= id (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))))))
       (is (= ["350" "350"] (map :unit-cost (:lines (some #(when (= id (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))))) "the cost the seller entered at Ozon")
-      (is (= [[:warehouse-id :warehouse-missing]] (map (juxt :field :code) (blockers))) "a warehouse of no cluster needs one")
+      (is (= [] (blockers)))
       (testing "a cleared known cost blocks it"
         (save! ctx id #(update % :lines (partial mapv (fn [l] (dissoc l :unit-cost)))))
         (is (= 2 (count (filter #(= :unit-cost-missing (:code %)) (blockers))))))
-      (save! ctx id #(update % :lines (fn [ls] (mapv (fn [l] (cond-> (assoc l :unit-cost "350") (nil? (:warehouse-name l)) (assoc :warehouse-id "home"))) ls))))
+      (save! ctx id #(update % :lines (partial mapv (fn [l] (assoc l :unit-cost "350")))))
       (accept! ctx id)
       (let [mapping   (first (filter #(= (place c "300") (:external-product-id %)) (records/all-records ctx :tover.marketplace.products.model/product-mappings :external-product-id)))
             warehouse (first (filter #(= "Ozon · Санкт-Петербург и СЗО" (:name %)) (records/all-records ctx :tover.catalogues.warehouses.model/warehouses :warehouse-id)))
             linked    (into {} (map (juxt :external-warehouse-id :warehouse-id)) (records/all-records ctx :tover.marketplace.warehouses.model/warehouse-mappings :external-warehouse-id))]
         (is (= "confirmed" (:state mapping)))
         (is (= (:warehouse-id warehouse) (linked (place c "ozon-cluster:4007"))))
+        (is (= "Ozon · Возвраты" (:name (some (fn [w] (when (= (linked (provenance/returns-place c)) (:warehouse-id w)) w))
+                                              (records/all-records ctx :tover.catalogues.warehouses.model/warehouses :warehouse-id)))))
         (is (not (contains? linked (place c "fbo:9"))) "a warehouse of no cluster links nothing")
         (intake!)
         (accept! ctx (provenance/import-entry-id (str c ":fbo-posting:F1")))
@@ -644,14 +655,83 @@
         (load! ctx c2 {["200" "fbo:7"] 6} [])
         (propose! setup)
         (is (= {:terms {:current 16 :sold 5 :removed 0 :returned 0 :supplied 8} :opening 13 :reasons []} (get-in (read) [:lines line-id]))))))
-  (testing "stock moved between clusters, and a warehouse in no cluster"
+  (testing "units in a pickup point are one line of the returns warehouse"
     (with-setup {:keys [ctx] :as setup}
       (seed-all! ctx (geography c))
       (load! ctx c {["200" "fbo:9"] 3} [(supplied "S1" "5")])
       (propose! setup)
-      (let [lines (:lines (calculations ctx (opening-id "blue")))]
-        (is (= [{:reason "moved between clusters"}] (:reasons (get lines (str (opening-id "blue") "|:ozon-cluster:7")))))
-        (is (= {:opening 3 :reasons [] :place-name "НОВЫЙ_РФЦ"} (dissoc (get lines (str (opening-id "blue") "|:fbo:9")) :terms)))))))
+      (is (= {(opening-id "blue") [[3 "Ozon · Возвраты"]]} (openings-of ctx)))
+      (is (= {(str (opening-id "blue") "|:ozon-returns:returns") {:opening 3 :reasons [] :terms {:current 3 :sold 0 :removed 0 :returned 0 :supplied 0}}}
+             (:lines (calculations ctx (opening-id "blue"))))))))
+
+
+;; One-time recalculation (board, 2026-12-17)
+
+
+(defn- earlier!
+  "What an earlier version proposed for `blue` and left behind: 92 in cluster 7, as it did not count the disputed supply,
+  and, when `apart?`, 3 without a warehouse in pickup point 9. The snapshot's figures expired since."
+  {:malli/schema [:=> [:cat :map :boolean [:* :any]] :any]}
+  [{:keys [ctx]} apart? & operations]
+  (let [line  (fn [at terms] (merge {:place   (place c at) :clustered? (str/includes? at "cluster") :current 0 :sold 0 :removed 0 :returned 0 :supplied 0
+                                     :line-id (str (opening-id "blue") "|:" at)} terms))
+        lines (cond-> [(line "ozon-cluster:7" {:current 91 :sold 1})] apart? (conj (line "fbo:9" {:current 3})))]
+    (seed-all! ctx (geography c))
+    (load! ctx c {} (into [(sale "F1" "200" "1") (supplied "S1" "92" :status "REPORT_REJECTED")] operations))
+    (seed-all! ctx
+               (concat [[::openings/ozon-opening-stock-proposed {:connection-id c :start start :snapshot-run "R-045" :snapshot-at snapshot :state "proposed" :missing-access "[]"
+                                                                 :counted       (observations/write-json [(str c ":fbo-posting:F1")]) :proposed-at snapshot}]
+                        [::openings/ozon-opening-item-calculated {:opening-item-id (str c "|blue") :opening-item-revision-id (str c "|blue#1") :connection-id c :revision 1 :calculated-at snapshot
+                                                                  :calculation     (observations/write-json {:item "blue" :stock-item-id "blue" :line {:stock-item-id "blue"} :reasons [] :lines lines})}]
+                        [::entries/shared-inventory-entry-saved {:entry-id    (opening-id "blue")             :kind "opening" :status "pending" :revision 1 :saved-by (sync/connector-actor c)
+                                                                 :occurred-at (java.time.Instant/parse start)}]]
+                       (map (juxt :type :data)
+                            (entries/line-events (opening-id "blue") []
+                                                 (cond-> [{:line-id (str (opening-id "blue") "|:ozon-cluster:7") :stock-item-id "blue" :quantity 92 :warehouse-id "ozon-7"}]
+                                                   apart? (conj {:line-id (str (opening-id "blue") "|:fbo:9") :stock-item-id "blue" :quantity 3}))))))))
+
+
+(deftest an-earlier-calculation-is-made-again-once
+  (with-setup {:keys [ctx] :as setup}
+    (earlier! setup true)
+    (is (= 1 (propose! setup)))
+    (is (= {(opening-id "blue") [[3 "Ozon · Возвраты"]]} (openings-of ctx)) "the false 92 is gone, the line without a warehouse has one")
+    (is (= ["proposed" 2 start "R-045" #{(str c ":fbo-posting:F1") (str c ":supply:S1")}]
+           ((juxt :state :rules :start :snapshot-run (comp set observations/read-json :counted)) (stock-state ctx c))))
+    (is (= 0 (propose! setup)) "once"))
+  (testing "an opening without lines goes, and returns when there is stock for it"
+    (with-setup {:keys [ctx] :as setup}
+      (earlier! setup false (sale "F2" "200" "4" :undated true :missing (observations/write-json ["actual time"])))
+      (propose! setup)
+      (is (= {} (openings-of ctx)))
+      (is (= "nothing to propose" (:state (stock-state ctx c))))
+      (seed-all! ctx [(sale "F2" "200" "4" :revision 2 :source-revision-id (str c ":fbo-posting:F2#2"))])
+      (is (= 1 (propose! setup)))
+      (is (= {(opening-id "blue") [[4 "ozon-7"]]} (openings-of ctx)))
+      (is (= 3 (:revision (some #(when (= (opening-id "blue") (:entry-id %)) %) (runtime/coeffect ::entries/pending ctx {}))))))))
+
+
+(deftest a-renewed-calculation-leaves-members-decisions
+  (testing "edited"
+    (with-setup {:keys [ctx] :as setup}
+      (earlier! setup false)
+      (save! ctx (opening-id "blue") #(assoc-in % [:lines 0 :quantity] "50"))
+      (propose! setup)
+      (is (= {(opening-id "blue") [[50 "ozon-7"]]} (openings-of ctx)))))
+  (testing "deleted"
+    (with-setup {:keys [ctx] :as setup}
+      (earlier! setup true)
+      (discard! ctx (opening-id "blue"))
+      (propose! setup)
+      (is (= {} (openings-of ctx)))))
+  (testing "accepted"
+    (with-setup {:keys [ctx balance] :as setup}
+      (earlier! setup false)
+      (save! ctx (opening-id "blue") #(assoc-in % [:lines 0 :unit-cost] "1"))
+      (accept! ctx (opening-id "blue"))
+      (is (= 1 (propose! setup)))
+      (is (= {} (openings-of ctx)))
+      (is (= 92 (balance "blue" "ozon-7"))))))
 
 
 (defn- readiness

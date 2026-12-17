@@ -48,7 +48,7 @@
    :mappings            (into {} [(mapping "red" "red") (mapping "red-old" "red") (mapping "blue" "blue")])
    :external-warehouses (into {} [(fbo "1" "4002") (fbo "2" "4002") (fbo "3" "4007") (fbo "9" nil)])
    :warehouse-mappings  (into {} [(linked "c1:ozon-cluster:4002" "ozon-cluster" "moscow") (linked "c1:ozon-cluster:4007" "ozon-cluster" "spb")
-                                  (linked "c1:fbs:5" "fbs" "home") (linked "c1:supply-origin:8" "supply-origin" "home")])
+                                  (linked "c1:ozon-returns:returns" "ozon-returns" "returned") (linked "c1:fbs:5" "fbs" "home") (linked "c1:supply-origin:8" "supply-origin" "home")])
    :currency            "RUB"})
 
 
@@ -109,11 +109,12 @@
 
 (def moscow "c1:ozon-cluster:4002")
 (def spb "c1:ozon-cluster:4007")
+(def returns "c1:ozon-returns:returns")
 
 
 (deftest the-formula
   (doseq [[expected current operations]
-          [[15 10 [(sale "F1" {:quantity 7}) (returned "R1" "F1" {:quantity 2})]]
+          [[17 10 [(sale "F1" {:quantity 7})]]
            [7 10 [(sale "F1" {:quantity 5}) (supply "S1" {:quantity 8})]]
            [8 4 [(removal "1" {:quantity 3}) (removal "2" {:quantity 1 :disposed true})]]
            [6 6 []]
@@ -123,6 +124,24 @@
     (testing [expected current]
       (is (= {["red" moscow] expected} (openings (calculate [(figure "red" "1" current)] operations))))
       (is (not-any? calculation/negative? (mapcat :lines (:items (calculate [(figure "red" "1" current)] operations))))))))
+
+
+(deftest returned-units-belong-to-the-returns-place
+  (testing "a return does not come back to the cluster it was sold from"
+    (is (= {["red" moscow] 12 ["red" returns] 0}
+           (openings (calculate [(figure "red" "1" 10)] [(sale "F1" {:quantity 2}) (returned "R1" "F1" {:quantity 2})])))))
+  (testing "stock in pickup points, sales from them and returns follow the same formula"
+    (is (= {["red" returns] 1}
+           (openings (calculate [(figure "red" "9" 2)] [(sale "F1" {:from-warehouse "c1:fbo:9"}) (returned "R1" "F1" {:quantity 2})])))))
+  (testing "a return of a sale older than the window is no reason to check"
+    (let [[item] (:items (calculate [(figure "red" "9" 1)] [(returned "R1" "GONE" {})]))]
+      (is (= [] (:reasons item)))
+      (is (= [[returns 1 1]] (map (juxt :place :current :returned) (:lines item)))))))
+
+
+(deftest a-supply-with-a-disputed-report-counts
+  (doseq [status ["REPORTS_CONFIRMATION_AWAITING" "REPORT_REJECTED"]]
+    (is (= {["red" moscow] 0} (openings (calculate [(figure "red" "1" 91)] [(supply "S1" {:quantity 92 :status status}) (sale "F1" {})]))))))
 
 
 (deftest less-than-nothing-is-zero-and-needs-a-check
@@ -159,7 +178,6 @@
     (is (= [["missing warehouse" "c1:removal:from-stock/1"]] (reasons (removal "1" {:from-warehouse nil}))))
     (is (= [["missing warehouse" "c1:fbo-posting:F1"]] (reasons (sale "F1" {:from-warehouse nil}))))
     (is (= [["missing warehouse" "c1:supply:S1"]] (reasons (supply "S1" {:to-warehouse nil}))))
-    (is (= [["return without warehouse" "c1:return:R1"]] (reasons (returned "R1" "GONE" {}))))
     (is (= [["missing time" "c1:supply:S1"] ["missing quantity" "c1:supply:S1"]] (reasons (supply "S1" {:quantity nil :occurred-at nil}))))
     (is (= [] (reasons (supply "S1" {:quantity 0}))) "Ozon accepting none of it is a fact")
     (is (= [] (reasons (returned "R1" "GONE" {:return-schema "fbs"}))) "not Ozon's stock"))
@@ -173,8 +191,8 @@
                                (figure "red" "9" 3) (figure "blue" "1" 0) (figure "new" "1" 5)
                                (assoc (figure "red" "1" 50) :fulfilment-type "fbs" :external-warehouse-id "c1:fbs:5")]
                               [(sale "F1" {:from-warehouse "c1:fbo:2"}) (sale "F9" {:from-warehouse "c1:fbo:9"})])]
-    (is (= {["red" moscow] 10 ["red" spb] 6 ["red" "c1:fbo:9"] 4 ["c1:new" moscow] 5} (openings calculated)))
-    (is (= {"red" {moscow true spb true "c1:fbo:9" false} "c1:new" {moscow true}}
+    (is (= {["red" moscow] 10 ["red" spb] 6 ["red" returns] 4 ["c1:new" moscow] 5} (openings calculated)))
+    (is (= {"red" {moscow true spb true returns true} "c1:new" {moscow true}}
            (into {} (map (juxt :item #(into {} (map (juxt :place :clustered?)) (:lines %)))) (:items calculated))))
     (is (= {:item "c1:new" :external-product-id "c1:new" :line {:product-name "Ozon new" :unit "pcs"}}
            (select-keys (first (filter #(= "c1:new" (:item %)) (:items calculated))) [:item :stock-item-id :external-product-id :line])))
@@ -204,12 +222,13 @@
   (let [pick (fn [& xs] (nth xs (.nextInt random (count xs))))]
     (vec (for [i    (range (+ 1 (.nextInt random 12)))
                :let [m {:sku (pick "100" "101" "200") :quantity (inc (.nextInt random 4)) :occurred-at (pick "2026-11-10T00:00:00Z" "2026-11-20T00:00:00Z" "2026-12-10T00:00:00Z")}
-                     from {:from-warehouse (pick "c1:fbo:1" "c1:fbo:2" "c1:fbo:3")}
+                     from {:from-warehouse (pick "c1:fbo:1" "c1:fbo:2" "c1:fbo:3" "c1:fbo:9")}
+                     to (pick "c1:fbo:1" "c1:fbo:2" "c1:fbo:3")
                      id (str "X" i)]
                op   (case (int (.nextInt random 6))
                       0 [(sale id (merge m from))]
                       1 [(sale id (merge m from)) (returned id id (assoc m :occurred-at "2026-12-12T00:00:00Z"))]
-                      2 [(supply id (assoc m :to-warehouse (:from-warehouse from)))]
+                      2 [(supply id (assoc m :to-warehouse to))]
                       3 [(removal id (merge m from {:disposed (pick true false) :to-warehouse "c1:fbs:5"}))]
                       4 [(operation "fbs-posting" id (assoc m :status "delivered" :from-warehouse "c1:fbs:5"))]
                       5 [(sale id (merge m from)) (returned id id (assoc m :status "ReceivedBySeller"))])]
@@ -221,14 +240,14 @@
   (let [random (Random. 45)]
     (dotimes [round 100]
       (let [operations (random-operations random)
-            figures    (for [listing ["red" "red-old" "blue"] warehouse ["1" "2" "3"]] (figure listing warehouse (+ 60 (.nextInt random 9))))
+            figures    (for [listing ["red" "red-old" "blue"] warehouse ["1" "2" "3" "9"]] (figure listing warehouse (+ 60 (.nextInt random 9))))
             calculated (calculate figures operations)
             facts      (assoc facts :operations (into {} (map (juxt :source-operation-id identity)) operations))
-            place      {moscow "moscow" spb "spb"}
+            place      {moscow "moscow" spb "spb" returns "returned"}
             opened     (into {} (map (fn [[[item at] n]] [[item (place at)] n])) (openings calculated))
             accepted   (apply merge-with + opened (keep #(some-> (proposals/proposal facts %) :entry signed) operations))
             current    (reduce (fn [acc {:keys [external-product-id external-warehouse-id present]}]
-                                 (update acc [(if (= "c1:blue" external-product-id) "blue" "red") (if (= "c1:fbo:3" external-warehouse-id) "spb" "moscow")]
+                                 (update acc [(if (= "c1:blue" external-product-id) "blue" "red") (case external-warehouse-id "c1:fbo:3" "spb" "c1:fbo:9" "returned" "moscow")]
                                          (fnil + 0) present))
                                {} figures)]
         (is (not-any? #(or (seq (:reasons %)) (some calculation/negative? (:lines %))) (:items calculated)))

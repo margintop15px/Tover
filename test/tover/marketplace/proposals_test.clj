@@ -155,11 +155,20 @@
 
 
 (deftest fbo-return-received-by-ozon
-  (testing "an FBO return received by Ozon whose sale left warehouse W is prefilled with W"
-    (let [{:keys [entry missing]} (proposal fbo-return)]
-      (is (= "customer-return" (:kind entry)))
-      (is (= ["ozon-7"] (map :warehouse-id (:lines entry))))
-      (is (= [] missing)))))
+  (let [places #(map (juxt :warehouse-id :warehouse-name) (get-in % [:entry :lines]))]
+    (testing "an FBO return received by Ozon goes to the returns warehouse, not to the cluster it was sold from"
+      (let [{:keys [entry missing] :as proposed} (proposal fbo-return)]
+        (is (= "customer-return" (:kind entry)))
+        (is (= [[nil "Ozon · Возвраты"]] (places proposed)))
+        (is (= [] missing))
+        (is (= "c1:ozon-returns:returns" (get-in (proposals/line-links facts fbo-return) ["1" :external-warehouse-id])))))
+    (is (= [[nil "Ozon · Возвраты"]] (places (proposal (dissoc fbo-return :return-schema)))) "its posting tells the scheme when Ozon does not")
+    (is (= [[nil "Ozon · Возвраты"]] (places (proposal (assoc fbo-return :related-operation "c1:fbo-posting:old")))) "its sale is older than the first window")
+    (let [linked {:external-warehouse-id "c1:ozon-returns:returns" :connection-id connection :warehouse-type "ozon-returns" :warehouse-id "returned" :state "confirmed"}]
+      (is (= [["returned" nil]] (places (proposal (assoc-in facts [:warehouse-mappings "c1:ozon-returns:returns"] linked) fbo-return))))
+      (is (= [["returned" nil]] (places (proposal (assoc facts :cluster-warehouses (proposals/cluster-warehouses [(assoc linked :external-warehouse-id "c2:ozon-returns:returns")]))
+                                                  fbo-return)))
+          "another store's returns warehouse is the workspace's"))))
 
 
 (deftest fbo-return-received-by-the-seller
@@ -399,10 +408,19 @@
 
 
 (deftest supplies-are-proposed-only-when-completed
-  (doseq [status ["DATA_FILLING" "READY_TO_SUPPLY" "IN_TRANSIT" "ACCEPTANCE_AT_STORAGE_WAREHOUSE" "REPORTS_CONFIRMATION_AWAITING"
-                  "CANCELLED" "REJECTED_AT_SUPPLY_WAREHOUSE"]]
+  (doseq [status ["DATA_FILLING" "READY_TO_SUPPLY" "IN_TRANSIT" "ACCEPTANCE_AT_STORAGE_WAREHOUSE" "CANCELLED" "REJECTED_AT_SUPPLY_WAREHOUSE"]]
     (is (nil? (proposal (assoc supply :status status))) status))
-  (is (= "transfer" (get-in (proposal supply) [:entry :kind]))))
+  (doseq [status ["COMPLETED" "REPORTS_CONFIRMATION_AWAITING" "REPORT_REJECTED"]]
+    (is (= "transfer" (get-in (proposal (assoc supply :status status)) [:entry :kind])) status)))
+
+
+(declare supply-lines)
+
+
+(deftest a-supply-with-a-rejected-report-counts-what-ozon-accepted
+  (let [disputed (assoc supply :status "REPORT_REJECTED" :terminal false :occurred-at "2026-12-02T08:00:00Z" :missing nil :lines (supply-lines [["100" 96 92]]))]
+    (is (= ["2026-12-02T08:00:00Z" [92]] ((juxt :occurred-at #(map :quantity (:lines %))) (:entry (proposal disputed)))))
+    (is (= [4] (map :quantity (get-in (proposal (proposals/shortage-operation disputed)) [:entry :lines]))) "like a completed one")))
 
 
 (defn- supply-lines
@@ -555,11 +573,17 @@
         "confirmed cluster links only, the least warehouse of several")))
 
 
-(deftest an-fbo-warehouse-in-no-cluster-is-missing
-  (let [facts                   (update facts :external-warehouses merge (update spb-externals "c1:fbo:1020001" dissoc :cluster-id))
-        {:keys [entry missing]} (proposal facts spb-sale)]
-    (is (= [{:line-id "c1:fbo-posting:F1/1" :stock-item-id "red" :quantity 1}] (:lines entry)))
-    (is (some #{"warehouse"} missing))))
+(deftest a-sale-from-an-fbo-warehouse-in-no-cluster-leaves-the-returns-warehouse
+  (let [unclustered             (update facts :external-warehouses merge (update spb-externals "c1:fbo:1020001" dissoc :cluster-id))
+        {:keys [entry missing]} (proposal unclustered spb-sale)]
+    (is (= [{:line-id "c1:fbo-posting:F1/1" :stock-item-id "red" :quantity 1 :warehouse-name "Ozon · Возвраты"}] (:lines entry)))
+    (is (= [] missing))
+    (testing "a removal from it too"
+      (is (= "Ozon · Возвраты" (get-in (proposal unclustered (assoc removal-given-out :from-warehouse "c1:fbo:1020001")) [:entry :from-warehouse-name])))))
+  (testing "no cluster of the store is known yet: nothing says the warehouse is a pickup point"
+    (let [{:keys [entry missing]} (proposal (update facts :external-warehouses update-vals #(dissoc % :cluster-id)) fbo-posting)]
+      (is (= [{:line-id "c1:fbo-posting:F1/1" :stock-item-id "red" :quantity 1}] (:lines entry)))
+      (is (some #{"warehouse"} missing)))))
 
 
 (deftest an-unmapped-cluster-suggests-a-new-ozon-warehouse
