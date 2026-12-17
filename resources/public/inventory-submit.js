@@ -58,6 +58,11 @@ export class InventoryWorkbench extends HTMLElement {
     button.addEventListener('click', retry);
     node.replaceChildren(document.createTextNode(`${t('Could not load stock.')} `), button);
   }
+  // Runs `callback` once Datastar listens to this element; a request sent on connecting may come before that and is lost.
+  whenListening(callback) {
+    const run = () => setTimeout(() => { if (this.isConnected) callback(); });
+    if (document.readyState === 'complete') run(); else window.addEventListener('load', run, { once: true });
+  }
   // The stock and operations tables share units / money, sorting, filters, column layout and windows of rows.
   get prefix() { return 'stock'; }
   get modeKey() { return 'mode'; }

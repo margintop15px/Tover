@@ -853,3 +853,19 @@ test('a sale below zero offers the pending opening', async ({ page }) => {
   await discardAll(page, [opening.group.slice(0, -1), sale.group.slice(0, -1)]);
   expect(errors).toEqual([]);
 });
+
+// The page asks for its table on opening only then; a request sent before Datastar listens was lost.
+test('a page opened in money mode or by a product link loads that table', async ({ page }) => {
+  await signIn(page);
+  for (const [path, tag] of [['/operations', 'operations-workbench'], ['/', 'stock-workbench']]) {
+    await page.goto(path);
+    await page.locator('.stock-mode button[data-mode="money"]').click();
+    await idle(page, tag);
+    await page.reload();
+    await expect.poll(() => page.locator(tag).evaluate(node => [node.mode, node.handled?.has(node.tableRequest) ?? false]), tag).toEqual(['money', true]);
+    await page.locator('.stock-mode button[data-mode="units"]').click();
+    await idle(page, tag);
+  }
+  await page.goto('/?product=none&label=None');
+  await expect.poll(() => page.locator('stock-workbench').evaluate(node => node.handled?.has(node.tableRequest) ?? false)).toBe(true);
+});

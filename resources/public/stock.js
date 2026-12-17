@@ -42,7 +42,7 @@ class StockWorkbench extends InventoryWorkbench {
     if (linked.get('product')) {
       this.setScope({ productId: linked.get('product') }, linked.get('label') || '');
     }
-    if (this.mode !== 'units') this.refreshTable();
+    if (this.mode !== 'units' || linked.get('product')) this.whenListening(() => this.refreshTable());
     this.showMode();
 
     const archived = this.querySelector('.stock-show-archived');

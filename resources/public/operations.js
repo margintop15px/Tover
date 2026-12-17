@@ -38,7 +38,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.below = [];
     this.smart = this.querySelector('smart-entry');
     this.showModel(JSON.parse(this.dataset.model));
-    if (this.mode !== 'units') this.refreshTable();
+    if (this.mode !== 'units') this.whenListening(() => this.refreshTable());
     this.showMode();
 
     this.pendingButton.addEventListener('click', () => { if (this.scope.pending) this.leavePreview(); else this.enterPreview(); });
@@ -105,9 +105,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.showOpenings = this.dataset.openings || null;
     if (this.showOpenings) {
       history.replaceState(null, '', location.pathname);
-      // A request sent before Datastar listens is lost, and it may start after this element.
-      const open = () => setTimeout(() => this.enterPreview());
-      if (document.readyState === 'complete') open(); else window.addEventListener('load', open, { once: true });
+      this.whenListening(() => this.enterPreview());
     }
     for (const property of ['tableResponse', 'windowResponse', 'historyResponse', 'valuesResponse', 'itemsResponse', 'suppliersResponse', 'reviewResponse', 'checkResponse', 'saveResponse', 'changed']) {
       if (Object.prototype.hasOwnProperty.call(this, property)) { const value = this[property]; delete this[property]; this[property] = value; }
