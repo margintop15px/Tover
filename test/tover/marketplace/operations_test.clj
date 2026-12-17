@@ -595,6 +595,13 @@
         (is (nil? (pending (entry-of "P1"))))))))
 
 
+(defn- entry-of-supply
+  "The entry of `supply-of`'s transfer."
+  {:malli/schema [:=> [:cat] :string]}
+  []
+  (provenance/import-entry-id (str c ":supply:M1")))
+
+
 (defn- run-intake!
   "One round of the processor as the worker runs it."
   {:malli/schema [:=> [:cat :map] :map]}
@@ -625,6 +632,52 @@
                                               (assoc-in [:propose 0 :data :kind] "nonsense")))]
             (is (= {:executed 2 :failed 2} (run-intake! system)) "the batch and P2 fail"))
           (is (= [true false true] (mapv (comp some? pending entry-of) ["P1" "P2" "P3"]))))))))
+
+
+;; Looking again only when something changed
+
+
+(deftest a-catalogue-change-reaches-pending-rows
+  (let [times   (atom (java.time.Instant/parse "2026-11-21T10:00:00Z"))
+        later   (fn [seconds] (swap! times #(.plusSeconds ^java.time.Instant % seconds)))
+        given   (fn [f]
+                  (support/with-store
+                    (fn [repo _]
+                      (let [marketplace             {:dirty (atom {}) :swept (atom nil) :clock #(.toEpochMilli ^java.time.Instant @times)}
+                            {:keys [ctx] :as setup} (setup! repo)
+                          ;; The same system with a clock; its commands run their effects at once.
+                            system                  (assoc-in (:system setup) [:resources :marketplace] marketplace)
+                            ctx (runtime/prepare-context (assoc ctx :bel/system system))]
+                        (f (assoc setup :ctx ctx :system system :marketplace marketplace))))))
+        settle! (fn [system] (run-intake! system) (later 60) (run-intake! system) (later 60))
+        act!    (fn [marketplace ctx id input]
+                  (execute! ctx id (str "act-" (name id)) input)
+                  (loop [tries 100]
+                    (when-not (or (contains? (get @(:dirty marketplace) :marketplace-operation-intake) workspace) (zero? tries))
+                      (Thread/sleep 10)
+                      (recur (dec tries)))))]
+    (testing "a change no command announced is seen within the hour"
+      (given
+        (fn [{:keys [ctx system observe! pending entry-of]}]
+          (observe! (operation "P1" 1))
+          (settle! system)
+          (is (= "home" (:warehouse-id (first (:lines (pending (entry-of "P1")))))))
+          (is (= {:executed 0 :failed 0} (run-intake! system)))
+          (seed! ctx :tover.catalogues.warehouses.model/default-warehouse-marked {:warehouse-id "home" :default true :revision 2})
+          (is (= {:executed 0 :failed 0} (run-intake! system)) "an unannounced change waits for the hourly look")
+          (observe! (dissoc (supply-of 1) :from-warehouse))
+          (later 3600)
+          (run-intake! system)
+          (is (= "home" (:from-warehouse-id (pending (entry-of-supply))))))))
+    (testing "a new default warehouse fills the rows without one in the next round"
+      (given
+        (fn [{:keys [ctx system marketplace observe! pending]}]
+          (observe! (dissoc (supply-of 1) :from-warehouse))
+          (settle! system)
+          (is (nil? (:from-warehouse-id (pending (entry-of-supply)))))
+          (act! marketplace ctx :tover.catalogues.warehouses.model/mark-default-warehouse {:warehouse-id "home" :revision 1 :default true})
+          (is (= {:executed 1 :failed 0} (run-intake! system)))
+          (is (= "home" (:from-warehouse-id (pending (entry-of-supply))))))))))
 
 
 (deftest intake-asks-in-batches-of-100

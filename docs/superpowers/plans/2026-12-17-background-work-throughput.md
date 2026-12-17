@@ -138,6 +138,18 @@ Skipping SHACL for Bel transactions narrows "validate candidate graphs before ac
 - [ ] **Step 5:** Run the suite and the benchmark. Expected: PASS; one idle scan of 100 connections under 100 ms.
 - [ ] **Step 6:** Commit `perf(marketplace): evaluate a store when something changed`.
 
+**Stage A as built (2026-12-17)**, where it differs from the tasks above:
+
+- Task 2: `:validate? false` opens the store's transactions on NativeStore below the SHACL layer, not with a setting per transaction. The layer reads "is the store empty" as each transaction begins, so any two serializable commits at the same time conflicted, whatever they wrote.
+- Task 3: the connection's warehouse mapping revisions sit once on the batch. A processor's `:catch` may return several requests; a batch whose commit fails is tried operation by operation.
+- Task 4: `tover.marketplace.marks`. `records/publish` marks the workspace, so every catalogue and inventory command does. A busy workspace, found work and a failed look wait a minute after the last look. An idle round reads nothing; the list of connections is read once a minute.
+
+| Instrumented benchmark, 1,350 warehouses | Result |
+| --- | --- |
+| One operation, 1 other client / 10 other clients | 2.7 ms / 2.8 ms |
+| 1 / 2 / 4 clients at once | 300 / 403 / 341 operations/s, no conflicts |
+| Reading 100 connections, once a minute | 56 ms |
+
 **Stage A can be deployed on its own.** Compare a real first load with today's 20–25 operations a minute before starting Stage B.
 
 ---

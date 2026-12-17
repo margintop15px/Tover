@@ -161,7 +161,7 @@
             [:externals ::external-warehouses (fn [_ input] (select-keys input [:connection-id]))]
             [:linked ::linked-externals (constantly {})]]
    :emits  #{::external-warehouse-mapped}}
-  [{:keys [actor now mappings externals linked]} {:keys [connection-id external-warehouse-id warehouse-id]}]
+  [{:keys [actor now scope mappings externals linked]} {:keys [connection-id external-warehouse-id warehouse-id]}]
   (let [by-id   (into (or linked {}) (map (juxt :external-warehouse-id identity)) externals)
         cluster (get by-id external-warehouse-id)
         mapping (get mappings external-warehouse-id)]
@@ -178,4 +178,5 @@
                  :data {:external-warehouse-id external-warehouse-id :mapping-revision-id (revision-id external-warehouse-id revision)
                         :connection-id         connection-id         :warehouse-type      "ozon-cluster" :mapping-revision revision
                         :change                "mapped"              :warehouse-id        warehouse-id :state              "confirmed"
-                        :changed-by            (str actor)           :changed-at          (str now)}}]})))
+                        :changed-by            (str actor)           :changed-at          (str now)}}]
+       :fx     [[::records/inventory-changed (select-keys scope [:workspace-id])]]})))

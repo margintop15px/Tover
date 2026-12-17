@@ -23,6 +23,7 @@
     [bel-rdf.adapter :as rdf-adapter]
     [bel.core :as bel :refer [defcommand defevent defmodel defprocessor defreadmodel]]
     [bel.runtime :as runtime]
+    [bel.store :as store]
     [bel.validation :as validation]
     [clojure.edn :as edn]
     [clojure.string :as str]
@@ -31,6 +32,7 @@
     [tover.inventory.actors :as actors]
     [tover.marketplace.connections.model :as connections]
     [tover.marketplace.connector :as connector]
+    [tover.marketplace.marks :as marks]
     [tover.marketplace.sync.observations :as observations]
     [tover.marketplace.sync.ozon :as ozon]
     [tover.shared.rdf :as rdf])
@@ -821,7 +823,9 @@
                                     {:run-id               run-id      :connection-id          connection-id :unavailable-domains (encode unavailable)
                                      :completed-at         at          :next-sync-at           (str (.plus ^Instant now ^Duration sync-interval))
                                      :run-state            "completed" :last-completed-sync-at at :readable-domains               readable
-                                     :consecutive-failures 0})}]})
+                                     :consecutive-failures 0})}]
+             ;; The opening stock is proposed once the first run completed.
+             :fx     [[::mark-dirty {:connection-id connection-id}]]})
         (let [_        (when-not (and failed-domain reason)
                          (fail! :validation "A failed run names its domain and reason"))
               failures (min connections/max-failures (inc (or (:consecutive-failures connection) 0)))
@@ -1008,12 +1012,6 @@
                                    (rdf/select conn '{:select [?ws] :where [[?s ?p ?ws]]} {:p predicate})))))))))
 
 
-(defn workspace-connections
-  {:malli/schema [:=> [:cat :map :uuid] [:vector :map]]}
-  [system workspace-id]
-  (records/all-records {:bel/system system :scope {:workspace-id workspace-id}} ::connections/connections :connection-id))
-
-
 (defn due-rows
   "Connections Due for Sync, oldest due first."
   {:malli/schema [:=> [:cat [:sequential :map] validation/Instant] [:vector [:map [:workspace-id :string] [:connection-id :string]
@@ -1031,28 +1029,58 @@
        vec))
 
 
-(def consumers
-  "Who re-evaluates marked connections; each drains its own marks, so none takes another's."
-  [:marketplace-operation-intake :source-correction-intake :move-detection :opening-stock-intake])
-
-
 (defmethod runtime/effect! ::mark-dirty
-  [_ {:keys [resources]} {:keys [connection-id]}]
-  (some-> (:marketplace resources) :dirty
-          (swap! (fn [marks] (reduce #(update %1 %2 (fnil conj #{}) connection-id) (if (map? marks) marks {}) consumers)))))
+  [_ {:keys [resources]} {:keys [connection-id workspace-id]}]
+  (marks/mark! (:marketplace resources) (or connection-id workspace-id)))
 
 
-(defn take-dirty!
-  "The connections `consumer` re-evaluates: those marked since its last call, and all of `all-ids` at its first
-  call and once a minute after its last full sweep. Its marks are cleared atomically; other consumers keep theirs."
-  {:malli/schema [:=> [:cat [:maybe :map] (into [:enum] consumers) [:set :string] validation/Instant] [:set :string]]}
-  [{:keys [dirty swept]} consumer all-ids now]
-  (let [marks          (first (swap-vals! dirty #(assoc (if (map? %) % {}) consumer #{})))
-        marked         (get (if (map? marks) marks {}) consumer #{})
-        due?           #(or (nil? %) (not (.isBefore now (.plus ^Instant % (Duration/ofMinutes 1)))))
-        [before after] (swap-vals! swept #(let [sweeps (if (map? %) % {})]
-                                            (cond-> sweeps (due? (get sweeps consumer)) (assoc consumer now))))]
-    (cond-> marked (not= (get before consumer) (get after consumer)) (into all-ids))))
+(defn- or-skip
+  "The value of `f`. What cannot be read now says nothing about the credentials: it is nil, and tried again later."
+  {:malli/schema [:=> [:cat [:fn fn?]] :any]}
+  [f]
+  (try (f)
+       (catch InterruptedException error (throw error))
+       (catch Exception error
+         (mu/log ::fetch-skipped :error-type (or (:type (ex-data error)) (.getName (class error))))
+         nil)))
+
+
+(defn connection-rows
+  "Every connection of every workspace with its workspace id, from one snapshot. A workspace that cannot be read is
+  left out and read again next time."
+  {:malli/schema [:=> [:cat :map] [:vector [:tuple :uuid :map]]]}
+  [system]
+  (let [workspaces (workspace-ids system)]
+    (if (empty? workspaces)
+      []
+      (store/with-store {:bel/system system} :catalogue :repeatable-read
+        (fn [context]
+          (into [] (mapcat (fn [workspace-id]
+                             (map #(vector workspace-id %)
+                                  (or-skip #(records/all-records (assoc context :scope {:workspace-id workspace-id})
+                                                                 ::connections/connections :connection-id)))))
+                workspaces))))))
+
+
+(defn found-by
+  "What `consumer`'s `(look workspace-id connection now)` finds over the connections due for a look
+  (`marks/take!`). A connection where it found something, or that could not be read, is looked at again within a
+  minute; one that cannot be read never stops the others."
+  {:malli/schema [:=> [:cat :map :keyword [:fn fn?]] [:vector :map]]}
+  [system consumer look]
+  (if-let [marketplace (get-in system [:resources :marketplace])]
+    (let [now (if-let [clock (:clock marketplace)] (Instant/ofEpochMilli (clock)) (Instant/now))]
+      (into [] (mapcat (fn [[workspace-id {:keys [connection-id] :as connection}]]
+                         (let [found (try (look workspace-id connection now)
+                                          (catch InterruptedException error (throw error))
+                                          (catch Exception error
+                                            (mu/log ::look-skipped :consumer consumer :connection-id connection-id
+                                                    :error-type (or (:type (ex-data error)) (.getName (class error))))
+                                            nil))]
+                           (when (or (nil? found) (seq found)) (marks/again! marketplace consumer connection-id))
+                           found)))
+            (marks/take! marketplace consumer #(connection-rows system) now)))
+    []))
 
 
 (defn- look?
@@ -1069,7 +1097,7 @@
   [_ {:keys [bel/system]} _]
   (let [now (Instant/now)]
     (if (look? (get-in system [:resources :marketplace]) now)
-      (due-rows (mapcat #(workspace-connections system %) (workspace-ids system)) now)
+      (due-rows (map second (connection-rows system)) now)
       [])))
 
 
@@ -1317,17 +1345,6 @@
        (not (some-> (instant resume-not-before) (.isAfter now)))))
 
 
-(defn- or-skip
-  "The value of `f`. What cannot be read now says nothing about the credentials: it is nil, and tried again later."
-  {:malli/schema [:=> [:cat [:fn fn?]] :any]}
-  [f]
-  (try (f)
-       (catch InterruptedException error (throw error))
-       (catch Exception error
-         (mu/log ::fetch-skipped :error-type (or (:type (ex-data error)) (.getName (class error))))
-         nil)))
-
-
 (defn- fetch-item
   "The open run of a connection with what the fetcher needs; nil without one. `:env` is nil only when the key has
   expired, or the sealed key is absent or cannot be decrypted."
@@ -1359,12 +1376,10 @@
 (defmethod runtime/coeffect ::runs-to-fetch
   [_ {:keys [bel/system]} _]
   (let [now (Instant/now)]
-    (vec (for [workspace-id (workspace-ids system)
-               :let         [context {:bel/system system :scope {:workspace-id workspace-id}}]
-               connection   (or-skip #(workspace-connections system workspace-id))
-               :when        (fetchable? connection now)
-               :let         [item (or-skip #(fetch-item context connection))]
-               :when        item]
+    (vec (for [[workspace-id connection] (connection-rows system)
+               :when (fetchable? connection now)
+               :let [item (or-skip #(fetch-item {:bel/system system :scope {:workspace-id workspace-id}} connection))]
+               :when item]
            item))))
 
 

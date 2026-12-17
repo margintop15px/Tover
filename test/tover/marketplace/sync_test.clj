@@ -1129,6 +1129,7 @@
   (let [plan (complete {:run (run {:finished-domains (connections/encode-domains all-domains) :found-listings 3})} {:outcome "completed"})
         data (event plan ::sync/marketplace-sync-completed)]
     (is (= [::sync/marketplace-sync-completed] (events plan)))
+    (is (= [[::sync/mark-dirty {:connection-id c}]] (:fx plan)) "the opening stock waits for the first completed run")
     (is (= ["2026-12-12T06:00:00Z" 3 0] ((juxt :next-sync-at :found-listings :consecutive-failures) data)))))
 
 
@@ -2220,41 +2221,6 @@
 
 
 ;; Dirty connections
-
-
-(deftest marked-once-is-taken-once
-  (let [marketplace {:dirty (atom {}) :swept (atom nil)}
-        now         (t "2026-12-11T06:00:00Z")]
-    (sync/take-dirty! marketplace :move-detection #{"a" "b"} now)
-    (runtime/effect! ::sync/mark-dirty {:resources {:marketplace marketplace}} {:connection-id "a"})
-    (is (= #{"a"} (sync/take-dirty! marketplace :move-detection #{"a" "b"} (.plusSeconds now 1))))
-    (is (= #{} (sync/take-dirty! marketplace :move-detection #{"a" "b"} (.plusSeconds now 2))))))
-
-
-(deftest everything-once-a-minute
-  (let [marketplace {:dirty (atom {}) :swept (atom nil)}
-        now         (t "2026-12-11T06:00:00Z")]
-    (is (= #{"a" "b"} (sync/take-dirty! marketplace :move-detection #{"a" "b"} now)) "at start")
-    (is (= #{} (sync/take-dirty! marketplace :move-detection #{"a" "b"} (.plusSeconds now 59))))
-    (is (= #{"a" "b"} (sync/take-dirty! marketplace :move-detection #{"a" "b"} (.plusSeconds now 60))))
-    (is (= #{} (sync/take-dirty! marketplace :move-detection #{"a" "b"} (.plusSeconds now 61))))))
-
-
-(deftest each-consumer-sees-every-mark
-  (let [marketplace {:dirty (atom {}) :swept (atom nil)}
-        now         (t "2026-12-11T06:00:00Z")
-        take!       #(sync/take-dirty! marketplace %1 #{"a" "b"} (.plusSeconds now %2))]
-    (doseq [consumer sync/consumers] (take! consumer 0))
-    (runtime/effect! ::sync/mark-dirty {:resources {:marketplace marketplace}} {:connection-id "a"})
-    (is (= #{"a"} (take! :move-detection 1)) "move detection drains its own marks")
-    (is (= #{} (take! :move-detection 2)))
-    (is (= #{"a"} (take! :marketplace-operation-intake 3)) "intake still sees the mark move detection took")
-    (is (= #{"a"} (take! :source-correction-intake 4)) "and so does source correction intake")
-    (is (= #{} (take! :marketplace-operation-intake 5)))
-    (testing "a consumer's first call sweeps everything, whatever the others swept"
-      (let [fresh {:dirty (atom {}) :swept (atom nil)}]
-        (is (= #{"a" "b"} (sync/take-dirty! fresh :move-detection #{"a" "b"} now)))
-        (is (= #{"a" "b"} (sync/take-dirty! fresh :source-correction-intake #{"a" "b"} now)))))))
 
 
 (deftest unknown-skus-are-the-operations-skus-no-listed-product-holds

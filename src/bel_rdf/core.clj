@@ -6,11 +6,10 @@
   (:import [java.io File]
            [java.math BigDecimal BigInteger]
            [java.net URI]
-           [org.eclipse.rdf4j.common.transaction IsolationLevels TransactionSetting]
+           [org.eclipse.rdf4j.common.transaction IsolationLevels]
            [org.eclipse.rdf4j.model.datatypes XMLDatatypeUtil]
            [org.eclipse.rdf4j.model.impl SimpleValueFactory]
-           [org.eclipse.rdf4j.model.vocabulary XSD]
-           [org.eclipse.rdf4j.sail.shacl ShaclSail$TransactionSettings$ValidationApproach]))
+           [org.eclipse.rdf4j.model.vocabulary XSD]))
 
 
 (def Repository [:fn #(instance? org.eclipse.rdf4j.repository.Repository %)])
@@ -37,9 +36,7 @@
 (def Isolation [:enum :none :read-committed :snapshot-read :snapshot :serializable])
 
 
-(def TransactionOptions
-  "`:validate? false` commits without the repository's SHACL shapes; by default they are checked."
-  [:map [:repo Repository] [:level Isolation] [:validate? {:optional true} :boolean]])
+(def TransactionOptions [:map [:repo Repository] [:level Isolation]])
 
 
 (def LiteralInput [:or :string :boolean [:fn integer?] [:fn decimal?] [:fn float?] [:fn #(instance? java.time.Instant %)]])
@@ -160,26 +157,15 @@
   (.shutDown ^org.eclipse.rdf4j.repository.Repository (validation/check! Repository repo)))
 
 
-(defn- begin!
-  {:malli/schema [:=> [:cat Connection TransactionOptions] :nil]}
-  [conn {:keys [level validate?] :or {validate? true}}]
-  (let [^org.eclipse.rdf4j.repository.RepositoryConnection conn conn
-        isolation (isolation-levels level)]
-    (if validate?
-      (.begin conn ^org.eclipse.rdf4j.common.transaction.IsolationLevel isolation)
-      (.begin conn ^"[Lorg.eclipse.rdf4j.common.transaction.TransactionSetting;"
-              (into-array TransactionSetting [isolation ShaclSail$TransactionSettings$ValidationApproach/Disabled])))))
-
-
 (defmacro with-transaction
-  "Bind [conn {:repo repository :level isolation :validate? boolean}], commit, and rollback/close on failure."
+  "Bind [conn {:repo repository :level isolation}], commit, and rollback/close on failure."
   {:malli/schema [:=> [:cat :any :any [:tuple :symbol :any] [:* :any]] :any]}
   [[conn options] & body]
-  `(let [options# (validation/check! TransactionOptions ~options)
-         ~conn    (.getConnection ^org.eclipse.rdf4j.repository.Repository (:repo options#))
-         error#   (volatile! nil)]
+  `(let [{repo# :repo level# :level} (validation/check! TransactionOptions ~options)
+         ~conn (.getConnection ^org.eclipse.rdf4j.repository.Repository repo#)
+         error# (volatile! nil)]
      (try
-       (@#'begin! ~conn options#)
+       (.begin ^org.eclipse.rdf4j.repository.RepositoryConnection ~conn (get @#'isolation-levels level#))
        (let [result# (do ~@body)]
          (.commit ^org.eclipse.rdf4j.repository.RepositoryConnection ~conn)
          result#)

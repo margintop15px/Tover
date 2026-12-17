@@ -8,7 +8,8 @@
     [bel.core :as bel]
     [bel.runtime :as runtime]
     [bel.store :as store]
-    [clojure.string :as str]))
+    [clojure.string :as str]
+    [tover.marketplace.marks :as marks]))
 
 
 (def Id
@@ -100,8 +101,10 @@
 
 
 (defmethod runtime/effect! ::inventory-changed
-  [_ _ _]
+  ;; What the workspace's marketplace connections propose reads the same records, so they are looked at again too.
+  [_ {:keys [resources]} {:keys [workspace-id]}]
   (swap! changes inc)
+  (when workspace-id (marks/mark! (:marketplace resources) workspace-id))
   nil)
 
 
@@ -109,7 +112,7 @@
   "After the commit: count the change, then tell the workspace's pages."
   {:malli/schema [:=> [:cat [:maybe :map]] [:vector :any]]}
   [scope]
-  [[::inventory-changed {}]
+  [[::inventory-changed (select-keys scope [:workspace-id])]
    [:bel/publish {:topic :tover.inventory.web/changed :scope-id (:workspace-id scope) :data {}}]])
 
 

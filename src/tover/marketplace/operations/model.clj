@@ -1,9 +1,9 @@
 (ns tover.marketplace.operations.model
   "Board chapter 45 slices 1 and 2 · Notice a new source operation and Propose the imported operation.
 
-  `Marketplace Operation Intake` evaluates every source operation of a marked connection (sync batches, mappings,
-  resumes and its own saves mark it, and inventory edits reach it through the sweep; every connection is swept once a minute) and acts as the
-  connector. Every operation with an inventory effect that is not accepted or set aside becomes a pending shared
+  `Marketplace Operation Intake` evaluates every source operation of a marked connection (sync batches,
+  mappings, resumes and its own saves mark it, and any change of its workspace's records, see
+  `tover.marketplace.marks`) and acts as the connector. Every operation with an inventory effect that is not accepted or set aside becomes a pending shared
   entry `import:<source-operation-id>`, saved by the connector; lines and warehouses Tover cannot resolve keep the
   Ozon names. An unedited entry follows its operation: a newer revision or a changed mapping replaces it, and an
   operation that no longer has an effect withdraws it. A member's edit is never overwritten: a newer revision then records a source conflict and the entry
@@ -640,22 +640,7 @@
 
 (defmethod runtime/coeffect ::operations-to-propose
   [_ {:keys [bel/system]} _]
-  (if-let [marketplace (get-in system [:resources :marketplace])]
-    (let [owned (for [workspace-id (sync/workspace-ids system)
-                      connection   (sync/workspace-connections system workspace-id)]
-                  [workspace-id (:connection-id connection)])
-          now   (if-let [clock (:clock marketplace)] (Instant/ofEpochMilli (clock)) (Instant/now))
-          dirty (sync/take-dirty! marketplace :marketplace-operation-intake (set (map second owned)) now)]
-      (vec (for [[workspace-id connection-id] owned
-                 :when (contains? dirty connection-id)
-                 item (try (connection-requests system workspace-id connection-id now)
-                           (catch InterruptedException error (throw error))
-                           (catch Exception error
-                             ;; The minute sweep tries the connection again.
-                             (mu/log ::intake-skipped :connection-id connection-id :error-type (or (:type (ex-data error)) (.getName (class error))))
-                             []))]
-             item)))
-    []))
+  (sync/found-by system :marketplace-operation-intake (fn [workspace-id {:keys [connection-id]} now] (connection-requests system workspace-id connection-id now))))
 
 
 (defn- one-by-one

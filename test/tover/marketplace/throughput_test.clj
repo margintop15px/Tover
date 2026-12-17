@@ -146,7 +146,9 @@
             import (fn [n]
                      (let [{:keys [ctx connection-id]} (seed-client! system n size)
                            _ (mark! system connection-id)
-                           [find-ms requests]          (timed #(intake-requests system))
+                           [find-ms found]             (timed #(intake-requests system))
+                           ;; A round may also look at a few other clients.
+                           requests                    (filter #(= connection-id (get-in % [:input :connection-id])) found)
                            [ms _] (timed #(run! (partial run!* system) requests))]
                        (is (= 100 (proposed ctx)))
                        [find-ms (/ ms 100)]))]
@@ -155,6 +157,7 @@
         (let [[find-ms ms] (import 1)]
           (println (format "intake, 1 other client: %.1f ms per operation, %.0f ms to find the work" ms find-ms)))
         (doseq [n (range 2 10)] (seed-client! system n (assoc size :operations 600)))
+        (swept! system)
         (let [[find-ms ms] (import 10)]
           (println (format "intake, 10 other clients: %.1f ms per operation, %.0f ms to find the work" ms find-ms)))))))
 
@@ -165,16 +168,17 @@
       (fn [repo _]
         (let [system   (new-system repo)
               _        (swept! system)
-              seeded   (mapv #(seed-client! system % {:operations 50 :warehouses 1350}) (range clients))
-              requests (mapv (fn [{:keys [connection-id]}] (mark! system connection-id) (intake-requests system)) seeded)
-              failures (atom 0)
+              seeded   (mapv #(seed-client! system % {:operations 200 :warehouses 1350}) (range clients))
+              requests (mapv (fn [{:keys [connection-id]}] (mark! system connection-id)
+                               (filterv #(= connection-id (get-in % [:input :connection-id])) (intake-requests system))) seeded)
+              failures (atom [])
               [ms _]   (timed #(run! deref (mapv (fn [requests]
                                                    (future (doseq [request requests]
                                                              (try (run!* system request)
-                                                                  (catch Exception _ (swap! failures inc))))))
+                                                                  (catch Exception error (swap! failures conj (or (ex-data error) error)))))))
                                                  requests)))]
-          (println (format "%d clients at once: %.1f operations/s, %d failed commands"
-                           clients (/ (reduce + (map (comp proposed :ctx) seeded)) (/ ms 1000)) @failures)))))))
+          (is (= [] @failures))
+          (println (format "%d clients at once: %.1f operations/s" clients (/ (reduce + (map (comp proposed :ctx) seeded)) (/ ms 1000)))))))))
 
 
 (deftest ^:perf idle-round-of-100-connections
@@ -183,6 +187,9 @@
       (let [system (new-system repo)]
         (doseq [n (range 100)] (seed-client! system n {:operations 0 :warehouses 100}))
         (let [[first-ms _]    (timed #(intake-requests system))
-              [idle-ms found] (timed #(intake-requests system))]
+              [idle-ms found] (timed #(intake-requests system))
+              [rows-ms rows]  (timed #(sync/connection-rows system))]
           (is (= [] found))
-          (println (format "intake over 100 connections: %.0f ms for the first round, %.0f ms idle" first-ms idle-ms)))))))
+          (is (= 100 (count rows)))
+          (println (format "intake over 100 connections: %.0f ms for a round of 10, %.0f ms with a backlog of 80; %.0f ms to read the connections"
+                           first-ms idle-ms rows-ms)))))))

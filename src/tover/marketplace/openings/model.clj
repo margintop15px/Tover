@@ -11,7 +11,6 @@
     [bel.core :as bel :refer [defcommand defevent defmodel defprocessor defreadmodel]]
     [bel.runtime :as runtime]
     [clojure.string :as str]
-    [com.brunobonacci.mulog :as mu]
     [tover.catalogues.records :as records :refer [Id]]
     [tover.inventory.acceptance.model :as acceptance]
     [tover.inventory.entries.model :as entries]
@@ -559,24 +558,11 @@
 
 (defmethod runtime/coeffect ::openings-to-propose
   [_ {:keys [bel/system]} _]
-  (if-let [marketplace (get-in system [:resources :marketplace])]
-    (let [owned (for [workspace-id (sync/workspace-ids system) connection (sync/workspace-connections system workspace-id)] [workspace-id connection])
-          now   (if-let [clock (:clock marketplace)] (Instant/ofEpochMilli (clock)) (Instant/now))
-          dirty (sync/take-dirty! marketplace :opening-stock-intake (into #{} (map (comp :connection-id second)) owned) now)]
-      (vec (for [[workspace-id {:keys [connection-id] :as connection}] owned
-                 :when (contains? dirty connection-id)
-                 item (try (connection-requests system workspace-id connection)
-                           (catch InterruptedException error (throw error))
-                           (catch Exception error
-                             ;; The minute sweep tries the connection again.
-                             (mu/log ::intake-skipped :connection-id connection-id :error-type (or (:type (ex-data error)) (.getName (class error))))
-                             []))]
-             item)))
-    []))
+  (sync/found-by system :opening-stock-intake (fn [workspace-id connection _] (connection-requests system workspace-id connection))))
 
 
 (defprocessor ^{:malli/schema [:=> [:cat IntakeItem] bel/ProcessorRequest]} opening-stock-intake
-  ;; Beside `Marketplace Operation Intake`: wakes on the connection's marks and the minute sweep.
+  ;; Beside `Marketplace Operation Intake`: wakes on the connection's marks and those of its workspace.
   {:todo ::openings-to-propose}
   [{:keys [workspace-id connection-id command input]}]
   {:type :command :id command :scope {:workspace-id (parse-uuid workspace-id)} :actor (sync/connector-actor connection-id) :input input})

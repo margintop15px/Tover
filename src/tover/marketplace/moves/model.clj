@@ -22,7 +22,6 @@
     [bel.core :as bel :refer [defcommand defevent defmodel defprocessor defreadmodel]]
     [bel.runtime :as runtime]
     [clojure.string :as str]
-    [com.brunobonacci.mulog :as mu]
     [tover.catalogues.records :as records]
     [tover.inventory.acceptance.model :as acceptance]
     [tover.inventory.entries.model :as entries]
@@ -779,27 +778,11 @@
 
 (defmethod runtime/coeffect ::moves-to-propose
   [_ {:keys [bel/system]} _]
-  (if-let [marketplace (get-in system [:resources :marketplace])]
-    (let [owned (for [workspace-id (sync/workspace-ids system)
-                      connection   (sync/workspace-connections system workspace-id)]
-                  [workspace-id (:connection-id connection)])
-          now   (if-let [clock (:clock marketplace)] (Instant/ofEpochMilli (clock)) (Instant/now))
-          dirty (sync/take-dirty! marketplace :move-detection (set (map second owned)) now)]
-      (vec (for [[workspace-id connection-id] owned
-                 :when (contains? dirty connection-id)
-                 item (try (connection-requests system workspace-id connection-id now)
-                           (catch InterruptedException error (throw error))
-                           (catch Exception error
-                             ;; The minute sweep tries the connection again.
-                             (mu/log ::detection-skipped :connection-id connection-id
-                                     :error-type (or (:type (ex-data error)) (.getName (class error))))
-                             []))]
-             item)))
-    []))
+  (sync/found-by system :move-detection (fn [workspace-id {:keys [connection-id]} now] (connection-requests system workspace-id connection-id now))))
 
 
 (defprocessor ^{:malli/schema [:=> [:cat DetectionItem] bel/ProcessorRequest]} move-detection
-  ;; Board `Move Detection`: wakes on the connection's marks (finished passes, acceptances, saves) and the minute sweep.
+  ;; Board `Move Detection`: wakes on the connection's marks (finished passes, acceptances, saves) and those of its workspace.
   {:todo ::moves-to-propose}
   [{:keys [workspace-id connection-id input]}]
   {:type  :command :id ::propose-detected-move :scope {:workspace-id (parse-uuid workspace-id)}

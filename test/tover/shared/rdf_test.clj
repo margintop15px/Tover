@@ -158,6 +158,27 @@
         (is (= :committed (incomplete! {:validate? false})))))))
 
 
+(deftest commits-conflict-only-over-the-same-records
+  (with-repository
+    (fn [repo _]
+      (let [bel    (adapter/store {:repo repo :graphs catalogues/graphs :validate? false})
+            thing  (rdf/iri "urn:test:one")
+            graphs (mapv #(rdf/iri (str "urn:test:graph:" %)) ["a" "b"])
+            ;; Reads and writes the first graph while another commit writes `other`.
+            during (fn [other]
+                     (try (store/-transact bel :serializable
+                                           (fn [tx]
+                                             (rdf/value-at tx (first graphs) thing predicate)
+                                             @(future (store/-transact bel :serializable #(rdf/add! % other thing predicate (str (random-uuid)))))
+                                             (rdf/add! tx (first graphs) thing predicate "mine")
+                                             :committed))
+                          (catch clojure.lang.ExceptionInfo error (:type (ex-data error)))))]
+        (is (= :committed (during (second graphs))) "another workspace's commit is no conflict")
+        (is (= :conflict (during (first graphs))) "a change to what was read is")
+        (rdf/with-transaction [conn {:repo repo :level :snapshot}]
+          (is (= "mine" (rdf/value-at conn (first graphs) thing predicate)) "both repositories show one store"))))))
+
+
 (deftest no-bel-record-is-described-by-the-shapes
   ;; Bel stores skip SHACL (`:validate? false`) because the installed package says nothing about their records. A shape
   ;; or class about a Bel record needs validation back on first: see `resources/tover/config.edn`.

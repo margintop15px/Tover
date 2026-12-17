@@ -102,7 +102,8 @@
       {}
       {:events [{:type ::workspace-currency-changed
                  :data {:currency-key currency-key :currency   code :previous-currency previous
-                        :changed-by   actor        :changed-at now}}]})))
+                        :changed-by   actor        :changed-at now}}]
+       :fx     [[::records/inventory-changed (select-keys scope [:workspace-id])]]})))
 
 
 (defreadmodel workspace-currency

@@ -19,7 +19,7 @@ Do not persist inventory balances independently of their accepted history. Curre
 
 Put business semantics in the declarative RDF/OWL vocabulary, SHACL constraints and SPARQL rules/queries wherever practical. Validate candidate graphs before acceptance and retain the semantic package version used for projections. Clojure coordinates trusted input, transactions, concurrency and delivery; it must not become an independent competing definition of domain relationships.
 
-Records written through Bel are the exception since 2026-12-17: the installed shapes describe only the earlier `urn:tover:inventory-v1:` resources, so Bel commits skip SHACL (`:validate? false` in `resources/tover/config.edn`). Command decisions and Malli schemas hold their rules. The package stays installed and unchanged, and other writes are still validated. A shape for a Bel model has to turn validation back on for its store, and needs a check whose cost does not grow with other workspaces' data.
+Records written through Bel are the exception since 2026-12-17: the installed shapes describe only the earlier `urn:tover:inventory-v1:` resources, so Bel commits skip SHACL (`:validate? false` in `resources/tover/config.edn`) and go straight to NativeStore, so commits of different workspaces do not conflict. Command decisions and Malli schemas hold their rules. The package stays installed and unchanged, and other writes are still validated. A shape for a Bel model has to turn validation back on for its store, and needs a check whose cost does not grow with other workspaces' data.
 
 ## Server workflow
 

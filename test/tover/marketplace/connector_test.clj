@@ -185,7 +185,7 @@
             workspace (random-uuid)
             secret    (connector/store-secret! vault workspace "key")
             accept!   (fn [during]
-                        (adapter/transact repo :serializable true
+                        (adapter/transact repo :serializable
                                           (fn [conn]
                                             (is (connector/sealed? conn workspace secret))
                                             (during)

@@ -175,7 +175,7 @@
   (let [{:keys [repo in-flight]} (configured! connector)
         prefix                   (str (subject ""))]
     (try
-      (adapter/transact repo :serializable true
+      (adapter/transact repo :serializable
                         (fn [conn]
                           (let [secrets (mapv :secret (rdf/select conn '{:select [?secret] :where [[?secret ?p ?key]]}
                                                                   {:p sealed-key}))
@@ -362,7 +362,7 @@
            :attempts  (atom {})
            ;; Keys sealed by this process whose command may still be running.
            :in-flight (atom {})
-           ;; ponytail: in memory, right for the single application instance the board decided; the minute sweep
-           ;; covers inventory edits and restarts. `:dirty` holds each consumer's marks, `:swept` each one's last full sweep.
+           ;; ponytail: in memory, right for the single application instance the board decided; see
+           ;; `tover.marketplace.marks` for `:dirty` and `:swept`.
            :dirty     (atom {}) :swept (atom nil)}
     connector-key (assoc :key (tover.marketplace.connector/connector-key connector-key))))

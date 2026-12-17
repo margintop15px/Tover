@@ -18,7 +18,9 @@
     [org.eclipse.rdf4j.query Binding Operation]
     [org.eclipse.rdf4j.query.impl SimpleDataset]
     [org.eclipse.rdf4j.repository RepositoryConnection RepositoryException]
-    [org.eclipse.rdf4j.sail SailConflictException]))
+    [org.eclipse.rdf4j.repository.sail SailRepository]
+    [org.eclipse.rdf4j.sail SailConflictException]
+    [org.eclipse.rdf4j.sail.shacl ShaclSail]))
 
 
 (defn graph
@@ -238,10 +240,10 @@
 
 
 (defn transact
-  {:malli/schema [:=> [:cat :any :keyword :boolean [:fn fn?]] :any]}
-  [repo isolation validate? f]
+  {:malli/schema [:=> [:cat :any :keyword [:fn fn?]] :any]}
+  [repo isolation f]
   (try
-    (rdf/with-transaction [tx {:repo repo :level (if (= :repeatable-read isolation) :snapshot isolation) :validate? validate?}]
+    (rdf/with-transaction [tx {:repo repo :level (if (= :repeatable-read isolation) :snapshot isolation)}]
       (f tx))
     (catch RepositoryException error
       (if (some #(instance? SailConflictException %) (take-while some? (iterate ex-cause error)))
@@ -264,7 +266,7 @@
 (defn pending
   {:malli/schema [:=> [:cat :any [:fn fn?]] [:vector :map]]}
   [repo graphs]
-  (transact repo :repeatable-read true
+  (transact repo :repeatable-read
             (fn [tx]
               (with-open [rows (.getStatements ^RepositoryConnection tx nil (term :pending) nil false (make-array Resource 0))]
                 (mapv (fn [^Statement statement]
@@ -275,9 +277,9 @@
 
 
 (defn acknowledge!
-  {:malli/schema [:=> [:cat :any [:fn fn?] :boolean :map] :nil]}
-  [repo graphs validate? delivery]
-  (transact repo :serializable validate?
+  {:malli/schema [:=> [:cat :any [:fn fn?] :map] :nil]}
+  [repo graphs delivery]
+  (transact repo :serializable
             (fn [tx]
               (let [context {:tx tx :graphs graphs :scope (store/store-scope (get-in delivery [:request :scope]))}
                     graph   (graph context :delivery)
@@ -290,9 +292,9 @@
   nil)
 
 
-(defrecord RdfStore [repo graphs guard validate?]
+(defrecord RdfStore [repo graphs guard]
   store/Transactional
-  (-transact [_ isolation f] (transact repo isolation validate? f))
+  (-transact [_ isolation f] (transact repo isolation f))
 
   store/Store
   (-load [_ tx scope model id] (load-model {:tx tx :graphs graphs :scope scope} model id))
@@ -306,11 +308,23 @@
     (when guard (guard tx scope))
     (acceptance {:tx tx :graphs graphs :scope scope} command-id))
   (-pending [_] (pending repo graphs))
-  (-ack! [_ delivery] (acknowledge! repo graphs validate? delivery)))
+  (-ack! [_ delivery] (acknowledge! repo graphs delivery)))
 
 
-(alter-meta! #'->RdfStore assoc :malli/schema [:=> [:cat :any [:fn fn?] [:maybe [:fn fn?]] :boolean] :map])
+(alter-meta! #'->RdfStore assoc :malli/schema [:=> [:cat :any [:fn fn?] [:maybe [:fn fn?]]] :map])
 (alter-meta! #'map->RdfStore assoc :malli/schema [:=> [:cat :map] :map])
+
+
+(defn- unvalidated
+  "The repository over the store below `repo`'s SHACL layer, or `repo` without one. A setting per transaction would
+  not do: the layer asks whether the whole store is empty as each transaction begins, so any two serializable ones at
+  the same time conflict, whatever they write. `repo` alone is shut down."
+  {:malli/schema [:=> [:cat :any] :any]}
+  [repo]
+  (let [sail (when (instance? SailRepository repo) (.getSail ^SailRepository repo))]
+    (if (instance? ShaclSail sail)
+      (doto (SailRepository. (.getBaseSail ^ShaclSail sail)) (.init))
+      repo)))
 
 
 (defn store
@@ -321,7 +335,7 @@
                              [:validate? {:optional true} :boolean]]]
                   [:fn #(instance? RdfStore %)]]}
   [{:keys [repo graphs guard validate?] :or {validate? true}}]
-  (->RdfStore repo graphs guard validate?))
+  (->RdfStore (if validate? repo (unvalidated repo)) graphs guard))
 
 
 (defn- rdf-store-key

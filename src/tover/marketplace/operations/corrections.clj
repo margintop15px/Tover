@@ -443,28 +443,12 @@
 
 (defmethod runtime/coeffect ::corrections-to-propose
   [_ {:keys [bel/system]} _]
-  (if-let [marketplace (get-in system [:resources :marketplace])]
-    (let [owned (for [workspace-id (sync/workspace-ids system)
-                      connection   (sync/workspace-connections system workspace-id)]
-                  [workspace-id (:connection-id connection)])
-          now   (if-let [clock (:clock marketplace)] (Instant/ofEpochMilli (clock)) (Instant/now))
-          dirty (sync/take-dirty! marketplace :source-correction-intake (set (map second owned)) now)]
-      (vec (for [[workspace-id connection-id] owned
-                 :when (contains? dirty connection-id)
-                 item (try (connection-requests system workspace-id connection-id now)
-                           (catch InterruptedException error (throw error))
-                           (catch Exception error
-                             ;; The minute sweep tries the connection again.
-                             (mu/log ::intake-skipped :connection-id connection-id
-                                     :error-type (or (:type (ex-data error)) (.getName (class error))))
-                             []))]
-             item)))
-    []))
+  (sync/found-by system :source-correction-intake (fn [workspace-id {:keys [connection-id]} now] (connection-requests system workspace-id connection-id now))))
 
 
 (defprocessor ^{:malli/schema [:=> [:cat IntakeItem] bel/ProcessorRequest]} source-correction-intake
   ;; Board `Source Correction Intake`: wakes on the connection's marks (sync batches, acceptances, saves of
-  ;; correction entries) and the minute sweep.
+  ;; correction entries) and those of its workspace.
   {:todo ::corrections-to-propose}
   [{:keys [workspace-id connection-id input]}]
   {:type  :command :id ::propose-source-correction :scope {:workspace-id (parse-uuid workspace-id)}
