@@ -188,7 +188,6 @@
   (let [[_ kind number] (some->> source (re-matches #".*?:(fbo-posting|return|supply|removal):(.+)"))]
     (i18n/t "check: {reason}"
             {:reason (case reason
-                       "moved between clusters" (i18n/t "Ozon moved goods between clusters")
                        "return without warehouse" (i18n/t "goods sold more than 30 days ago were returned")
                        "missing time" (i18n/t "operation {number} has no time" {:number (or number source)})
                        "missing quantity" (if (= "supply" kind)
@@ -508,7 +507,9 @@
                                                   (if transfer?
                                                     (route t)
                                                     (cond-> (wh (:warehouse-id line) (:warehouse-name line) "warehouse" t)
-                                                      (:place-name calculated) (assoc :placeholder (str "Ozon: " (:place-name calculated)))))
+                                                      (:place-name calculated) (assoc :placeholder (str "Ozon: " (:place-name calculated)))
+                                                      (get-in ctx [:listings (:line-id line) :place])
+                                                      (assoc :notes [{:text (str "Ozon: " (get-in ctx [:listings (:line-id line) :place]))}])))
                                                   (cond-> (units {:editor {:type "quantity"} :target (t "quantity")} (cond out? "−" in? "+"))
                                                     (seq (:reasons calculated)) (-> (add-class "stock-finding stock-finding-warning")
                                                                                     (assoc :title (str/join "\n" (map check-text (:reasons calculated))))))
@@ -873,10 +874,12 @@
                                  (or (provenance/opening-entry-id? entry-id) (provenance/opening-correction-id? entry-id)) (provenance/opening-connection entry-id)
                                  (provenance/correction-entry-id? entry-id) (source-connection sources (provenance/correction-source entry-id)))]
     (let [connection (or (some #(when (= connection-id (:connection-id %)) %) sources) {:account-label connection-id})
-          {:keys [last-agreeing-run current-run last-agreeing-at current-at]} (get moves entry-id)]
+          {:keys [last-agreeing-run current-run last-agreeing-at current-at surplus-at]} (get moves entry-id)]
       (cond-> {:connection-id connection-id :connection-label (sync/connector-label connection)}
         (provenance/import-entry-id? entry-id)
         (merge (some->> (import-note (get imports entry-id)) (hash-map :note)))
+        surplus-at
+        (assoc :evidence (i18n/t "Tover found this move by comparing stock; Ozon did not report it. Ozon has held more than Tover since {at}" {:at surplus-at}))
         (and last-agreeing-run current-run)
         (assoc :evidence (i18n/t "Last agreeing snapshot {from} · current snapshot {to}"
                                  {:from (or last-agreeing-at last-agreeing-run) :to (or current-at current-run)}))))))

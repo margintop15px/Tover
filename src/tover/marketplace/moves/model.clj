@@ -13,7 +13,9 @@
   decided. So does an accepted operation whose source changed
   until its correction is decided: pending or still to be proposed, it waits; one that can never be proposed does
   not. The last agreeing snapshot is the latest earlier finished one without any difference for the item. A move
-  needs one, and differences summing to exactly 0; anything else proposes nothing. There is no differences view: a
+  needs one, and differences summing to exactly 0. When Ozon holds more than Tover in all, units that came back to
+  Ozon are on sale again: they move from the returns warehouse, as many as it holds, dated at the first snapshot that
+  showed the surplus; no agreeing snapshot is needed. Anything else proposes nothing. There is no differences view: a
   detected move is an ordinary pending `move:` Transfer on the Operations page.
 
   Accepted history is replayed once per read, over the records of the connection's mapped items only, and gives
@@ -182,7 +184,7 @@
   (or (get balances run-id) (balance-at history observed-at)))
 
 
-(declare indexed)
+(declare indexed read-list)
 
 
 (defn- homes
@@ -294,6 +296,43 @@
                  (conj moves {:from f :to t :quantity n})))))))
 
 
+(defn- returned-moves
+  "Moves from the returns warehouse that cover a surplus of `rows`, the item's differences in `pass`: at most the units
+  that warehouse held then, and at the snapshot `since` the moves are dated at (more could not be accepted); the
+  largest surplus first."
+  {:malli/schema [:function [:=> [:cat Facts :map :string [:maybe [:sequential Difference]]] [:vector Move]]
+                  [:=> [:cat Facts :map :string [:maybe [:sequential Difference]] Snapshot] [:vector Move]]]}
+  ([facts pass item rows] (returned-moves facts pass item rows pass))
+  ([facts pass item rows since]
+   (let [surplus (reduce + 0 (map :difference rows))
+         returns (when (pos? surplus)
+                   (some (fn [{:keys [connection-id warehouse-mappings]}]
+                           (some (fn [[_ m]] (when (= "ozon-returns" (:warehouse-type m)) (:warehouse-id m))) (confirmed warehouse-mappings connection-id)))
+                         (cons facts (sellers facts item))))
+         held    (if returns (apply min (map #(get (tover-at facts %) [item returns] 0) [pass since])) 0)]
+     (if (pos? held)
+       (pairs (into {returns (- (min surplus held))} (comp (filter (comp pos? :difference)) (map (juxt :warehouse-id :difference))) rows))
+       []))))
+
+
+(defn- first-surplus
+  "The snapshot that first showed the surplus, given the item's `::detected-moves` `rows` by id and the `shown` passes,
+  newest first, that show it without a break. A pending Transfer keeps its own; so does a decided one when the surplus
+  is as old as the retained passes."
+  {:malli/schema [:=> [:cat :map [:map-of :string :map] [:sequential :map]] Snapshot]}
+  [{:keys [passes pending]} rows shown]
+  (let [open     (into #{} (map :entry-id) pending)
+        recorded (->> (vals rows)
+                      (filter #(and (:surplus-run %) (seq (read-list (:entries %)))))
+                      (sort-by (comp str :surplus-at))
+                      reverse)
+        row      (or (some #(when (some open (read-list (:entries %))) %) recorded)
+                     (when (= (count shown) (count passes)) (first recorded)))]
+    (if row
+      {:run-id (:surplus-run row) :observed-at (:surplus-at row)}
+      (select-keys (last shown) [:run-id :observed-at]))))
+
+
 (defn- undecided?
   "Whether an operation of any store that sells the item is undecided."
   {:malli/schema [:=> [:cat Facts :string] :boolean]}
@@ -308,6 +347,7 @@
     (undecided? facts item) "waiting for operations"
     (agrees? rows) "equal"
     (and agreeing (zero? (reduce + 0 (map :difference rows)))) "moved"
+    (seq (returned-moves facts (first (:passes facts)) item rows)) "moved"
     :else "unexplained"))
 
 
@@ -451,7 +491,8 @@
 ;;
 ;; `Move Detection` evaluates each compared item of a marked, active connection and acts as the connector. A move
 ;; becomes one pending Transfer per from-to pair, dated one second after the last agreeing snapshot, keyed by the
-;; connection, the item and that snapshot (`::detected-moves`). The same moves emit nothing; different moves replace
+;; connection, the item and that snapshot (`::detected-moves`). A move from the returns warehouse is dated at the
+;; snapshot that first showed the surplus, which is its key too. The same moves emit nothing; different moves replace
 ;; the unedited Transfers and withdraw the pairs no longer moved; a Transfer a member edited is kept, an accepted one
 ;; is history. A discard is remembered by the row: its moves are unchanged, so nothing is proposed again until they
 ;; change. While the item waits for operations (an undecided import or source correction may explain the same
@@ -460,7 +501,8 @@
 
 
 (def DetectedMove
-  "Board `Detected Move Proposed`, one row per key `<connection>|<item>|<last agreeing run>`: the snapshot it was
+  "Board `Detected Move Proposed`, one row per key `<connection>|<item>|<last agreeing run>`, or `<surplus run>` for moves
+  from the returns warehouse (`surplus-at` is when that snapshot was observed): the snapshot it was
   last evaluated against, the moves (JSON list of {from to quantity}) and the pending Transfers' entry ids (JSON
   list, empty when withdrawn). `discarded` (JSON list of moves) is every move a member discarded under this key: none
   of them is proposed again for it."
@@ -468,7 +510,9 @@
    [:detected-move-id records/Id]
    [:connection-id Ref]
    [:stock-item-id records/Id]
-   [:last-agreeing-run Ref]
+   [:last-agreeing-run {:optional true} Ref]
+   [:surplus-run {:optional true} Ref]
+   [:surplus-at {:optional true} At]
    [:current-run Ref]
    [:moves :string]
    [:entries :string]
@@ -481,7 +525,7 @@
 
 (defmodel detected-moves
   {:id     :detected-move-id :store :catalogue :schema DetectedMove :policy ::records/workspace-member
-   :events {::detected-move-proposed {:set [:connection-id :stock-item-id :last-agreeing-run :current-run :moves :entries :discarded
+   :events {::detected-move-proposed {:set [:connection-id :stock-item-id :last-agreeing-run :surplus-run :surplus-at :current-run :moves :entries :discarded
                                             :proposed-at]}}})
 
 
@@ -500,8 +544,8 @@
 
 (def Evaluation
   "`waiting` when the item waits for operations: no moves, its unedited pending Transfers withdrawn, and
-  `last-agreeing` absent when none agreed."
-  [:map [:stock-item-id :string] [:current-run :string] [:last-agreeing {:optional true} Snapshot] [:moves [:vector Move]]
+  `last-agreeing` absent when none agreed. `surplus` instead, when the moves come from the returns warehouse."
+  [:map [:stock-item-id :string] [:current-run :string] [:last-agreeing {:optional true} Snapshot] [:surplus {:optional true} Snapshot] [:moves [:vector Move]]
    [:waiting {:optional true} :boolean]])
 
 
@@ -521,20 +565,24 @@
 
 (defn evaluate
   "What the newest snapshot says of `item`: the moves from its last agreeing snapshot (empty unless `moved`); while
-  it waits for operations or another store proposes them, no moves and `waiting`; else `{:refusal :stale}` when it is not compared or has no
-  agreeing snapshot."
-  {:malli/schema [:=> [:cat Facts :string] [:or Evaluation [:map [:refusal :keyword]]]]}
-  [{:keys [passes] :as facts} item]
+  it waits for operations or another store proposes them, no moves and `waiting`; `{:refusal :stale}` when it is not
+  compared, or has neither an agreeing snapshot nor a Transfer from the returns warehouse to look after. `stored-rows`
+  are the item's `::detected-moves` rows by id."
+  {:malli/schema [:=> [:cat Facts :string [:map-of :string :map]] [:or Evaluation [:map [:refusal :keyword]]]]}
+  [{:keys [passes] :as facts} item stored-rows]
   (let [pass     (first passes)
         rows     (when pass (item-rows facts pass item))
         agreeing (when rows (last-agreeing facts item))
-        st       (when rows (state facts item rows agreeing))]
+        surplus  (when (seq (returned-moves facts pass item rows))
+                   (first-surplus facts stored-rows (into [] (take-while #(seq (returned-moves facts % item (item-rows facts % item)))) passes)))]
     (cond
       (and pass (or (undecided? facts item) (proposed-elsewhere? facts item)))
       (cond-> {:stock-item-id item :current-run (:run-id pass) :moves [] :waiting true} agreeing (assoc :last-agreeing agreeing))
-      (nil? agreeing) {:refusal :stale}
-      :else {:stock-item-id item :current-run (:run-id pass) :last-agreeing agreeing
-             :moves         (if (= "moved" st) (pairs rows) [])})))
+      surplus {:stock-item-id item :current-run (:run-id pass) :surplus surplus :moves (returned-moves facts pass item rows surplus)}
+      agreeing {:stock-item-id item :current-run (:run-id pass) :last-agreeing agreeing
+                :moves         (if (= "moved" (state facts item rows agreeing)) (pairs rows) [])}
+      (and rows (some :surplus-run (vals stored-rows))) {:stock-item-id item :current-run (:run-id pass) :moves []}
+      :else {:refusal :stale})))
 
 
 (defn- read-list
@@ -573,12 +621,12 @@
 
 
 (defn- transfer
-  "The pending Transfer of one move: one line, dated one second after the last agreeing snapshot."
-  {:malli/schema [:=> [:cat :string :string Snapshot Move [:maybe :map] :uuid] [:tuple :map [:vector :map]]]}
-  [entry-id item {:keys [observed-at]} {:keys [from to quantity]} stored actor]
-  [{:entry-id          entry-id :kind        "transfer" :status "pending" :revision (inc (or (get-in stored [:entry :revision]) 0)) :saved-by actor
-    :occurred-at       (.plusSeconds ^Instant (instant observed-at) 1)
-    :from-warehouse-id from :to-warehouse-id to}
+  "The pending Transfer of one move, at `occurred-at`: one line."
+  {:malli/schema [:=> [:cat :string :string inst? Move [:maybe :map] :uuid] [:tuple :map [:vector :map]]]}
+  [entry-id item occurred-at {:keys [from to quantity]} stored actor]
+  [{:entry-id          entry-id    :kind            "transfer" :status "pending" :revision (inc (or (get-in stored [:entry :revision]) 0)) :saved-by actor
+    :occurred-at       occurred-at
+    :from-warehouse-id from        :to-warehouse-id to}
    [{:line-id "1" :stock-item-id item :quantity quantity}]])
 
 
@@ -602,22 +650,28 @@
   withdrawn and the row keeps no moves, so the move is proposed again once the item settles. Empty when nothing
   changes."
   {:malli/schema [:=> [:cat :string Evaluation [:map-of :string :map] [:map-of :string :map] :any] [:vector :map]]}
-  [connection-id {:keys [stock-item-id current-run last-agreeing moves waiting]} rows stored now]
+  [connection-id {:keys [stock-item-id current-run last-agreeing surplus moves waiting]} rows stored now]
   (let [actor      (sync/connector-actor connection-id)
-        id-now     (move-key connection-id stock-item-id (or (:run-id last-agreeing) ""))
+        id-now     (move-key connection-id stock-item-id (or (:run-id (or surplus last-agreeing)) ""))
+        found-by   (if surplus
+                     {:surplus-run (:run-id surplus) :surplus-at (str (:observed-at surplus))}
+                     {:last-agreeing-run (:run-id last-agreeing)})
+        occurred   (when-let [at (instant (:observed-at (or surplus last-agreeing)))]
+                     (cond-> ^Instant at (not surplus) (.plusSeconds 1)))
         withdrawn? #(and (pending? %) (connector? % actor))
-        proposed   (fn [row-key last-run moves ids discarded]
+        proposed   (fn [row-key found-by moves ids discarded]
                      {:type ::detected-move-proposed
-                      :data {:detected-move-id  row-key :connection-id connection-id :stock-item-id stock-item-id
-                             :last-agreeing-run last-run :current-run  current-run   :moves         (observations/write-json moves)
-                             :entries           (observations/write-json ids)
-                             :discarded         (observations/write-json (vec (sort-by (juxt :from :to :quantity) discarded)))
-                             :proposed-at       (str now)}})
+                      :data (merge {:detected-move-id row-key :connection-id connection-id                   :stock-item-id stock-item-id
+                                    :current-run      current-run :moves     (observations/write-json moves)
+                                    :entries          (observations/write-json ids)
+                                    :discarded        (observations/write-json (vec (sort-by (juxt :from :to :quantity) discarded)))
+                                    :proposed-at      (str now)}
+                                   found-by)})
         superseded (vec (for [[row-key row] (sort-by first rows)
                               :when         (or waiting (not= id-now row-key))
                               :let          [gone (filter withdrawn? (keep stored (read-list (:entries row))))]
                               :when         (seq gone)
-                              event         (conj (into [] (mapcat withdrawal) gone) (proposed row-key (:last-agreeing-run row) [] [] (remembered row stored)))]
+                              event         (conj (into [] (mapcat withdrawal) gone) (proposed row-key (into {} (filter val) (select-keys row [:last-agreeing-run :surplus-run :surplus-at])) [] [] (remembered row stored)))]
                           event))
         row        (get rows id-now)
         discarded  (remembered row stored)
@@ -630,7 +684,7 @@
                            ids     (mapv first desired)
                            saves   (into [] (mapcat (fn [[id move s]]
                                                       (when-not (and (pending? s) (not (connector? s actor)))
-                                                        (let [[entry lines] (transfer id stock-item-id last-agreeing move s actor)]
+                                                        (let [[entry lines] (transfer id stock-item-id occurred move s actor)]
                                                           (when-not (and (pending? s) (= (comparable (:entry s) (:lines s)) (comparable entry lines)))
                                                             (into [{:type ::entries/shared-inventory-entry-saved :data entry}]
                                                                   (entries/line-events id (if (pending? s) (:lines s) []) lines)))))))
@@ -638,15 +692,15 @@
                            removed (into [] (mapcat withdrawal)
                                          (filter withdrawn? (keep stored (remove (set ids) (read-list (:entries row))))))
                            changed (into saves removed)]
-                       (if (empty? changed) [] (conj changed (proposed id-now (:run-id last-agreeing) moves ids discarded)))))]
+                       (if (empty? changed) [] (conj changed (proposed id-now found-by moves ids discarded)))))]
     (into superseded current)))
 
 
 (defn entry-ids
   "The entries one item's proposal reads: those its rows list and those its moves would be."
   {:malli/schema [:=> [:cat :string Evaluation [:maybe [:sequential :map]]] [:set :string]]}
-  [connection-id {:keys [stock-item-id last-agreeing moves]} rows]
-  (let [id-now (move-key connection-id stock-item-id (or (:run-id last-agreeing) ""))]
+  [connection-id {:keys [stock-item-id last-agreeing surplus moves]} rows]
+  (let [id-now (move-key connection-id stock-item-id (or (:run-id (or surplus last-agreeing)) ""))]
     (into (set (mapcat #(read-list (:entries %)) rows)) (map #(move-entry-id id-now (:from %) (:to %))) moves)))
 
 
@@ -676,10 +730,10 @@
   "Board `Propose Detected Move`: the item, the evidence and the moves intake read (part of the processor's command
   id, so a second change within one snapshot is a new command). The moves are computed again on the facts the
   command commits on; a newer snapshot, an undecided operation, a changed balance or other moves make it stale.
-  `last-agreeing-run` is absent only while the item waits with no agreeing snapshot. `last-proposed-at`, when the
+  `last-agreeing-run` is absent when none agreed, or when the moves explain a surplus (`surplus-run`). `last-proposed-at`, when the
   item has rows, is when they last changed as read: the same moves proposed again after a withdrawal are a new
   command, and a row changed since is stale."
-  [:map [:connection-id Ref] [:stock-item-id records/Id] [:last-agreeing-run {:optional true} Ref] [:current-run Ref]
+  [:map [:connection-id Ref] [:stock-item-id records/Id] [:last-agreeing-run {:optional true} Ref] [:surplus-run {:optional true} Ref] [:current-run Ref]
    [:moves [:vector Move]] [:last-proposed-at {:optional true} :string]])
 
 
@@ -716,7 +770,7 @@
   "The entries the command reads: those the item's rows list and, when it evaluates, those its moves would be."
   {:malli/schema [:=> [:cat :map :map] :map]}
   [{:keys [facts rows]} {:keys [connection-id stock-item-id]}]
-  (let [evaluation (evaluate facts stock-item-id)]
+  (let [evaluation (evaluate facts stock-item-id rows)]
     {:pending (:pending facts)
      :ids     (if (:refusal evaluation) #{} (entry-ids connection-id evaluation (vals rows)))}))
 
@@ -735,10 +789,11 @@
   [{:keys [scope actor now facts rows stored]} {:keys [connection-id stock-item-id last-agreeing-run current-run moves] :as input}]
   (when (not= actor (sync/connector-actor connection-id)) (fail! :not-permitted))
   (when (not= "active" (get-in facts [:connection :sync-state])) (fail! :connection-paused))
-  (let [evaluation (evaluate facts stock-item-id)]
+  (let [evaluation (evaluate facts stock-item-id rows)]
     (when (or (:refusal evaluation)
               (not= current-run (:current-run evaluation))
               (not= last-agreeing-run (get-in evaluation [:last-agreeing :run-id]))
+              (not= (:surplus-run input) (get-in evaluation [:surplus :run-id]))
               (not= moves (:moves evaluation))
               (not= (:last-proposed-at input) (last-proposed rows)))
       (fail! :stale))
@@ -764,15 +819,16 @@
     (if (not= "active" (get-in facts [:connection :sync-state]))
       []
       (let [by-item     (rows-by-item context connection-id)
-            evaluations (vec (remove :refusal (map #(evaluate facts %) (items facts))))
+            evaluations (vec (remove :refusal (map #(evaluate facts % (get by-item % {})) (items facts))))
             stored      (stored-entries context (:pending facts)
                                         (into #{} (mapcat #(entry-ids connection-id % (vals (get by-item (:stock-item-id %) {})))) evaluations))]
-        (vec (for [{:keys [stock-item-id current-run last-agreeing moves] :as evaluation} evaluations
+        (vec (for [{:keys [stock-item-id current-run last-agreeing surplus moves] :as evaluation} evaluations
                    :when (seq (proposal-events connection-id evaluation (get by-item stock-item-id {}) stored now))]
                {:workspace-id (str workspace-id) :connection-id connection-id
                 :input        (let [proposed (last-proposed (get by-item stock-item-id))]
                                 (cond-> {:connection-id connection-id :stock-item-id stock-item-id :current-run current-run :moves moves}
                                   last-agreeing (assoc :last-agreeing-run (:run-id last-agreeing))
+                                  surplus (assoc :surplus-run (:run-id surplus))
                                   proposed (assoc :last-proposed-at proposed)))}))))))
 
 
@@ -795,20 +851,23 @@
 
 
 (def MoveEvidence
-  [:map [:entry-id :string] [:connection-id Ref] [:last-agreeing-run Ref] [:current-run Ref]
-   [:last-agreeing-at {:optional true} :string] [:current-at {:optional true} :string]])
+  [:map [:entry-id :string] [:connection-id Ref] [:last-agreeing-run {:optional true} Ref] [:current-run Ref]
+   [:surplus-at {:optional true} :string] [:last-agreeing-at {:optional true} :string] [:current-at {:optional true} :string]])
 
 
 (defn evidence
-  "Each pending Transfer a detected move lists, with the runs it was found between and, while their passes are
+  "Each pending Transfer a detected move lists, with the runs it was found between, or when a snapshot first showed the
+  surplus it explains, and, while their passes are
   retained, when they were observed (`observed` {connection-id {run-id observed-at}})."
   {:malli/schema [:=> [:cat [:sequential :map] [:map-of :string :map] [:map-of :string :map]] [:vector MoveEvidence]]}
   [rows stored observed]
-  (vec (for [{:keys [connection-id last-agreeing-run current-run entries]} (sort-by :detected-move-id rows)
+  (vec (for [{:keys [connection-id last-agreeing-run surplus-at current-run entries]} (sort-by :detected-move-id rows)
              entry-id (read-list entries)
              :when (pending? (get stored entry-id))
              :let [at (get observed connection-id {})]]
-         (cond-> {:entry-id entry-id :connection-id connection-id :last-agreeing-run last-agreeing-run :current-run current-run}
+         (cond-> {:entry-id entry-id :connection-id connection-id :current-run current-run}
+           last-agreeing-run (assoc :last-agreeing-run last-agreeing-run)
+           surplus-at (assoc :surplus-at (str surplus-at))
            (get at last-agreeing-run) (assoc :last-agreeing-at (str (get at last-agreeing-run)))
            (get at current-run) (assoc :current-at (str (get at current-run)))))))
 

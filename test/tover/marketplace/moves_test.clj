@@ -604,6 +604,114 @@
             (is (= 0 (detect!)) "nothing more to propose")))))))
 
 
+(def returns (provenance/returns-place c))
+
+
+(defn- returned!
+  "`quantity` red accepted into the linked returns warehouse on the 19th."
+  {:malli/schema [:=> [:cat :map :int] :any]}
+  [{:keys [ctx accept!]} quantity]
+  (seed-all! ctx [[:tover.catalogues.warehouses.model/warehouse-registered {:warehouse-id "returned" :name "Ozon · Возвраты" :status "active" :revision 1}]
+                  [::warehouses/external-warehouse-mapped (warehouse-mapped returns "ozon-returns" "returned")]])
+  (accept! "return-1" "customer-return" "2026-11-19T00:00:00Z" [["red" "returned" quantity]]))
+
+
+(def ^:private back-2 {["100" hub-7] 12 ["100" hub-8] 10})
+
+
+(deftest a-surplus-is-taken-from-the-returns
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx pass! detect! pending balance detected moved] :as setup} (detection (setup! repo))
+            id (move-id "D2" "returned" "ozon-7")]
+        (returned! setup 3)
+        (testing "Given 2 units more than Tover knows in cluster 7, first seen on the 22nd, and no earlier move to explain them"
+          (pass! "D1" (day 21) equal)
+          (is (= 0 (detect!)) "the returns warehouse itself is not compared")
+          (pass! "D2" (day 22) back-2)
+          (is (= 1 (detect!)))
+          (testing "then they come from the returns, dated at the snapshot that first showed them"
+            (is (= ["transfer" "returned" "ozon-7" (day 22) connector [["red" 2]]] (transfer (pending id))))
+            (is (= [nil "D2" (day 22)] ((juxt :last-agreeing-run :surplus-run :surplus-at) (detected "D2"))))
+            (is (= [{:entry-id id :connection-id c :current-run "D2" :surplus-at (day 22) :current-at (day 22)}] (:moves (runtime/read-model ctx ::moves/pending-move-evidence {}))))))
+        (testing "a later snapshot changes the quantity, never the date"
+          (pass! "D3" (day 23) {["100" hub-7] 11 ["100" hub-8] 10})
+          (is (= 1 (detect!)))
+          (is (= [id] (moved)))
+          (is (= ["transfer" "returned" "ozon-7" (day 22) connector [["red" 1]]] (transfer (pending id)))))
+        (testing "a surplus gone withdraws it"
+          (pass! "D4" (day 24) equal)
+          (is (= 1 (detect!)))
+          (is (= [] (moved)))
+          (is (= 0 (detect!))))
+        (testing "and accepting it ends the difference"
+          (pass! "D5" (day 25) back-2)
+          (detect!)
+          (accept-all! ctx "acc-back" [[(move-id "D5" "returned" "ozon-7") 1]])
+          (is (= [1 12] [(balance "red" "returned") (balance "red" "ozon-7")]))
+          (is (= 0 (detect!))))))))
+
+
+(deftest returns-cover-only-what-they-hold
+  (doseq [[held stated expected] [[3 {["100" hub-7] 12 ["100" hub-8] 14} [["returned" "ozon-8" 3]]]
+                                  [5 {["100" hub-7] 12 ["100" hub-8] 13} [["returned" "ozon-7" 2] ["returned" "ozon-8" 3]]]
+                                  [5 {["100" hub-7] 8 ["100" hub-8] 13} [["returned" "ozon-8" 1]]]
+                                  [5 {["100" hub-7] 5 ["100" hub-8] 13} []]
+                                  [0 {["100" hub-7] 12 ["100" hub-8] 10} []]]]
+    (support/with-store
+      (fn [repo _]
+        (let [{:keys [ctx pass! detect!] :as setup} (detection (setup! repo))]
+          (when (pos? held) (returned! setup held))
+          (pass! "D1" (day 21) stated)
+          (detect!)
+          (is (= expected (sort (for [entry (runtime/coeffect ::entries/pending ctx {}) :when (provenance/move-entry-id? (:entry-id entry))]
+                                  [(:from-warehouse-id entry) (:to-warehouse-id entry) (:quantity (first (:lines entry)))])))
+              (str stated)))))))
+
+
+(deftest units-returned-later-wait-for-their-own-move
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx accept! pass! detect! pending moved] :as setup} (detection (setup! repo))]
+        (returned! setup 1)
+        (pass! "D1" (day 21) back-2)
+        (detect!)
+        (is (= [["red" 1]] (last (transfer (pending (move-id "D1" "returned" "ozon-7"))))))
+        (testing "Given 4 more came back on the 23rd"
+          (accept! "return-2" "customer-return" "2026-11-23T00:00:00Z" [["red" "returned" 4]])
+          (pass! "D2" (day 24) {["100" hub-7] 15 ["100" hub-8] 10})
+          (detect!)
+          (is (= [["red" 1]] (last (transfer (pending (move-id "D1" "returned" "ozon-7"))))) "the warehouse held 1 at its date: more could not be accepted")
+          (accept-all! ctx "acc-1" [[(move-id "D1" "returned" "ozon-7") 1]])
+          (detect!)
+          (is (= [(move-id "D2" "returned" "ozon-7")] (moved)))
+          (is (= ["transfer" "returned" "ozon-7" (day 24) connector [["red" 4]]] (transfer (pending (first (moved)))))))))))
+
+
+(deftest a-discarded-return-move-is-not-repeated
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx pass! detect! moved] :as setup} (detection (setup! repo))]
+        (returned! setup 3)
+        (pass! "D1" (day 21) back-2)
+        (detect!)
+        (runtime/execute! ctx ::entries/discard-inventory-draft {:command-id "discard-back" :input {:workspace-id workspace :entry-id (first (moved)) :revision 1}})
+        (pass! "D2" (day 22) back-2)
+        (is (= 0 (detect!)))
+        (pass! "D3" (day 23) {["100" hub-7] 13 ["100" hub-8] 10})
+        (is (= 1 (detect!)) "another quantity is")
+        (is (= [(move-id "D1" "returned" "ozon-7")] (moved)))))))
+
+
+(deftest the-first-sight-of-a-surplus-outlives-its-snapshot
+  (let [facts {:pending [{:entry-id "move:K|a|b"}] :passes [{:run-id "R9" :observed-at (day 25)}]}
+        row   {:surplus-run "R1" :surplus-at (day 21) :entries "[\"move:K|a|b\"]"}]
+    (is (= {:run-id "R1" :observed-at (day 21)} (@#'moves/first-surplus facts {"K" row} [{:run-id "R9" :observed-at (day 25)}])) "pending: the date stays")
+    (is (= {:run-id "R1" :observed-at (day 21)} (@#'moves/first-surplus (dissoc facts :pending) {"K" row} [{:run-id "R9" :observed-at (day 25)}]))
+        "discarded: still the same surplus, its snapshot expired")
+    (is (= {:run-id "R9" :observed-at (day 25)} (@#'moves/first-surplus (dissoc facts :pending) {"K" (assoc row :entries "[]")} [{:run-id "R9" :observed-at (day 25)}])))))
+
+
 (deftest move-detected-without-baseline
   (support/with-store
     (fn [repo _]

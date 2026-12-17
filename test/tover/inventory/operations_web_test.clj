@@ -651,7 +651,12 @@
         row       (str (:entry-id move-transfer) "|1")]
     (is (= "Ozon · Shop" (column model row "source")) "a Transfer the connector proposed shows its connection")
     (is (= "Last agreeing snapshot 2026-11-21T06:00:00Z · current snapshot 2026-11-22T06:00:00Z" (:title (cell-at model row "source"))))
-    (is (= "Ozon · Shop" (column (connected {:pending [move-transfer]}) row "source")) "without its evidence it still shows its connection")))
+    (is (= "Ozon · Shop" (column (connected {:pending [move-transfer]}) row "source")) "without its evidence it still shows its connection")
+    (is (= "Tover found this move by comparing stock; Ozon did not report it. Ozon has held more than Tover since 2026-11-22T06:00:00Z"
+           (:title (cell-at (connected {:pending [move-transfer]
+                                        :moves   [{:entry-id (:entry-id move-transfer) :connection-id "c" :current-run "D3" :surplus-at "2026-11-22T06:00:00Z"}]})
+                            row "source")))
+        "units that came back")))
 
 
 (deftest no-view-tabs
@@ -710,6 +715,8 @@
     (is (= ["" "" "" ""] (map #(column model "p|p-0" %) keys)) "a member's row has none")
     (is (= ["ozon-sku" "ozon-barcode" "ozon-article" "ozon-name" "actions"] (take-last 5 (map :key (:columns model)))))
     (is (= ["Ozon SKU" "Ozon barcode" "Ozon article" "Ozon name"] (map #(some (fn [c] (when (= % (:key c)) (:label c))) (:columns model)) keys)))
+    (is (= [{:text "Ozon: ПВЗ_1"}] (:notes (cell-at (connected {:pending [import-unknown] :listings (assoc-in listings ["c:fbo-posting:P7/1" :place] "ПВЗ_1") :preview? true}) row "warehouse")))
+        "goods in the returns warehouse say where they lie")
     (is (= "F-1" (column model row "article")) "an unresolved line shows the Ozon article")
     (is (not-any? #{"ozon-sku"} (map :key (:columns (grid false)))) "no connection, no Ozon columns")))
 
@@ -956,13 +963,13 @@
     (is (= [] (notes (shown 10 {:terms {:current 10 :sold 0 :removed 0 :returned 0 :supplied 0} :opening 10}))) "nothing to explain")
     (testing "a check names its reasons, a link to the operation while there is one"
       (let [model (shown 15 {:reasons [{:reason "missing quantity" :source "c:supply:2000074525709"} {:reason "missing time" :source "c:fbo-posting:77-1"}
-                                       {:reason "return without warehouse" :source "c:return:5"} {:reason "moved between clusters"}]})
+                                       {:reason "return without warehouse" :source "c:return:5"}]})
             cell  (cell-at model row "product")]
         (is (= ["now 10 + sold 7 − returned 2 = 15" "check: supply 2000074525709 has no accepted quantity" "check: operation 77-1 has no time"
-                "check: goods sold more than 30 days ago were returned" "check: Ozon moved goods between clusters"]
+                "check: goods sold more than 30 days ago were returned"]
                (notes model))
             "no promise of the final stock")
-        (is (= [nil "import:c:supply:2000074525709" "import:c:fbo-posting:77-1" nil nil] (map (comp :entry :action) (:notes cell))))
+        (is (= [nil "import:c:supply:2000074525709" "import:c:fbo-posting:77-1" nil] (map (comp :entry :action) (:notes cell))))
         (is (str/includes? (:className (cell-at model row "quantity")) "stock-finding-warning"))))
     (testing "a warehouse in no cluster shows its Ozon name until the member picks one"
       (is (= "Ozon: NEW_RFC" (:placeholder (cell-at (shown 3 {:place-name "NEW_RFC"} {:warehouse-id nil}) row "warehouse")))))))
