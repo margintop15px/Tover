@@ -233,3 +233,53 @@
                                {} figures)]
         (is (not-any? #(or (seq (:reasons %)) (some calculation/negative? (:lines %))) (:items calculated)))
         (is (= current (select-keys accepted (keys current))) (str "round " round))))))
+
+
+(defn- entry-of
+  "The operation's pending import entry: line quantity and warehouse, by default those of Tover's `moscow`."
+  {:malli/schema [:=> [:cat :map :map [:sequential :map]] :map]}
+  [{:keys [source-operation-id]} entry lines]
+  (merge {:occurred-at (java.time.Instant/parse "2026-12-01T09:00:00Z") :lines (vec (map-indexed #(merge {:line-id (str source-operation-id "/" (inc %1))} %2) lines))} entry))
+
+
+(deftest the-members-values-come-first
+  (let [effects #(:effects (calculation/effects facts (calculation/stated facts %1 %2)))
+        sold    (sale "F1" {:quantity 5})]
+    (is (= sold (calculation/stated facts sold nil)) "Ozon's values without an entry")
+    (is (= [{:item "red" :place spb :term :sold :quantity 3}] (effects sold (entry-of sold {} [{:stock-item-id "red" :warehouse-id "spb" :quantity 3}]))))
+    (is (= [{:item "red" :place moscow :term :sold :quantity 5}] (effects sold (entry-of sold {} [{:stock-item-id "red"}]))) "blank cells keep Ozon's")
+    (is (= [] (effects sold (entry-of sold {} [{:stock-item-id "red" :warehouse-id "home" :quantity 5}]))) "a warehouse of no Ozon cluster")
+    (is (= [] (effects sold (entry-of sold {} []))) "a line the member removed")
+    (testing "a supply's receiving warehouse and quantity"
+      (let [sent (supply "S1" {:quantity nil})]
+        (is (= [{:item "red" :place moscow :term :supplied :quantity 8}]
+               (effects sent (entry-of sent {:kind "transfer" :from-warehouse-id "home" :to-warehouse-id "moscow"} [{:stock-item-id "red" :quantity 8}]))))))
+    (testing "an entered time"
+      (is (= "2026-11-01T00:00:00Z" (:occurred-at (calculation/stated facts (sale "F2" {:occurred-at nil}) (entry-of (sale "F2" {}) {:occurred-at (java.time.Instant/parse "2026-11-01T00:00:00Z")} [{}])))))
+      (is (nil? (:occurred-at (calculation/stated facts (sale "F2" {:occurred-at nil}) (entry-of (sale "F2" {}) {:occurred-at nil} [{}]))))))
+    (testing "an accepted record names its lines by item"
+      (is (= [{:item "red" :place moscow :term :sold :quantity 4}]
+             (effects sold {:record-revision-id "r#1" :occurred-at (java.time.Instant/parse "2026-12-01T09:00:00Z") :lines [{:line-id "r#1-0" :stock-item-id "red" :warehouse-id "moscow" :quantity 4}]}))))))
+
+
+(deftest an-item-missing-one-fact-of-an-operation-counts-none-of-it
+  (let [two (assoc (sale "F1" {}) :lines (observations/write-json [{:line-key "1" :identifiers [{:type "sku" :value "100"}] :quantity "2"}
+                                                                   {:line-key "2" :identifiers [{:type "sku" :value "101"}]}
+                                                                   {:line-key "3" :identifiers [{:type "sku" :value "200"}] :quantity "1"}]))
+        {:keys [effects reasons]} (calculation/effects facts two)]
+    (is (= [{:item "blue" :place moscow :term :sold :quantity 1}] effects) "else completing it would count the known line twice")
+    (is (= [{:item "red" :reason "missing quantity" :source "c1:fbo-posting:F1"}] reasons))))
+
+
+(deftest a-completed-operation-is-added-to-the-stored-calculation
+  (let [sent         (supply "S1" {:quantity nil})
+        late         (sale "F9" {:occurred-at nil})
+        [item]       (:items (calculate [(figure "red" "1" 10)] [(sale "F1" {:quantity 5}) sent late]))
+        source       (:source-operation-id sent)
+        recalculated (calculation/recalculate (assoc-in item [:lines 0 :line-id] "L") source {:effects [{:item "red" :place moscow :term :supplied :quantity 8}
+                                                                                                        {:item "red" :place spb :term :supplied :quantity 1}
+                                                                                                        {:item "blue" :place moscow :term :supplied :quantity 2}] :reasons []})]
+    (is (= [15 2] [(calculation/opening (first (:lines item))) (count (:reasons item))]))
+    (is (= [[moscow 10 5 8 "L"] [spb 0 0 1 nil]] (map (juxt :place :current :sold :supplied :line-id) (:lines recalculated))))
+    (is (= [(:source-operation-id late)] (map :source (:reasons recalculated))) "the other reason stays")
+    (is (= item (calculation/recalculate item source {:effects [] :reasons [{:item "red" :reason "missing quantity" :source source}]})) "still missing")))

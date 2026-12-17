@@ -75,9 +75,9 @@
   [id sku quantity & {:keys [conn from] :or {conn c from "fbo:7"} :as fields}]
   (let [operation-id (str conn ":fbo-posting:" id)]
     [::sync/source-operation-observed
-     (merge (operation-of conn id 1) {:source-operation-id operation-id      :entity-id operation-id         :source-revision-id (str operation-id "#1") :kind "fbo-posting"
-                                      :from-warehouse      (place conn from) :lines     (lines sku quantity)}
-            (dissoc fields :conn :from))]))
+     (merge (cond-> (operation-of conn id 1) (:undated fields) (dissoc :occurred-at)) {:source-operation-id operation-id      :entity-id operation-id         :source-revision-id (str operation-id "#1") :kind "fbo-posting"
+                                                                                       :from-warehouse      (place conn from) :lines     (lines sku quantity)}
+            (dissoc fields :conn :from :undated))]))
 
 
 (defn- warehouse
@@ -479,6 +479,144 @@
     (propose! setup)
     (save! ctx (opening-id (place c "300")) #(update % :lines (partial mapv (fn [l] (-> (dissoc l :product-name) (assoc :product-id "mug" :variant-label "red" :article "OTHER" :unit-cost "1"))))))
     (is (some #{:variant-article-differs} (map :code (:problems (review ctx (opening-id (place c "300")))))))))
+
+
+(defn- supplied
+  "A completed supply of blue to Ozon 7's cluster, `quantity` nil when Ozon did not state it."
+  {:malli/schema [:=> [:cat :string [:maybe :string] [:* :any]] [:tuple :qualified-keyword :map]]}
+  [id quantity & {:as fields}]
+  (let [source (str c ":supply:" id)]
+    (update (sale id "200" (or quantity "1")) 1 merge
+            {:source-operation-id source :entity-id source :source-revision-id (str source "#1") :kind "supply" :status "COMPLETED" :from-warehouse ot/seller :to-warehouse ot/hub}
+            (when-not quantity
+              {:lines   (observations/write-json [{:line-key "1" :identifiers [{:type "sku" :value "200"}]}])
+               :missing (observations/write-json ["line quantity"])})
+            fields)))
+
+
+(def supply-entry (provenance/import-entry-id (str c ":supply:S1")))
+
+
+(defn- reasons
+  {:malli/schema [:=> [:cat :map] [:sequential :string]]}
+  [ctx]
+  (map :reason (:reasons (get (items ctx) (str c "|blue")))))
+
+
+(defn- enter!
+  "The member enters `quantity` in the supply and the processor runs."
+  {:malli/schema [:=> [:cat :map :string] :int]}
+  [{:keys [ctx] :as setup} quantity]
+  (save! ctx supply-entry #(assoc-in % [:lines 0 :quantity] quantity))
+  (propose! setup))
+
+
+(defn- unfinished!
+  "Current 10, sold 5 and a supply without a quantity: 15 proposed, to check."
+  {:malli/schema [:=> [:cat :map [:* :any]] :any]}
+  [{:keys [ctx intake!] :as setup} & operations]
+  (load! ctx c {["200" "fbo:7"] 10} (into [(sale "F1" "200" "5") (supplied "S1" nil)] operations))
+  (intake!)
+  (propose! setup)
+  (is (= {(opening-id "blue") [[15 "ozon-7"]]} (openings-of ctx))))
+
+
+(deftest an-entered-quantity-completes-the-opening
+  (with-setup {:keys [ctx] :as setup}
+    (unfinished! setup)
+    (is (= ["missing quantity"] (reasons ctx)))
+    (is (= 0 (propose! setup)) "nothing entered yet")
+    (is (= 1 (enter! setup "8")))
+    (is (= {(opening-id "blue") [[7 "ozon-7"]]} (openings-of ctx)))
+    (is (= [] (reasons ctx)))
+    (is (= [1 2] (sort (map :revision (filter #(= (str c "|blue") (:opening-item-id %)) (records/all-records ctx ::openings/opening-item-revisions :opening-item-revision-id)))))
+        "the earlier calculation is kept")
+    (is (= 0 (propose! setup)) "once"))
+  (testing "Ozon states it later"
+    (with-setup {:keys [ctx] :as setup}
+      (unfinished! setup)
+      (seed-all! ctx [(supplied "S1" "8" :revision 2 :source-revision-id (str c ":supply:S1#2"))])
+      (is (= 1 (propose! setup)))
+      (is (= {(opening-id "blue") [[7 "ozon-7"]]} (openings-of ctx))))))
+
+
+(deftest a-time-outside-the-window-only-clears-the-reason
+  (doseq [at ["2026-10-01T10:00:00Z" "2026-11-20T11:00:00Z"]]
+    (with-setup {:keys [ctx intake!] :as setup}
+      (load! ctx c {["200" "fbo:7"] 10} [(sale "F1" "200" "5" :undated true :missing (observations/write-json ["actual time"]))])
+      (intake!)
+      (propose! setup)
+      (is (= ["missing time"] (reasons ctx)))
+      (save! ctx (provenance/import-entry-id (str c ":fbo-posting:F1")) #(assoc % :occurred-at at))
+      (is (= 1 (propose! setup)))
+      (is (= {(opening-id "blue") [[10 "ozon-7"]]} (openings-of ctx)))
+      (is (= [] (reasons ctx))))))
+
+
+(deftest an-accepted-opening-gets-a-correction
+  (with-setup {:keys [ctx balance] :as setup}
+    (unfinished! setup (supplied "S2" nil))
+    (accept! ctx (opening-id "blue"))
+    (enter! setup "8")
+    (let [amending (str "opening-correction:" (opening-id "blue") "@1")]
+      (is (= {amending [[7 "ozon-7"]]} (openings-of ctx)))
+      (is (= 15 (balance "blue" "ozon-7")) "history waits for a member")
+      (is (= ["missing quantity"] (reasons ctx)) "the other supply's reason stays")
+      (save! ctx (provenance/import-entry-id (str c ":supply:S2")) #(assoc-in % [:lines 0 :quantity] "3"))
+      (propose! setup)
+      (is (= {amending [[4 "ozon-7"]]} (openings-of ctx)) "the pending correction is updated")
+      (accept! ctx amending)
+      (is (= 4 (balance "blue" "ozon-7"))))))
+
+
+(deftest the-members-opening-stays
+  (testing "edited"
+    (with-setup {:keys [ctx] :as setup}
+      (unfinished! setup)
+      (save! ctx (opening-id "blue") #(assoc-in % [:lines 0 :quantity] "12"))
+      (enter! setup "8")
+      (is (= {(opening-id "blue") [[12 "ozon-7"]]} (openings-of ctx)))
+      (is (= 7 (share ctx (str (opening-id "blue") "|:ozon-cluster:7"))))))
+  (testing "deleted"
+    (with-setup {:keys [ctx] :as setup}
+      (unfinished! setup)
+      (discard! ctx (opening-id "blue"))
+      (enter! setup "8")
+      (is (= {} (openings-of ctx))))))
+
+
+(deftest a-line-appears-once-there-is-stock-for-it
+  (with-setup {:keys [ctx intake!] :as setup}
+    (load! ctx c {} [(sale "F1" "200" "5" :undated true :missing (observations/write-json ["actual time"]))])
+    (intake!)
+    (propose! setup)
+    (is (= {} (openings-of ctx)) "no known place holds it")
+    (save! ctx (provenance/import-entry-id (str c ":fbo-posting:F1")) #(assoc % :occurred-at "2026-11-10T10:00:00Z"))
+    (propose! setup)
+    (is (= {(opening-id "blue") [[5 "ozon-7"]]} (openings-of ctx)))))
+
+
+(deftest a-recalculation-keeps-the-other-stores-part
+  (with-setup {:keys [ctx] :as setup}
+    (unfinished! setup)
+    (second-store! ctx)
+    (load! ctx c2 {["200" "fbo:7"] 6} [])
+    (propose! setup)
+    (is (= {(opening-id "blue") [[21 "ozon-7"]]} (openings-of ctx)))
+    (enter! setup "8")
+    (is (= {(opening-id "blue") [[13 "ozon-7"]]} (openings-of ctx)))))
+
+
+(deftest an-unmapped-item-is-completed-after-it-was-registered
+  (with-setup {:keys [ctx intake! balance] :as setup}
+    (seed-all! ctx [(teapot)])
+    (load! ctx c {["300" "fbo:7"] 10} [(supplied "S1" nil :lines (observations/write-json [{:line-key "1" :identifiers [{:type "sku" :value "300"}]}]))])
+    (intake!)
+    (propose! setup)
+    (save! ctx (opening-id (place c "300")) #(assoc-in % [:lines 0 :unit-cost] "350"))
+    (accept! ctx (opening-id (place c "300")))
+    (enter! setup "8")
+    (is (= [[[2 "ozon-7"]]] (vals (openings-of ctx))))))
 
 
 (deftest a-large-store-is-proposed-at-once

@@ -283,20 +283,6 @@
         "data the key could read only later is read for 30 days, as before")))
 
 
-(deftest dated-domains-are-read-up-to-the-stock-snapshot
-  (let [finished (connections/encode-domains (take-while #(not= "fbo-postings" %) all-domains))
-        ozon     (fake/env (constantly (fake/ok {:postings []})))
-        request  (fn [extra] (sync/fetch-request (merge (item (run {:finished-domains finished :started-at "2026-12-10T10:00:00Z"}) {} [])
-                                                        {:env (:env ozon)} extra)))
-        window   #(get-in % [:input :next-position :window-to])]
-    (is (= "2026-12-10T10:00:00Z" (window (request {}))))
-    (is (= "2026-12-10T10:20:00Z" (window (request {:stock-read-at "2026-12-10T10:20:00Z"}))))
-    (is (re-find #"2026-12-10T10:20:00Z" (pr-str (last @(:calls ozon)))) "Ozon is asked for it too")
-    (is (= "2026-12-10T10:00:00Z"
-           (:covered-until (event (record {:run (run {:started-at "2026-12-10T10:00:00Z"})} {:domain-finished true}) ::sync/source-domain-traversed)))
-        "covered until the run's start")))
-
-
 (deftest later-run-overlaps-1-day
   (is (= "2026-12-09T06:00:00Z"
          (get (sync/starting-positions all-domains {"fbs-postings" {:covered-until "2026-12-10T06:00:00Z"}} (t "2026-12-11T06:00:00Z") nil)
@@ -2347,3 +2333,17 @@
   (let [plan (start {:connection (assoc connection :readable-domains "warehouses products supplies")} {:trigger "member"})]
     (is (= "warehouses clusters products supplies" (:domains (event plan ::sync/marketplace-sync-started)))
         "a key verified before clusters existed still reads them; a 403 strikes them off like any domain")))
+
+
+(deftest dated-domains-are-read-up-to-the-stock-snapshot
+  (let [finished (connections/encode-domains (take-while #(not= "fbo-postings" %) all-domains))
+        ozon     (fake/env (constantly (fake/ok {:postings []})))
+        request  (fn [extra] (sync/fetch-request (merge (item (run {:finished-domains finished :started-at "2026-12-10T10:00:00Z"}) {} [])
+                                                        {:env (:env ozon)} extra)))
+        window   #(get-in % [:input :next-position :window-to])]
+    (is (= "2026-12-10T10:00:00Z" (window (request {}))))
+    (is (= "2026-12-10T10:20:00Z" (window (request {:stock-read-at "2026-12-10T10:20:00Z"}))))
+    (is (re-find #"2026-12-10T10:20:00Z" (pr-str (last @(:calls ozon)))) "Ozon is asked for it too")
+    (is (= "2026-12-10T10:00:00Z"
+           (:covered-until (event (record {:run (run {:started-at "2026-12-10T10:00:00Z"})} {:domain-finished true}) ::sync/source-domain-traversed)))
+        "covered until the run's start")))

@@ -7,7 +7,8 @@
   opening and every proposal ends at Ozon's stock. What lacks a fact is not counted and is named as a reason to check."
   (:require
     [clojure.string :as str]
-    [tover.marketplace.operations.proposals :as proposals])
+    [tover.marketplace.operations.proposals :as proposals]
+    [tover.marketplace.sync.observations :as observations])
   (:import
     [java.time Instant]))
 
@@ -100,32 +101,71 @@
       nil)))
 
 
+(defn- held-in
+  "The external warehouse the Tover warehouse `id` of an entry stands for, when it is not the one Ozon stated: its
+  confirmed Ozon cluster, else `\"tover\"`, which holds no Ozon stock."
+  {:malli/schema [:=> [:cat :map [:maybe :string] [:maybe :string]] [:maybe :string]]}
+  [facts stated id]
+  (when (and id (not= id (:warehouse-id (proposals/warehouse facts stated))))
+    (or (first (sort (for [[external {:keys [state warehouse-id]}] (:warehouse-mappings facts)
+                           :when (and (= "confirmed" state) (= id warehouse-id) (ozon? external))]
+                       external)))
+        "tover")))
+
+
+(defn stated
+  "The operation with the time, quantities and warehouses a member gave it in `stored`: its pending import entry, or
+  the accepted facts with their `:record-revision-id`. Blank values keep Ozon's, and a line the member removed is
+  gone. An accepted record no longer names source lines, so its lines are found by item, in order."
+  {:malli/schema [:=> [:cat :map :map [:maybe :map]] :map]}
+  [facts {:keys [source-operation-id kind lines] :as operation} {:keys [record-revision-id occurred-at from-warehouse-id to-warehouse-id] :as stored}]
+  (if-let [{:keys [warehouse-of]} (when stored (movement facts operation))]
+    (let [same?   (fn [{:keys [line-key]} {:keys [stock-item-id]} entered]
+                    (if record-revision-id
+                      (and stock-item-id (= stock-item-id (:stock-item-id entered)))
+                      (= (str source-operation-id "/" line-key) (:line-id entered))))
+          held    (fn [line {:keys [quantity warehouse-id]}]
+                    (let [place (held-in facts (warehouse-of line) (case kind "supply" to-warehouse-id "removal" (or from-warehouse-id warehouse-id) warehouse-id))]
+                      (cond-> line quantity (assoc :quantity (str quantity)) place (assoc :held-in place))))
+          [lines] (reduce (fn [[found left] [line resolved]]
+                            (if-let [entered (first (filter #(same? line resolved %) left))]
+                              [(conj found (held line entered)) (remove #{entered} left)]
+                              [found left]))
+                          [[] (:lines stored)]
+                          (map vector (proposals/json lines) (proposals/resolve-lines facts operation)))]
+      (cond-> (assoc operation :lines (observations/write-json lines))
+        occurred-at (assoc :occurred-at (str occurred-at))))
+    operation))
+
+
 (defn effects
-  "What the operation did to Ozon's stock and what it lacks, each by item, with the items it names. Its date is the
-  caller's to check (`concerns?`)."
+  "What the operation did to Ozon's stock and what it lacks, each by item, with the items it names. An item that lacks
+  a fact on one line has no effects: completing the operation adds all of them. Its date is the caller's to check
+  (`concerns?`)."
   {:malli/schema [:=> [:cat :map :map] [:map [:effects [:vector Effect]] [:reasons [:vector Reason]] [:items [:map-of :string Item]]]]}
   [facts {:keys [source-operation-id occurred-at kind lines] :as operation}]
-  (reduce
-    (fn [found [{:keys [identifiers quantity] :as line} {:keys [warehouse-of term]} resolved]]
-      (let [{:keys [item] :as described} (item-of resolved identifiers)
-            units (proposals/whole-quantity quantity)
-            warehouse                    (warehouse-of line)
-            reasons (cond-> []
-                      (nil? occurred-at) (conj "missing time")
-                      (nil? units) (conj "missing quantity")
-                      (nil? warehouse) (conj (if (= "return" kind) "return without warehouse" "missing warehouse")))]
-        (cond
+  (as-> (reduce
+          (fn [found [{:keys [identifiers quantity] :as line} {:keys [warehouse-of term]} resolved]]
+            (let [{:keys [item] :as described} (item-of resolved identifiers)
+                  units (proposals/whole-quantity quantity)
+                  warehouse                    (or (:held-in line) (warehouse-of line))
+                  reasons (cond-> []
+                            (nil? occurred-at) (conj "missing time")
+                            (nil? units) (conj "missing quantity")
+                            (nil? warehouse) (conj (if (= "return" kind) "return without warehouse" "missing warehouse")))]
+              (cond
           ;; Ozon accepting none of a supplied line is a fact, and only Ozon's own warehouses count.
-          (or (and (= "supply" kind) (= "0" (some-> quantity str str/trim))) (and warehouse (not (ozon? warehouse)))) found
-          (seq reasons) (-> found
-                            (assoc-in [:items item] described)
-                            (update :reasons into (map #(hash-map :item item :reason % :source source-operation-id)) reasons))
-          :else (-> found
-                    (assoc-in [:items item] described)
-                    (update :effects conj {:item item :place (place-of facts warehouse) :term term :quantity units})))))
-    {:effects [] :reasons [] :items {}}
-    (when-let [moved (movement facts operation)]
-      (map vector (proposals/json lines) (repeat moved) (proposals/resolve-lines facts operation)))))
+                (or (and (= "supply" kind) (= "0" (some-> quantity str str/trim))) (and warehouse (not (ozon? warehouse)))) found
+                (seq reasons) (-> found
+                                  (assoc-in [:items item] described)
+                                  (update :reasons into (map #(hash-map :item item :reason % :source source-operation-id)) reasons))
+                :else (-> found
+                          (assoc-in [:items item] described)
+                          (update :effects conj {:item item :place (place-of facts warehouse) :term term :quantity units})))))
+          {:effects [] :reasons [] :items {}}
+          (when-let [moved (movement facts operation)]
+            (map vector (proposals/json lines) (repeat moved) (proposals/resolve-lines facts operation)))) found
+    (update found :effects (partial filterv (comp not (set (map :item (:reasons found))) :item)))))
 
 
 (defn concerns?
@@ -178,3 +218,16 @@
     {:start   start :snapshot-run snapshot-run :snapshot-at snapshot-at
      :counted (into [] (keep (fn [[id {:keys [effects]}]] (when (seq effects) id))) read)
      :items   (mapv (comp finished val) (sort-by key (reduce add stocked (map second read))))}))
+
+
+(defn recalculate
+  "The stored `item` with what operation `operation-id` turned out to have done: its terms added, its reasons
+  replaced. Ozon's stock, the start and the snapshot stay those of the first calculation."
+  {:malli/schema [:=> [:cat Calculated :string [:map [:effects [:vector Effect]] [:reasons [:vector Reason]]]] Calculated]}
+  [{:keys [item] :as calculated} operation-id {:keys [effects reasons]}]
+  (let [own #(= item (:item %))]
+    (assoc calculated
+           :lines (mapv val (sort-by key (reduce (fn [lines {:keys [place term quantity]}] (update lines place #(update (or % (line place {})) term + quantity)))
+                                                 (into {} (map (juxt :place identity)) (:lines calculated))
+                                                 (filter own effects))))
+           :reasons (into (filterv #(not= operation-id (:source %)) (:reasons calculated)) (filter own) reasons))))
