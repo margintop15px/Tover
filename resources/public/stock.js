@@ -23,6 +23,7 @@ class StockWorkbench extends InventoryWorkbench {
     this.scope = {};
     this.grid = this.querySelector('.stock-grid');
     this.notice = this.querySelector('.stock-notice');
+    this.empty = this.querySelector('.stock-empty');
     this.setupTable();
     this.findingNote = element('p', { className: 'stock-finding-note', role: 'status' });
     this.grid.after(this.findingNote);
@@ -171,6 +172,9 @@ class StockWorkbench extends InventoryWorkbench {
     if (this.scope.pending && this.grid.rowDetail) this.grid.rowDetail = null;
     const focus = this.focusRow ? model.rows.findIndex(row => row.id === this.focusRow) : -1;
     this.presentModel(Math.max(0, focus - 66));
+    // Nothing accepted yet: say so above the empty table, with the way to what waits.
+    this.empty.hidden = !model.empty;
+    this.empty.replaceChildren(...(model.empty ? [model.empty.text, ...(model.empty.link ? [' · ', element('a', { href: model.empty.link.href, textContent: model.empty.link.text })] : [])] : []));
     // A dot says there is something to preview; in preview the table itself shows it.
     this.pendingButton.classList.toggle('has-pending', Boolean(model.pending.length) && !this.scope.pending);
     // Preview starts with nothing ticked (round 2); ticked rows stay ticked while they are pending.

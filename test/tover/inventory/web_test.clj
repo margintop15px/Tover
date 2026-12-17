@@ -60,22 +60,59 @@
     (is (= "" (cost [2 nil] [0 nil])) "never valued")))
 
 
+(deftest read-mode-shows-accepted-stock-only
+  (let [entries (into [{:entry-id "c" :revision 1 :kind "correction" :lines [{:line-id "c-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 8}] :changes [{:stock-item-id "tee-m" :article "NEW"}]}
+                       {:entry-id "p" :revision 1 :kind "purchase" :lines [{:line-id "p-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 4}]}
+                       {:entry-id "b" :revision 1 :kind "opening" :lines [{:line-id "b-0" :stock-item-id "tee-m" :quantity 3}]
+                        :blockers [{:line-id "b-0" :field :unit-cost :code :unit-cost-missing}]}]
+                      opening)
+        read    (web/stock-grid table {:mode "units" :entries entries :findings [{:entry-id "b" :line-id "b-0" :field :quantity :code :unit-locked :level :error}]})
+        preview (web/stock-grid (assoc-in table [:products 0 :items 0 :cells "main" :history?] true) {:mode "units" :entries entries :scope {:pending true}})]
+    (is (= (dissoc (web/stock-grid table {:mode "units" :entries []}) :pending) (dissoc read :pending)) "as if nothing were pending")
+    (is (= (:pending preview) (:pending read)) "the preview button still knows there is something")
+    (is (= ["5 → " "8"] ((juxt :prefix :value) (column preview "tee-m" "main"))))))
+
+
+(deftest nothing-accepted-yet-says-so
+  (let [bare     (update table :products #(mapv (fn [p] (update p :items (partial mapv (fn [i] (assoc i :cells {}))))) %))
+        empty-of (fn [table options] (:empty (web/stock-grid table (merge {:mode "units" :entries []} options))))]
+    (is (= {:text "No accepted stock yet"} (empty-of bare {})))
+    (is (= {:text "No accepted stock yet" :link {:href "/operations" :text "Pending operations"}} (empty-of (assoc bare :products []) {:entries opening})))
+    (is (nil? (empty-of table {:entries opening})))
+    (is (nil? (empty-of bare {:scope {:pending true}})))
+    (is (nil? (empty-of (assoc bare :products []) {:scope {:productId "x"}})) "a filtered table says nothing of the rest")))
+
+
+(deftest different-ozon-cards-are-different-rows
+  (let [entry (fn [sku article quantity]
+                {:entry-id (str "opening:c1|:" sku) :revision 1 :kind "opening"
+                 :lines    [{:line-id sku :product-name "Снегоуборщик" :article article :warehouse-name "Ozon" :quantity quantity}]})
+        grid  #(web/stock-grid table {:mode "units" :scope {:pending true} :entries (vec %&)})
+        shown (fn [model] (for [{:keys [id]} (:rows model)] [(:value (column model id "article")) (:value (column model id "total"))]))]
+    (testing "Given two openings of one name and no variant from two Ozon cards"
+      (let [model (grid (entry "1" "OZN6320483363" 3) (entry "2" "OZN6320483734" 5))]
+        (is (= [["OZN6320483363" "3"] ["OZN6320483734" "5"]] (shown model)))
+        (is (= (map :id (:rows model)) (map :rowId (:pending model))) "each is selected on its own")))
+    (is (= 2 (count (:rows (grid (entry "1" "A" 3) (entry "2" "A" 5))))) "two cards with one article")
+    (let [typed (fn [id article] {:entry-id id :revision 1 :kind "opening" :lines [{:line-id id :product-name "Mug" :article article :quantity 1 :warehouse-id "main"}]})]
+      (is (= ["new:name:mug:" "new:name:mug::B"] (map :id (:rows (grid (typed "a" "A") (typed "b" "B"))))) "different articles")
+      (is (= ["new:name:mug:"] (map :id (:rows (grid (typed "a" "A") (typed "b" nil) (typed "c" "A")))))))))
+
+
 (deftest stock-grid-is-one-table-with-pending-openings
   (let [model (web/stock-grid table {:mode "units" :entries opening})]
+    (is (= ["tee-m"] (map :id (:rows model))) "a pending new item is not stock yet")
     (is (= ["expand" "thumb" "product" "category" "store" "item" "article" "barcodes" "unit" "unit-cost" "main" "shop" "total" "actions"] (map :key (:columns model))))
-    (is (= ["tee-m" "new:tee:L"] (map :id (:rows model))) "a row per stock item; a new item has its own row")
-    (is (= [{:row 0 :col 1 :rowspan 2} {:row 0 :col 2 :rowspan 2} {:row 0 :col 3 :rowspan 2}] (:merges model))
+    (is (= [{:row 0 :col 1 :rowspan 2} {:row 0 :col 2 :rowspan 2} {:row 0 :col 3 :rowspan 2}]
+           (:merges (web/stock-grid table {:mode "units" :entries opening :scope {:pending true :editing ["tee-m"]}})))
         "the picture, the product and its category span its items; the store is per item")
     (is (= ["" "" "T-shirt" "" "" "M" "T-100" "" "" "100.00" "5" "3" "8" ""] (cells model "tee-m")))
-    (is (= ["" "" "" "" "" "L" "" "" "" "10" "" "2" "2" ""] (cells model "new:tee:L")) "the pending opening and its total")
     (is (= [{:entry-id "e" :revision 1 :rowId "new:tee:L"}] (:pending model)))
     (testing "outside Preview the table is read-only; Edit opens a row in Preview"
       (is (not-any? :editor (cells-of model "tee-m")))
       (is (= ["stock-edit" "stock-add-item"] (map :type (:actions (peek (cells-of model "tee-m"))))) "the product's first row adds a stock item")
-      (is (= ["stock-edit"] (map :type (:actions (peek (cells-of model "new:tee:L"))))))
       (is (= {:type "stock-add-item" :id "tee" :label "Add stock item" :icon "+"} (last (:actions (peek (cells-of model "tee-m"))))))
-      (is (= ["item-history"] (map :type (:actions (first (cells-of model "tee-m"))))) "history opens from the first column")
-      (is (empty? (:actions (first (cells-of model "new:tee:L")))) "a pending new item has no history yet"))
+      (is (= ["item-history"] (map :type (:actions (first (cells-of model "tee-m"))))) "history opens from the first column"))
     (let [preview (web/stock-grid table {:mode "units" :entries opening :scope {:pending true :editing ["tee-m"]}})]
       (is (= ["tee-m" "new:tee:L"] (map :id (:rows preview))) "an edited row joins Preview; no new stock item row until +")
       (is (= ["tee-m" "new:tee:L" "new-row:tee"]
@@ -124,8 +161,7 @@
 
 (deftest money-mode-shows-amounts
   (let [model (web/stock-grid table {:mode "money" :entries opening})]
-    (is (= ["500.00" "300.00" "800.00"] (subvec (cells model "tee-m") 10 13)))
-    (is (= ["" "20.00" "20.00"] (subvec (cells model "new:tee:L") 10 13))))
+    (is (= ["500.00" "300.00" "800.00"] (subvec (cells model "tee-m") 10 13))))
   (is (= "3" (:value (column (web/stock-grid table {:mode "money" :entries opening :scope {:pending true :editing ["tee-m"]}}) "tee-m" "shop")))
       "Preview is always in units"))
 
@@ -328,7 +364,8 @@
 
 
 (deftest a-move-stays-under-its-old-product-marked-pending
-  (let [model (web/stock-grid counted {:mode "units" :entries [{:entry-id "c" :revision 1 :kind "correction" :lines [] :changes [{:stock-item-id "tee-m" :product-id "mug"}]}]})]
+  (let [model (web/stock-grid counted {:mode  "units"         :entries [{:entry-id "c" :revision 1 :kind "correction" :lines [] :changes [{:stock-item-id "tee-m" :product-id "mug"}]}]
+                                       :scope {:pending true}})]
     (is (some #(= "tee-m" (:id %)) (:rows model)))
     (is (re-find #"move pending" (str (:value (column model "tee-m" "item")) (:display (column model "tee-m" "item")))))))
 
@@ -406,12 +443,11 @@
 
 (deftest findings-mark-the-affected-cells
   (let [sale  [{:entry-id "o" :revision 1 :kind "opening" :lines [{:line-id "l" :stock-item-id "tee-m" :warehouse-id "shop" :quantity 2}]}]
-        model (web/stock-grid counted {:mode     "units" :entries (conj sale (assoc correction :changes [{:stock-item-id "tee-m" :unit "kg" :archive true}]))
+        model (web/stock-grid counted {:mode     "units" :scope {:pending true} :entries (conj sale (assoc correction :changes [{:stock-item-id "tee-m" :unit "kg" :archive true}]))
                                        :findings [{:entry-id "o" :line-id "l" :field :quantity :code :insufficient-stock :level :warning}
                                                   {:entry-id "c" :line-id nil :stock-item-id "tee-m" :field :unit :code :unit-locked :level :error}
                                                   {:entry-id "c"                    :line-id nil :stock-item-id "tee-m" :field :status :code :archive-blocked :level :error
                                                    :related  {:warehouse-id "main"}}]})]
-    (is (nil? (marked (column model "tee-m" "shop"))) "stock checks count pending work, so only Preview shows them")
     (is (= "stock-finding-error" (marked (column model "tee-m" "unit"))))
     (is (re-find #"Cannot archive: stock in Main" (:title (column model "tee-m" "item"))))
     (is (re-find #"stock-row-error" (:className (column model "tee-m" "item"))) "the row shows its highest level")
@@ -430,7 +466,7 @@
 
 (deftest findings-on-new-rows-name-the-related-record
   (let [entry [{:entry-id "e" :revision 1 :kind "opening" :lines [{:line-id "l" :product-id "tee" :variant-label "L" :warehouse-id "shop" :quantity 1}]}]
-        model (web/stock-grid table {:mode     "units" :entries entry
+        model (web/stock-grid table {:mode     "units" :scope {:pending true} :entries entry
                                      :findings [{:entry-id "e" :line-id "l" :field :variant-label :code :new-reference :level :info}
                                                 {:entry-id "e" :line-id "l" :field :barcodes :code :barcode-conflict :level :error
                                                  :related  {:id "mug" :name "Mug"}}]})]
@@ -483,7 +519,7 @@
 
 
 (deftest pending-operations-show-their-effect
-  (let [model (web/stock-grid table {:mode    "units"
+  (let [model (web/stock-grid table {:mode    "units" :scope {:pending true :editing ["tee-m"]}
                                      :entries [{:entry-id "p" :revision 1 :kind "purchase" :lines [{:line-id "p-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 4}]}
                                                {:entry-id "s" :revision 1 :kind "sale" :lines [{:line-id "s-0" :stock-item-id "tee-m" :warehouse-id "main" :quantity 1}]}]})
         main  (nth (cells-of model "tee-m") (.indexOf ^java.util.List (mapv :key (:columns model)) "main"))]
@@ -493,7 +529,7 @@
 
 
 (deftest pending-transfer-moves-both-cells
-  (let [model (web/stock-grid table {:mode    "units"
+  (let [model (web/stock-grid table {:mode    "units" :scope {:pending true :editing ["tee-m"]}
                                      :entries [{:entry-id "t" :revision 1 :kind "transfer" :from-warehouse-id "main" :to-warehouse-id "shop"
                                                 :lines    [{:line-id "t-0" :stock-item-id "tee-m" :quantity 2}]}]})
         cell  #(nth (cells-of model "tee-m") (.indexOf ^java.util.List (mapv :key (:columns model)) %))]
@@ -514,9 +550,9 @@
         model  (web/stock-grid table {:mode "units" :entries opening :stores stores})
         store  (column model "tee-m" "store")]
     (is (= ["web" "Web shop"] ((juxt :value :display) store)))
-    (is (= "" (:value (column model "new:tee:L" "store"))) "a new item has its own store")
     (let [preview (web/stock-grid table {:mode "units" :entries opening :stores stores :scope {:pending true :editing ["tee-m"]}})
           store   (column preview "tee-m" "store")]
+      (is (= "" (:value (column preview "new:tee:L" "store"))) "a new item has its own store")
       (is (= ["" "web"] (map :value (get-in store [:editor :options]))) "only active stores are offered")
       (is (= "store-id" (get-in store [:target :field]))))
     (let [changed (web/stock-grid table {:mode    "units" :stores stores :scope {:pending true}
@@ -530,7 +566,7 @@
 (deftest a-blocker-marks-its-cell-and-names-itself
   (let [entries [{:entry-id "e" :revision 1 :kind "opening" :lines [{:line-id "e-0" :product-id "tee" :variant-label "L" :warehouse-id "shop" :quantity 2}]
                   :blockers [{:line-id "e-0" :field :unit-cost :code :unit-cost-missing}]}]
-        cost    (column (web/stock-grid table {:mode "units" :entries entries}) "new:tee:L" "unit-cost")]
+        cost    (column (web/stock-grid table {:mode "units" :entries entries :scope {:pending true}}) "new:tee:L" "unit-cost")]
     (is (re-find #"stock-finding-error" (:className cost)))
     (is (re-find #"Unit cost is missing" (:title cost))))
   (is (= "Opening: Unit cost is missing."

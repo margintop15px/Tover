@@ -118,8 +118,11 @@ test('find a product, add a stock item with an opening in the one table, review 
   await grid.locator(`input[data-review-entry="new:${productId}:S"]`).uncheck();
   await shot(page, '5-preview');
   await page.locator('.stock-submit').click();
-  await expect.poll(() => grid.evaluate(node => node.model.rows.map(row => row.id))).toContain(`new:${productId}:S`);
   await expect(page.locator('.stock-pending-filter')).toHaveAttribute('aria-pressed', 'false');
+  // Outside Preview only accepted stock shows; the button says that S waits there.
+  await expect(page.locator('.stock-pending-filter')).toHaveClass(/has-pending/);
+  await expect.poll(() => grid.evaluate(node => node.model.rows.map(row => row.id))).not.toContain(`new:${productId}:S`);
+  await expect(grid.locator('td.stock-cell-pending')).toHaveCount(0);
   const findM = () => grid.evaluate(node => node.model.rows.find(row => row.label === 'M' && !row.id.startsWith('new'))?.id);
   await expect.poll(findM).toBeTruthy();
   const itemM = await findM();

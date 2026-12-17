@@ -493,17 +493,69 @@
                  (sort-by #(records/name-key (or (text (first %) k) "")) order)))))
 
 
+(defn- product-key
+  "The product of a line of a new stock item: its id, or its typed name."
+  {:malli/schema [:=> [:cat :map] :string]}
+  [{:keys [product-id product-name]}]
+  (or product-id (str "name:" (some-> product-name str/trim not-empty (str/replace #"\s+" " ") records/name-key))))
+
+
+(defn- with-new-rows
+  "Pending lines with `:new-row`, the row of a stock item still to be created: its product and variant. Lines of
+  different Ozon cards or with different articles are different stock items; the first article keeps the plain id, so a
+  typed one does not move its row."
+  {:malli/schema [:=> [:cat [:sequential :map]] [:sequential :map]]}
+  [lines]
+  (let [plain         #(str "new:" (product-key %) ":" (some-> (:variant-label %) str/trim))
+        card          (comp provenance/opening-listing :entry-id)
+        article       #(some-> (:article %) str/trim not-empty)
+        first-article (reduce (fn [found line] (cond-> found (and (article line) (not (card line)) (not (found (plain line)))) (assoc (plain line) (article line))))
+                              {} (remove :stock-item-id lines))]
+    (for [line lines]
+      (cond-> line
+        (not (:stock-item-id line))
+        (assoc :new-row (str (plain line)
+                             (cond (card line) (str ":" (card line))
+                                   (and (article line) (not= (article line) (first-article (plain line)))) (str ":" (article line)))))))))
+
+
+(defn- pending-rows
+  "Every pending opening and correction with its row, shown or filtered out; `lines` are the openings' lines."
+  {:malli/schema [:=> [:cat [:sequential :map] [:sequential :map]] [:vector :map]]}
+  [lines corrections]
+  (vec (concat
+         (distinct (for [{:keys [entry-id revision stock-item-id new-row] :as line} lines]
+                     (cond-> {:entry-id entry-id :revision revision :rowId (or stock-item-id new-row)}
+                       (blocked? line) (assoc :blocked true))))
+         (for [{:keys [entry-id revision lines changes]} corrections]
+           {:entry-id entry-id :revision revision :rowId (or (:stock-item-id (first lines)) (:stock-item-id (first changes)))}))))
+
+
+(defn- no-stock
+  "What the table says instead of rows while nothing is accepted: with a link to the pending operations, if any."
+  {:malli/schema [:=> [:cat [:sequential :map] :boolean] [:maybe :map]]}
+  [products pending?]
+  (when (every? (comp empty? :cells) (mapcat :items products))
+    (cond-> {:text (i18n/t "No accepted stock yet")}
+      pending? (assoc :link {:href "/operations" :text (i18n/t "Pending operations")}))))
+
+
 (defn stock-grid
   "The stock table as one grid: a row per stock item under its product (merged with the product's category), its store,
   the item's details, a column per warehouse, Total and the row actions. Outside Preview it is read-only; Edit opens a
   row in Preview (`:editing` in the scope), where every cell is editable and each product offers a new stock item row.
-  Pending openings and corrections show in their cells. Draft `findings` mark the cells they concern; `:sort`,
+  Pending work shows in Preview only; `:pending` lists it in both, and `:empty` says that nothing is accepted. Draft `findings` mark the cells they concern; `:sort`,
   `:direction` and `:filters` order and narrow the products."
   {:malli/schema [:=> [:cat :map [:map [:mode [:enum "units" "money"]]]] :map]}
   [{:keys [warehouses products currency]} {:keys [mode scope entries findings stock-items categories stores images] :as options}]
   (let [{:keys [productId itemId productName newRow pending addTo newRowId]} scope
+        preview? (boolean pending)
+        all-pending (pending-rows (with-new-rows (pending-lines (filter #(= "opening" (:kind % "opening")) entries))) (filter #(= "correction" (:kind %)) entries))
+        nothing (when-not (or preview? productId itemId) (no-stock products (boolean (seq entries))))
+        entries (if preview? entries [])
+        findings (if preview? findings [])
         editing (set (:editing scope))
-        lines (pending-lines (filter #(= "opening" (:kind % "opening")) entries))
+        lines (with-new-rows (pending-lines (filter #(= "opening" (:kind % "opening")) entries)))
         ;; ponytail: one Correction per row; a second member's correction of the same item only shows in Submit.
         corrections (filter #(= "correction" (:kind %)) entries)
         operations (group-by :stock-item-id
@@ -527,9 +579,7 @@
                      (not-every? (comp known :warehouse-id) lines) (conj {:id no-warehouse :name (i18n/t "No warehouse")}))
         at-item (group-by :stock-item-id (filter :stock-item-id lines))
         key #(some-> % str/trim not-empty (str/replace #"\s+" " ") records/name-key)
-        group-of #(or (:product-id %) (str "name:" (key (:product-name %))))
-        new-lines (group-by group-of (remove :stock-item-id lines))
-        preview? (boolean pending)
+        new-lines (group-by product-key (remove :stock-item-id lines))
         ctx {:mode mode :currency currency :warehouses warehouses :preview? preview? :stores stores}
         category-name (into {} (map (juxt :category-id :name)) categories)
         choices (fn [rows id-key] (into [{:value "" :label ""}]
@@ -545,9 +595,10 @@
                            {:value label :className "stock-product-cell"}
                            (pick "category-id" category-id category-name categories :category-id)]))
         new-rows (fn [group base-of]
-                   (for [[variant ls] (group-by #(or (some-> (:variant-label %) str/trim) "") (new-lines group))]
-                     {:id      (str "new:" group ":" variant) :label             (if (seq variant) variant (i18n/t "New stock item"))
-                      :details (line-values (first ls))       :details-editable? true :base (base-of variant) :lines ls}))
+                   (for [ls   (vals (group-by :new-row (new-lines group)))
+                         :let [variant (or (some-> (:variant-label (first ls)) str/trim) "")]]
+                     {:id      (:new-row (first ls))    :label             (if (seq variant) variant (i18n/t "New stock item"))
+                      :details (line-values (first ls)) :details-editable? true :base (base-of variant) :lines ls}))
         typed-keys ["article" "barcodes" "unit" "unit-cost" "category-id" "store-id"]
         blank-row (fn [group base taken]
                     (let [id    (str "new-row:" group)
@@ -637,12 +688,13 @@
                                  (and (zero? i) add) (update :cells #(update-in % [(dec (count %)) :actions] (fnil conj [])
                                                                                 {:type "stock-add-item" :id add :label (i18n/t "Add stock item") :icon "+"}))))
                              rows))
+        new-row-of (into {} (map (juxt (juxt :entry-id :line-id) :new-row)) lines)
         row-of (into {} (for [{:keys [entry-id kind] :as entry} entries
                               {:keys [line-id stock-item-id variant-label warehouse-id] :as line} (:lines entry)]
                           [[entry-id line-id]
                            {:row       (if (or stock-item-id (= "correction" kind))
                                          stock-item-id
-                                         (str "new:" (group-of line) ":" (or (some-> variant-label str/trim) "")))
+                                         (or (new-row-of [entry-id line-id]) (str "new:" (product-key line) ":" (or (some-> variant-label str/trim) ""))))
                             :warehouse warehouse-id}]))
         item-names (into {} (for [{:keys [name items]} products {:keys [stock-item-id variant-label]} items]
                               [stock-item-id (str name (when (not-empty variant-label) (str " / " variant-label)))]))
@@ -652,28 +704,20 @@
         rows (mark-findings (vec (map-indexed #(assoc %2 :rowIndex %1 :groupIndex %1 :groupId (:id %2)) (apply concat built)))
                             column-keys
                             ;; What blocks review marks its cell too, so a refused Submit points at what to fill in.
-                            ;; Stock checks count work not yet accepted, so only Preview, where it is submitted, shows them.
-                            (concat (cond->> findings (not preview?) (remove (comp #{:insufficient-stock} :code)))
+                            (concat findings
                                     (for [{:keys [entry-id blockers]} entries b blockers :when (:line-id b)]
                                       (assoc b :entry-id entry-id :level :error)))
                             row-of names)
         merges (second (reduce (fn [[start acc] group]
                                  [(+ start (count group))
                                   (cond-> acc (< 1 (count group)) (into (for [x (range offset (+ offset 3))] {:row start :col x :rowspan (count group)})))])
-                               [0 []] built))
-        ;; Every pending opening with its row, shown or filtered out.
-        all-pending (concat
-                      (distinct (for [{:keys [entry-id revision stock-item-id variant-label] :as line} lines]
-                                  (cond-> {:entry-id entry-id :revision revision
-                                           :rowId    (or stock-item-id (str "new:" (group-of line) ":" (some-> variant-label str/trim)))}
-                                    (blocked? line) (assoc :blocked true))))
-                      (for [{:keys [entry-id revision lines changes]} corrections]
-                        {:entry-id entry-id :revision revision :rowId (or (:stock-item-id (first lines)) (:stock-item-id (first changes)))}))]
-    {:id          "stock"           :editable true :rowHeaders false :merges merges :editStates [] :showPrevious false
-     :layoutScope "stock"
-     :pending     (vec all-pending)
-     :columns     columns
-     :rows        rows}))
+                               [0 []] built))]
+    (cond-> {:id          "stock"     :editable true :rowHeaders false :merges merges :editStates [] :showPrevious false
+             :layoutScope "stock"
+             :pending     all-pending
+             :columns     columns
+             :rows        rows}
+      nothing (assoc :empty nothing))))
 
 
 (defn problem-message
@@ -1126,6 +1170,7 @@
        [:button.sheet-icon-button.stock-pending-filter {:type "button" :aria-pressed "false" :title (i18n/t "Preview pending changes") :aria-label (i18n/t "Preview pending changes")} (ui/sheet-icon :preview)]
        [:button.sheet-icon-button.stock-submit {:type "button" :disabled true :title (i18n/t "Submit pending changes") :aria-label (i18n/t "Submit pending changes")} (ui/sheet-icon :submit)]]]
      [:div.catalogue-notice.stock-notice {:role "status"}]
+     [:p.stock-empty {:role "status" :hidden true}]
      [:inventory-grid#stock-grid.stock-grid {:data-ignore-morph "" :aria-label (i18n/t "Stock")}]]))
 
 

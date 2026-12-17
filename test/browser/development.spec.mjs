@@ -5,5 +5,6 @@ test('development inventory uses the same empty durable data layer without demo 
   await signIn(page);
   await expect(page.locator('#stock-grid')).toBeVisible();
   await expect.poll(() => page.locator('#stock-grid').evaluate(grid => grid.model.rows.length)).toBe(0);
+  await expect(page.locator('.stock-empty')).toHaveText('No accepted stock yet');
   await expect(page.getByText('Demo data', { exact: true })).toHaveCount(0);
 });
