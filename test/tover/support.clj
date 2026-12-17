@@ -32,7 +32,7 @@
   (system/system
     {:stores    (cond-> {}
                   datasource (assoc :directory (postgres/store {:datasource datasource}))
-                  repo (assoc :catalogue (bel-rdf/store {:repo repo :graphs catalogues/graphs :guard catalogues/legacy-guard})))
+                  repo (assoc :catalogue (bel-rdf/store {:repo repo :graphs catalogues/graphs :guard catalogues/legacy-guard :validate? false})))
      :journal   :directory
      :scope     :workspace
      :authority {:store :directory :impl 'tover.identity.session/->CurrentSession}
@@ -45,7 +45,7 @@
   [{:keys [datasource repo mailer origin]}]
   (system/system
     {:stores    (cond-> {:directory (postgres/store {:datasource datasource})}
-                  repo (assoc :catalogue (bel-rdf/store {:repo repo :graphs catalogues/graphs})))
+                  repo (assoc :catalogue (bel-rdf/store {:repo repo :graphs catalogues/graphs :validate? false})))
      :journal   :directory
      :scope     :workspace
      :resources {:mailer mailer :origin origin}}))

@@ -1,10 +1,20 @@
 (ns tover.shared.rdf-test
-  (:require [clojure.java.io :as io]
+  (:require [bel-rdf.adapter :as adapter]
+            [bel.core :as bel]
+            [bel.core-test :as bel-test]
+            [bel.store :as store]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tover.catalogues.persistence :as catalogues]
             [tover.shared.rdf :as rdf])
-  (:import [java.nio.file Files]
+  (:import [java.io StringReader]
+           [java.nio.file Files]
+           [org.eclipse.rdf4j.model Statement]
            [org.eclipse.rdf4j.model.impl SimpleValueFactory]
-           [org.eclipse.rdf4j.model.vocabulary XSD]))
+           [org.eclipse.rdf4j.model.vocabulary RDF XSD]
+           [org.eclipse.rdf4j.repository RepositoryException]
+           [org.eclipse.rdf4j.rio RDFFormat Rio]))
 
 
 (defn- with-repository
@@ -134,3 +144,33 @@
       (rdf/with-transaction [conn {:repo repo :level :snapshot}]
         (is (thrown? clojure.lang.ExceptionInfo
                      (rdf/select conn values-query {:subject nil})))))))
+
+
+(deftest a-bel-commit-is-not-validated
+  (with-repository
+    (fn [repo _]
+      (let [incomplete! (fn [options]
+                          (store/-transact (adapter/store (merge {:repo repo :graphs catalogues/graphs} options)) :serializable
+                                           (fn [tx]
+                                             (rdf/add! tx graph (rdf/iri "urn:test:entry") RDF/TYPE (rdf/iri "urn:tover:inventory-v1:InventoryEntry"))
+                                             :committed)))]
+        (is (thrown? RepositoryException (incomplete! {})) "an inventory entry without its kind breaks a shape")
+        (is (= :committed (incomplete! {:validate? false})))))))
+
+
+(deftest no-bel-record-is-described-by-the-shapes
+  ;; Bel stores skip SHACL (`:validate? false`) because the installed package says nothing about their records. A shape
+  ;; or class about a Bel record needs validation back on first: see `resources/tover/config.edn`.
+  (bel-test/isolated-registry
+    (fn []
+      (bel/init! {:scan-ns ['tover]})
+      (let [models (vals (:models (bel/operations)))]
+        (is (seq models))
+        (doseq [{:keys [type fields]} (map adapter/vocabulary models)
+                iri                   (cons type (vals fields))]
+          (is (str/starts-with? (str iri) "urn:bel:"))))))
+  (doseq [file      ["inventory/shapes.ttl" "inventory/ontology.ttl"]
+          statement (Rio/parse (StringReader. (slurp (io/resource file))) "urn:tover:inventory-v1:" RDFFormat/TURTLE
+                               (make-array org.eclipse.rdf4j.model.Resource 0))
+          term      [(.getSubject ^Statement statement) (.getPredicate ^Statement statement) (.getObject ^Statement statement)]]
+    (is (not (str/includes? (str term) "urn:bel:")) (str file " describes a Bel record"))))

@@ -175,7 +175,7 @@
   (let [{:keys [repo in-flight]} (configured! connector)
         prefix                   (str (subject ""))]
     (try
-      (adapter/transact repo :serializable
+      (adapter/transact repo :serializable true
                         (fn [conn]
                           (let [secrets (mapv :secret (rdf/select conn '{:select [?secret] :where [[?secret ?p ?key]]}
                                                                   {:p sealed-key}))

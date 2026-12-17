@@ -238,10 +238,10 @@
 
 
 (defn transact
-  {:malli/schema [:=> [:cat :any :keyword [:fn fn?]] :any]}
-  [repo isolation f]
+  {:malli/schema [:=> [:cat :any :keyword :boolean [:fn fn?]] :any]}
+  [repo isolation validate? f]
   (try
-    (rdf/with-transaction [tx {:repo repo :level (if (= :repeatable-read isolation) :snapshot isolation)}]
+    (rdf/with-transaction [tx {:repo repo :level (if (= :repeatable-read isolation) :snapshot isolation) :validate? validate?}]
       (f tx))
     (catch RepositoryException error
       (if (some #(instance? SailConflictException %) (take-while some? (iterate ex-cause error)))
@@ -264,7 +264,7 @@
 (defn pending
   {:malli/schema [:=> [:cat :any [:fn fn?]] [:vector :map]]}
   [repo graphs]
-  (transact repo :repeatable-read
+  (transact repo :repeatable-read true
             (fn [tx]
               (with-open [rows (.getStatements ^RepositoryConnection tx nil (term :pending) nil false (make-array Resource 0))]
                 (mapv (fn [^Statement statement]
@@ -275,9 +275,9 @@
 
 
 (defn acknowledge!
-  {:malli/schema [:=> [:cat :any [:fn fn?] :map] :nil]}
-  [repo graphs delivery]
-  (transact repo :serializable
+  {:malli/schema [:=> [:cat :any [:fn fn?] :boolean :map] :nil]}
+  [repo graphs validate? delivery]
+  (transact repo :serializable validate?
             (fn [tx]
               (let [context {:tx tx :graphs graphs :scope (store/store-scope (get-in delivery [:request :scope]))}
                     graph   (graph context :delivery)
@@ -290,9 +290,9 @@
   nil)
 
 
-(defrecord RdfStore [repo graphs guard]
+(defrecord RdfStore [repo graphs guard validate?]
   store/Transactional
-  (-transact [_ isolation f] (transact repo isolation f))
+  (-transact [_ isolation f] (transact repo isolation validate? f))
 
   store/Store
   (-load [_ tx scope model id] (load-model {:tx tx :graphs graphs :scope scope} model id))
@@ -306,20 +306,22 @@
     (when guard (guard tx scope))
     (acceptance {:tx tx :graphs graphs :scope scope} command-id))
   (-pending [_] (pending repo graphs))
-  (-ack! [_ delivery] (acknowledge! repo graphs delivery)))
+  (-ack! [_ delivery] (acknowledge! repo graphs validate? delivery)))
 
 
-(alter-meta! #'->RdfStore assoc :malli/schema [:=> [:cat :any [:fn fn?] [:maybe [:fn fn?]]] :map])
+(alter-meta! #'->RdfStore assoc :malli/schema [:=> [:cat :any [:fn fn?] [:maybe [:fn fn?]] :boolean] :map])
 (alter-meta! #'map->RdfStore assoc :malli/schema [:=> [:cat :map] :map])
 
 
 (defn store
   "An RDF store. `graphs` maps an adapter scope to {:domain iri :delivery iri}; optional `guard` (fn [tx scope])
-  runs before acceptance lookup and may refuse with :migration-required."
-  {:malli/schema [:=> [:cat [:map [:repo :any] [:graphs [:fn fn?]] [:guard {:optional true} [:fn fn?]]]]
+  runs before acceptance lookup and may refuse with :migration-required. `:validate? false` commits without the
+  repository's SHACL shapes: for records no shape describes, whose commits would only pay for the check."
+  {:malli/schema [:=> [:cat [:map [:repo :any] [:graphs [:fn fn?]] [:guard {:optional true} [:fn fn?]]
+                             [:validate? {:optional true} :boolean]]]
                   [:fn #(instance? RdfStore %)]]}
-  [{:keys [repo graphs guard]}]
-  (->RdfStore repo graphs guard))
+  [{:keys [repo graphs guard validate?] :or {validate? true}}]
+  (->RdfStore repo graphs guard validate?))
 
 
 (defn- rdf-store-key

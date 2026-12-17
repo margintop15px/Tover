@@ -35,7 +35,7 @@ const program = `
   (def services (let [services (assoc (fixtures/system) :origin ${JSON.stringify(origin)})]
                   (assoc services :bel/system (assoc-in (fixtures/bel-system services) [:stores :catalogue]
                                                         (bel-rdf/store {:repo catalogue-repo :graphs catalogues/graphs
-                                                                        :guard catalogues/legacy-guard})))))
+                                                                        :guard catalogues/legacy-guard :validate? false})))))
   ${process.env.TOVER_BROWSER_MANAGEMENT_FIXTURES === 'true' ? `
   (let [at (java.time.Instant/parse "2026-01-01T00:00:00Z")
         id #(java.util.UUID/fromString %)

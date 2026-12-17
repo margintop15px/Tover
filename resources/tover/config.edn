@@ -40,10 +40,14 @@
  [:bel-postgres.adapter/store :tover.app/directory]
  {:datasource #ig/ref :tover.app/datasource}
 
+ ;; `:validate? false` in both RDF stores: the installed SHACL shapes describe no Bel record, and checking them slowed
+ ;; every commit by all workspaces' data. Bel records are checked by command decisions and Malli schemas. Writing a
+ ;; shape for a Bel model needs validation on again (`tover.shared.rdf-test` fails until then).
  [:bel-rdf.adapter/store :tover.app/catalogue]
- {:repo   #ig/ref :tover.app/repo
-  :graphs tover.catalogues.persistence/graphs
-  :guard  tover.catalogues.persistence/legacy-guard}
+ {:repo      #ig/ref :tover.app/repo
+  :graphs    tover.catalogues.persistence/graphs
+  :guard     tover.catalogues.persistence/legacy-guard
+  :validate? false}
 
  [:bel/system :tover.app/bel-system]
  {:stores    {:directory #ig/ref :tover.app/directory :catalogue #ig/ref :tover.app/catalogue}
@@ -78,7 +82,7 @@
 
  [:bel-rdf.adapter/store :tover.app/journal-catalogue]
  #tover/when [#ref [:tover/journal?]
-              {:repo #ig/ref :tover.app/repo :graphs tover.catalogues.persistence/graphs}]
+              {:repo #ig/ref :tover.app/repo :graphs tover.catalogues.persistence/graphs :validate? false}]
 
  [:bel/system :tover.app/delivery-system]
  #tover/when [#ref [:tover/journal?]

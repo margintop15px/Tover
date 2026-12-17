@@ -560,6 +560,8 @@
            (get c [:bel-postgres.jdbc/datasource ::app/journal-datasource])))
     (is (= {:directory (ig/ref ::app/journal-directory) :catalogue (ig/ref ::app/journal-catalogue)}
            (get-in c [[:bel/system ::app/delivery-system] :stores])))
+    (doseq [store [::app/catalogue ::app/journal-catalogue]]
+      (is (false? (:validate? (get c [:bel-rdf.adapter/store store]))) "no shape describes a Bel record, so both stores skip SHACL"))
     (is (= {:mailer nil :origin "http://localhost:3030" :marketplace (ig/ref :tover.marketplace.connector/connector)}
            (get-in c [[:bel/system ::app/delivery-system] :resources])))
     (is (= (ig/ref ::app/delivery-system) (:bel.delivery/worker c)))
