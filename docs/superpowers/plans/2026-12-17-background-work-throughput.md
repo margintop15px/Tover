@@ -142,13 +142,13 @@ Skipping SHACL for Bel transactions narrows "validate candidate graphs before ac
 
 - Task 2: `:validate? false` opens the store's transactions on NativeStore below the SHACL layer, not with a setting per transaction. The layer reads "is the store empty" as each transaction begins, so any two serializable commits at the same time conflicted, whatever they wrote.
 - Task 3: the connection's warehouse mapping revisions sit once on the batch. A processor's `:catch` may return several requests; a batch whose commit fails is tried operation by operation.
-- Task 4: `tover.marketplace.marks`. `records/publish` marks the workspace, so every catalogue and inventory command does. A busy workspace, found work and a failed look wait a minute after the last look. An idle round reads nothing; the list of connections is read once a minute.
+- Task 4: `tover.marketplace.marks`. `records/publish` marks the workspace, so every catalogue and inventory command does. A busy workspace, found work and a failed look wait a minute after the last look. Between changes the four readers load no facts and read the list of connections once a minute. The fetcher still reads that list every second, now in one transaction (56 ms for 100 connections); Stage B has to remove that before there are thousands.
 
 | Instrumented benchmark, 1,350 warehouses | Result |
 | --- | --- |
 | One operation, 1 other client / 10 other clients | 2.7 ms / 2.8 ms |
 | 1 / 2 / 4 clients at once | 300 / 403 / 341 operations/s, no conflicts |
-| Reading 100 connections, once a minute | 56 ms |
+| Reading the list of 100 connections | 56 ms |
 
 **Stage A can be deployed on its own.** Compare a real first load with today's 20–25 operations a minute before starting Stage B.
 

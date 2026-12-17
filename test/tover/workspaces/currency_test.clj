@@ -59,7 +59,9 @@
 (deftest owner-changes-currency
   (is (= [{:type ::model/workspace-currency-changed
            :data {:currency-key "currency" :currency "RUB" :previous-currency "EUR" :changed-by owner :changed-at at}}]
-         (mapv #(select-keys % [:type :data]) (:events (decide nil {:currency "RUB"}))))))
+         (mapv #(select-keys % [:type :data]) (:events (decide nil {:currency "RUB"})))))
+  (is (= [[:tover.catalogues.records/inventory-changed {:workspace-id workspace}]] (:fx (decide nil {:currency "RUB"})))
+      "its marketplace connections are looked at again"))
 
 
 (deftest changed-currency-is-shown-and-relabels

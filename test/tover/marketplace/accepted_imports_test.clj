@@ -562,6 +562,12 @@
         (seed! ctx ::sync/external-warehouse-observed
                (assoc (external-warehouse "ozon-cluster" "4039" "Москва") :external-warehouse-id id :entity-id id :connection-id c2))
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Already used for another Ozon warehouse" (link! "4039")))
+        (is (= [[:tover.catalogues.records/inventory-changed {:workspace-id (:workspace-id ctx)}]]
+               (:fx (runtime/decide :tover.marketplace.warehouses.model/link-warehouse-to-cluster
+                                    {:scope     {:workspace-id (:workspace-id ctx)} :actor (random-uuid) :now (java.time.Instant/now) :mappings {} :linked {}
+                                     :externals [{:external-warehouse-id id :provider-warehouse-type "ozon-cluster" :warehouse-type "ozon-cluster"}]}
+                                    {:connection-id c2 :external-warehouse-id id :warehouse-id "free"})))
+            "what the store proposes is looked at again")
         (link! "7")
         (is (= "ozon-7" (get-in (runtime/coeffect :tover.marketplace.warehouses.model/mappings ctx {}) [(str c2 ":ozon-cluster:7") :warehouse-id])))))))
 
