@@ -259,7 +259,10 @@
                                               (:id request)
                                               {:command-id (runtime/processor-command-id ::operations/marketplace-operation-intake request)
                                                :input      (:input request)}))
-                          (count found)))
+                          ;; How many operations changed something: a batch holds up to 100.
+                          (reduce + (map #(count (get-in % [:input :operations] [%])) found))))
+     :propose-batch!  (fn [command-id input]
+                        (execute! as-connector ::operations/propose-imported-operations command-id (assoc input :connection-id c)))
      :accept-imports! (fn []
                         ;; A member checks every pending import entry and submits them together. The number accepted.
                         (let [found (sort-by :entry-id (filter (comp provenance/import-entry-id? :entry-id) (runtime/coeffect ::entries/pending ctx {})))
@@ -506,6 +509,147 @@
         (is (= :stale (failure #(propose! "p" input))) "the mapping intake read is no longer current")
         (is (= :stale (failure #(propose! "p2" {:source-operation-id (source-id "P1") :revision 2}))) "nor is the revision")
         (is (nil? (entry (entry-of "P1"))))))))
+
+
+(defn- supply-of
+  "A completed supply of 25 red (24 approved) and 10 blue (10) from the seller warehouse to the FBO hub, at `revision`."
+  {:malli/schema [:=> [:cat :int] :map]}
+  [revision]
+  (let [id (str c ":supply:M1")]
+    (merge (operation "M1" revision)
+           {:source-operation-id id :entity-id        id  :source-revision-id (str id "#" revision)  :kind "supply" :status "completed"
+            :from-warehouse      seller :to-warehouse hub :occurred-at        "2026-11-20T08:00:00Z"
+            :lines               (observations/write-json [{:line-key "1" :identifiers [{:type "sku" :value "100"}] :quantity "24" :declared-quantity "25" :warehouse hub}
+                                                           {:line-key "2" :identifiers [{:type "sku" :value "200"}] :quantity "10" :declared-quantity "10" :warehouse hub}])})))
+
+
+;; Many operations in one commit
+
+
+(defn- events-of
+  "The accepted events of the workspace's undelivered commands, without what differs between any two runs."
+  {:malli/schema [:=> [:cat :map] [:vector :any]]}
+  [system]
+  (->> (store/-pending (get-in system [:stores :catalogue]))
+       (mapcat (comp :events :delivery))
+       (mapv (fn [{:keys [type data]}] [type (dissoc data :proposed-at)]))))
+
+
+(defn- mixed-operations
+  "A sale, a sale nothing is dated, a sale of an unknown listing, and a supply with its shortage."
+  {:malli/schema [:=> [:cat] [:vector :map]]}
+  []
+  [(operation "P1" 1) (operation "P2" 1 :occurred-at nil) (operation "P3" 1 :lines (lines "999" "2")) (supply-of 1)])
+
+
+(deftest a-batch-saves-what-single-commands-save
+  (let [run    (fn [save!]
+                 (support/with-store
+                   (fn [repo _]
+                     (let [{:keys [ctx system observe!] :as given} (setup! repo)]
+                       (run! observe! (mixed-operations))
+                       (save! given (sort (keys (proposals/with-shortages (:operations (operations/load-facts ctx c))))))
+                       (sort-by pr-str (events-of system))))))
+        single (run (fn [{:keys [propose!]} ids]
+                      (doseq [id ids] (propose! id {:source-operation-id id :revision 1}))))
+        batch  (run (fn [{:keys [propose-batch!]} ids]
+                      (propose-batch! "b" {:operations (mapv #(hash-map :source-operation-id % :revision 1) ids)})))]
+    (is (= 5 (count (filter (comp #{::provenance/imported-operation-proposed} first) batch))))
+    (is (= single batch))))
+
+
+(deftest an-operation-changed-since-intake-is-left-out
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx observe! intake! propose-batch! pending import source-id entry-of]} (setup! repo)
+            id (entry-of "P1")]
+        (observe! (operation "P1" 1))
+        (intake!)
+        (save! ctx id 1 {:occurred-at "2026-11-10T09:00:00Z"
+                         :lines       [{:line-id (str (source-id "P1") "/1") :stock-item-id "red" :warehouse-id "home" :quantity 1}]})
+        (doseq [source ["P1" "P2" "P3"]] (observe! (operation source 2)))
+        (propose-batch! "b" {:operations [{:source-operation-id (source-id "P1") :revision 2 :entry-revision 1}
+                                          {:source-operation-id (source-id "P2") :revision 1 :entry-revision 0}
+                                          {:source-operation-id (source-id "P3") :revision 2 :entry-revision 0}
+                                          {:source-operation-id (source-id "none") :revision 1}]})
+        (is (= [2 member [1]] ((juxt :revision :saved-by #(mapv :quantity (:lines %))) (pending id))) "the member's save stays")
+        (is (= 1 (:revision (import (source-id "P1")))))
+        (is (nil? (pending (entry-of "P2"))) "an operation observed again since is read again first")
+        (is (some? (pending (entry-of "P3"))))))))
+
+
+(deftest a-batch-is-refused-as-a-whole
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx system observe! propose-batch! pending source-id entry-of]} (setup! repo)
+            input {:operations [{:source-operation-id (source-id "P1") :revision 1}]}]
+        (observe! (operation "P1" 1))
+        (is (= :not-permitted
+               (failure #(execute! {:workspace-id workspace :bel/system system :bel/service ::operations/marketplace-operation-intake :user-id member}
+                                   ::operations/propose-imported-operations "other" (assoc input :connection-id c)))))
+        (is (= :stale (failure #(propose-batch! "mapped" (assoc input :warehouse-mapping-revisions {seller 7}))))
+            "a warehouse mapping changed since intake read them")
+        (seed! ctx ::connections/marketplace-connection-paused
+               {:connection-id c :sync-state "paused" :reason "manager" :paused-by (str member) :paused-at at})
+        (is (= :connection-paused (failure #(propose-batch! "paused" input))))
+        (is (nil? (pending (entry-of "P1"))))))))
+
+
+(defn- run-intake!
+  "One round of the processor as the worker runs it."
+  {:malli/schema [:=> [:cat :map] :map]}
+  [system]
+  (let [id ::operations/marketplace-operation-intake]
+    (#'runtime/run-processor! system id (get-in (bel/operations) [:processors id]))))
+
+
+(deftest one-broken-operation-does-not-stop-its-batch
+  (testing "unreadable to intake"
+    (support/with-store
+      (fn [repo _]
+        (let [{:keys [system observe! pending entry-of]} (setup! repo)]
+          (observe! (operation "P1" 1))
+          (observe! (operation "P2" 1 :lines "not json"))
+          (observe! (operation "P3" 1))
+          (is (= {:executed 1 :failed 0} (run-intake! system)))
+          (is (= [true false true] (mapv (comp some? pending entry-of) ["P1" "P2" "P3"])))))))
+  (testing "refused at commit: each operation is tried alone"
+    (support/with-store
+      (fn [repo _]
+        (let [{:keys [system observe! pending source-id entry-of]} (setup! repo)
+              assess operations/assess]
+          (run! #(observe! (operation % 1)) ["P1" "P2" "P3"])
+          (with-redefs [operations/assess (fn [facts operation entry now]
+                                            (cond-> (assess facts operation entry now)
+                                              (= (source-id "P2") (:source-operation-id operation))
+                                              (assoc-in [:propose 0 :data :kind] "nonsense")))]
+            (is (= {:executed 2 :failed 2} (run-intake! system)) "the batch and P2 fail"))
+          (is (= [true false true] (mapv (comp some? pending entry-of) ["P1" "P2" "P3"]))))))))
+
+
+(deftest intake-asks-in-batches-of-100
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx system intake!]} (setup! repo)]
+        (seed-all! ctx (for [i (range 250)] [::sync/source-operation-observed (operation (format "S%03d" i) 1)]))
+        (let [found (mapv :input (runtime/coeffect ::operations/operations-to-propose {:bel/system system} {}))
+              ids   (mapcat (comp (partial map :source-operation-id) :operations) found)]
+          (is (= [100 100 50] (mapv (comp count :operations) found)))
+          (is (= ids (sort ids)) "in source operation order"))
+        (is (= 250 (intake!)))
+        (is (= 0 (intake!)))))))
+
+
+(deftest a-repeated-batch-changes-nothing
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [observe! propose-batch! entry import source-id entry-of]} (setup! repo)
+            input {:operations [{:source-operation-id (source-id "P1") :revision 1}]}]
+        (observe! (operation "P1" 1))
+        (is (seq (:event-ids (propose-batch! "b" input))))
+        (let [before [(entry (entry-of "P1")) (import (source-id "P1"))]]
+          (is (= [] (:event-ids (propose-batch! "b2" input))))
+          (is (= before [(entry (entry-of "P1")) (import (source-id "P1"))])))))))
 
 
 (deftest paused-connection
@@ -987,18 +1131,6 @@
 
 
 ;; Board 2026-12-02 · a supply's shortage
-
-
-(defn- supply-of
-  "A completed supply of 25 red (24 approved) and 10 blue (10) from the seller warehouse to the FBO hub, at `revision`."
-  {:malli/schema [:=> [:cat :int] :map]}
-  [revision]
-  (let [id (str c ":supply:M1")]
-    (merge (operation "M1" revision)
-           {:source-operation-id id :entity-id        id  :source-revision-id (str id "#" revision)  :kind "supply" :status "completed"
-            :from-warehouse      seller :to-warehouse hub :occurred-at        "2026-11-20T08:00:00Z"
-            :lines               (observations/write-json [{:line-key "1" :identifiers [{:type "sku" :value "100"}] :quantity "24" :declared-quantity "25" :warehouse hub}
-                                                           {:line-key "2" :identifiers [{:type "sku" :value "200"}] :quantity "10" :declared-quantity "10" :warehouse hub}])})))
 
 
 (deftest a-supply-shortage-is-its-own-row

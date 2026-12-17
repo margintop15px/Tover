@@ -129,6 +129,20 @@
     (is (= 2 (count @(:journal store))) "the replacement keeps its identity too")))
 
 
+(defprocessor splitting-processor
+  {:todo ::due}
+  [numbers]
+  (let [request (fn [n] {:type :command :id ::record-or-reject :scope {:workspace-id workspace} :actor actor :input {:n n}})]
+    (assoc (request (reduce min numbers)) :catch (fn [_] (mapv request numbers)))))
+
+
+(deftest failed-request-may-name-several
+  (let [[store system] (setup nil [[-1 2 3] [4 5]])]
+    (with-redefs-fn {#'runtime/authorize! (constantly nil)}
+      #(is (= {:executed 3 :failed 2} (run-only ::splitting-processor system)) "-1 fails as the batch and alone; 2 and 3 are recorded, and 4"))
+    (is (= 3 (count @(:journal store))))))
+
+
 (deftest command-id-is-derived
   (let [req {:id ::record :scope {:workspace-id workspace} :input {:n 1}}
         id  (runtime/processor-command-id ::p req)]

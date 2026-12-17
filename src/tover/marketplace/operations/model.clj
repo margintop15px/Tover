@@ -298,6 +298,13 @@
 ;; Decision
 
 
+(defn- warehouse-revisions
+  "The revision of each of the connection's warehouse mappings."
+  {:malli/schema [:=> [:cat :map] [:map-of :string :int]]}
+  [facts]
+  (into {} (keep (fn [[id m]] (when (:mapping-revision m) [id (:mapping-revision m)]))) (:warehouse-mappings facts)))
+
+
 (defn mapping-revisions
   "The mapping revisions the operation's proposal reads: its lines' product mappings and the connection's
   warehouse mappings (a return's warehouse is prefilled from them)."
@@ -306,7 +313,7 @@
   {:products   (into {} (keep #(when-let [id (:external-product-id %)]
                                  (when-let [n (get-in facts [:mappings id :mapping-revision])] [id n])))
                      (proposals/resolve-lines facts operation))
-   :warehouses (into {} (keep (fn [[id m]] (when (:mapping-revision m) [id (:mapping-revision m)]))) (:warehouse-mappings facts))})
+   :warehouses (warehouse-revisions facts)})
 
 
 (defn mappings-used
@@ -442,19 +449,32 @@
    [:entry-revision {:optional true} [:int {:min 0}]]])
 
 
+(defn- check-connection!
+  "The connector acts only for its own connection, and only while it is active."
+  {:malli/schema [:=> [:cat :any [:maybe :map] :string] :nil]}
+  [actor facts connection-id]
+  (when (not= actor (sync/connector-actor connection-id)) (fail! :not-permitted))
+  (when (not= "active" (get-in facts [:connection :sync-state])) (fail! :connection-paused)))
+
+
+(defn- stale?
+  "Whether the operation, a mapping or its stored entry changed since intake read it."
+  {:malli/schema [:=> [:cat :map :map [:maybe :map] :map] :boolean]}
+  [facts operation stored {:keys [revision product-mapping-revisions warehouse-mapping-revisions entry-revision]}]
+  (boolean
+    (or (not= revision (:revision operation))
+        (and product-mapping-revisions (not= product-mapping-revisions (:products (mapping-revisions facts operation))))
+        (and warehouse-mapping-revisions (not= warehouse-mapping-revisions (warehouse-revisions facts)))
+        (and entry-revision (not= entry-revision (or (get-in stored [:entry :revision]) 0))))))
+
+
 (defn- checked!
   "The operation, unless unknown, not the actor's connection, paused or changed since intake read it."
   {:malli/schema [:=> [:cat :map :map] :map]}
-  [{:keys [actor operation facts stored]} {:keys [revision product-mapping-revisions warehouse-mapping-revisions entry-revision]}]
+  [{:keys [actor operation facts stored]} input]
   (when-not operation (fail! :not-found))
-  (when (not= actor (sync/connector-actor (:connection-id operation))) (fail! :not-permitted))
-  (when (not= "active" (get-in facts [:connection :sync-state])) (fail! :connection-paused))
-  (let [used (mapping-revisions facts operation)]
-    (when (or (not= revision (:revision operation))
-              (and product-mapping-revisions (not= product-mapping-revisions (:products used)))
-              (and warehouse-mapping-revisions (not= warehouse-mapping-revisions (:warehouses used)))
-              (and entry-revision (not= entry-revision (or (get-in stored [:entry :revision]) 0))))
-      (fail! :stale)))
+  (check-connection! actor facts (:connection-id operation))
+  (when (stale? facts operation stored input) (fail! :stale))
   operation)
 
 
@@ -472,14 +492,18 @@
         (string? value) (Instant/parse value)))
 
 
+(def ^:private proposal-event-types
+  #{::provenance/imported-operation-proposed ::entries/shared-inventory-entry-saved
+    ::entries/inventory-entry-line-saved ::entries/inventory-entry-line-removed
+    ::entries/inventory-entry-line-barcode-removed ::entries/inventory-entry-line-barcode-added})
+
+
 (defcommand propose-imported-operation
   ;; Board `Propose Imported Operation`; the connector acts only for its own connection.
   {:input  ProposeImportedOperation
    :policy ::sync/connector-principal
    :cofx   command-cofx
-   :emits  #{::provenance/imported-operation-proposed ::entries/shared-inventory-entry-saved
-             ::entries/inventory-entry-line-saved ::entries/inventory-entry-line-removed
-             ::entries/inventory-entry-line-barcode-removed ::entries/inventory-entry-line-barcode-added}}
+   :emits  proposal-event-types}
   [{:keys [scope now facts stored] :as context} input]
   (let [operation                 (checked! context input)
         {:keys [propose refusal]} (assess (assoc facts :now (instant now)) operation stored now)]
@@ -488,6 +512,58 @@
       (empty? propose) {}
       :else {:events propose
              :fx     (into (records/publish scope) (provenance/dirty-fx [(:connection-id operation)]))})))
+
+
+;; ponytail: one batch holds the store's only writer for its facts and 100 operations (about 0.3 s); lower it if members
+;; notice saves waiting.
+(def batch-size
+  "How many operations `propose-imported-operations` saves in one commit."
+  100)
+
+
+(defn- pending-entries
+  "The import entries of `ids` in any status, pending ones with their lines, by source operation id."
+  {:malli/schema [:=> [:cat :map [:sequential :map] [:sequential :string]] [:map-of :string :map]]}
+  [context pending ids]
+  (let [lines  (into {} (map (juxt :entry-id :lines)) pending)
+        stored (sync/load-rows context ::entries/entries (mapv provenance/import-entry-id ids))]
+    (into {} (map (fn [[entry-id entry]] [(provenance/import-source entry-id) {:entry entry :lines (get lines entry-id [])}])) stored)))
+
+
+(defmethod runtime/coeffect ::stored-batch
+  [_ context {:keys [pending ids]}]
+  (pending-entries context pending ids))
+
+
+(defcommand propose-imported-operations
+  ;; `Propose Imported Operation` for many operations of one connection: the facts are read once and everything
+  ;; commits together. An operation that changed since intake read it, or that `assess` refuses, is left out; intake
+  ;; reads it again. When the commit itself fails, the processor tries each operation alone.
+  {:input  [:map
+            [:connection-id :string]
+            [:warehouse-mapping-revisions {:optional true} [:map-of :string :int]]
+            [:operations [:vector {:min 1 :max batch-size} ProposeImportedOperation]]]
+   :policy ::sync/connector-principal
+   :cofx   [[:facts ::facts (fn [_ input] (select-keys input [:connection-id]))]
+            [:stored ::stored-batch (fn [{:keys [facts]} input]
+                                      {:pending (:entries facts) :ids (mapv :source-operation-id (:operations input))})]]
+   :emits  proposal-event-types}
+  [{:keys [scope now actor facts stored]} {:keys [connection-id operations warehouse-mapping-revisions]}]
+  (check-connection! actor facts connection-id)
+  (let [known  (proposals/with-shortages (:operations facts))
+        facts  (assoc facts :now (instant now))
+        _      (when (and warehouse-mapping-revisions (not= warehouse-mapping-revisions (warehouse-revisions facts)))
+                 (fail! :stale))
+        events (into []
+                     (mapcat (fn [{:keys [source-operation-id] :as read}]
+                               (let [operation (get known source-operation-id)
+                                     entry     (get stored source-operation-id {:entry nil :lines []})]
+                                 (when (and operation (not (stale? facts operation entry read)))
+                                   (:propose (assess facts operation entry now))))))
+                     operations)]
+    (if (empty? events)
+      {}
+      {:events events :fx (into (records/publish scope) (provenance/dirty-fx [connection-id]))})))
 
 
 (defcommand withdraw-imported-operation
@@ -516,31 +592,31 @@
 
 
 (defn requests
-  "What intake does over one connection's facts: one command per operation that changes something, in source
-  operation order. A paused connection proposes and withdraws nothing."
+  "What intake does over one connection's facts: one command per withdrawn operation, then the operations that change
+  something in batches, in source operation order. A paused connection proposes and withdraws nothing."
   {:malli/schema [:=> [:cat steps/Facts [:map-of :string :map] :string :string inst?] [:vector IntakeItem]]}
   [facts stored workspace-id connection-id now]
   (if (not= "active" (get-in facts [:connection :sync-state]))
     []
-    (let [facts (assoc facts :now now)]
-      (vec (for [[id operation] (sort-by key (proposals/with-shortages (:operations facts)))
-                 :let           [entry (get stored id {:entry nil :lines []})
-                                 {:keys [propose withdraw]} (try (assess facts operation entry now)
-                                                                 (catch InterruptedException error (throw error))
-                                                                 (catch Exception error
-                                                                  ;; One operation that cannot be evaluated never stops the others.
-                                                                   (mu/log ::operation-skipped :connection-id connection-id :source-operation-id id :error-type (.getName (class error)))
-                                                                   {}))
-                                 entry-revision (or (get-in entry [:entry :revision]) 0)
-                                 item (fn [command input]
-                                        {:workspace-id workspace-id :connection-id connection-id :command command
-                                         :input        (merge {:source-operation-id id :revision (:revision operation)} input)})]
-                 :when          (or (seq propose) withdraw)]
-             (if withdraw
-               (item ::withdraw-imported-operation {:entry-revision entry-revision})
-               (let [{:keys [products warehouses]} (mapping-revisions facts operation)]
-                 (item ::propose-imported-operation {:product-mapping-revisions products       :warehouse-mapping-revisions warehouses
-                                                     :entry-revision            entry-revision}))))))))
+    (let [facts    (assoc facts :now now)
+          item     (fn [command input] {:workspace-id workspace-id :connection-id connection-id :command command :input input})
+          found    (for [[id operation] (sort-by key (proposals/with-shortages (:operations facts)))
+                         :let           [entry (get stored id {:entry nil :lines []})
+                                         {:keys [propose withdraw]} (try (assess facts operation entry now)
+                                                                         (catch InterruptedException error (throw error))
+                                                                         (catch Exception error
+                                                                           ;; One operation that cannot be evaluated never stops the others.
+                                                                           (mu/log ::operation-skipped :connection-id connection-id :source-operation-id id :error-type (.getName (class error)))
+                                                                           {}))]
+                         :when          (or (seq propose) withdraw)]
+                     [(boolean withdraw) operation {:source-operation-id id :revision (:revision operation)
+                                                    :entry-revision      (or (get-in entry [:entry :revision]) 0)}])
+          proposed (for [[withdraw? operation read] found :when (not withdraw?)]
+                     (assoc read :product-mapping-revisions (:products (mapping-revisions facts operation))))]
+      (into (vec (for [[withdraw? _ read] found :when withdraw?] (item ::withdraw-imported-operation read)))
+            (map #(item ::propose-imported-operations
+                        {:connection-id connection-id :warehouse-mapping-revisions (warehouse-revisions facts) :operations (vec %)}))
+            (partition-all batch-size proposed)))))
 
 
 (defn- stored-entries
@@ -582,12 +658,24 @@
     []))
 
 
+(defn- one-by-one
+  "The requests that try a failed batch's operations alone, or nil when they would fail the same way or the next round
+  reads them again."
+  {:malli/schema [:=> [:cat :map :any] [:maybe [:vector :map]]]}
+  [{:keys [input] :as request} error]
+  (let [{:keys [type retryable?]} (ex-data error)]
+    (when (and (:operations input) (not retryable?) (not (#{:stale :not-permitted :connection-paused :forbidden} type)))
+      (mapv #(assoc request :id ::propose-imported-operation :input (merge (select-keys input [:warehouse-mapping-revisions]) %))
+            (:operations input)))))
+
+
 (defprocessor ^{:malli/schema [:=> [:cat IntakeItem] bel/ProcessorRequest]} marketplace-operation-intake
   {:todo ::operations-to-propose}
   [{:keys [workspace-id connection-id command input]}]
-  {:type  :command :id command :scope {:workspace-id (parse-uuid workspace-id)}
-   :actor (sync/connector-actor connection-id)
-   :input input})
+  (let [request {:type  :command :id command :scope {:workspace-id (parse-uuid workspace-id)}
+                 :actor (sync/connector-actor connection-id)
+                 :input input}]
+    (assoc request :catch #(one-by-one request %))))
 
 
 ;; Slice 9 · Read accepted imported operations and provenance

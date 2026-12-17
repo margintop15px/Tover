@@ -176,8 +176,8 @@
   {:malli/schema [:=> [:cat :any :any [:tuple :symbol :any] [:* :any]] :any]}
   [[conn options] & body]
   `(let [options# (validation/check! TransactionOptions ~options)
-         ~conn (.getConnection ^org.eclipse.rdf4j.repository.Repository (:repo options#))
-         error# (volatile! nil)]
+         ~conn    (.getConnection ^org.eclipse.rdf4j.repository.Repository (:repo options#))
+         error#   (volatile! nil)]
      (try
        (@#'begin! ~conn options#)
        (let [result# (do ~@body)]

@@ -342,7 +342,7 @@
    [:scope [:map-of [:enum :workspace-id :user-id :session-id] :uuid]]
    [:actor :uuid]
    [:input :map]
-   ;; (error) -> the request to run instead of a failed one, or nil to leave it to the next round.
+   ;; (error) -> the request or requests to run instead of a failed one, or nil to leave it to the next round.
    [:catch {:optional true} fn?]])
 
 

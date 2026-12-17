@@ -493,7 +493,7 @@
 
 
 (defn- run-request!
-  "Execute one processor request; a failed one may name a replacement through its `:catch`."
+  "Execute one processor request; a failed one may name one or several replacements through its `:catch`."
   {:malli/schema [:=> [:cat :map :qualified-keyword :map :map] :map]}
   [system id counts request]
   (let [error (try
@@ -513,9 +513,8 @@
                                (catch Exception error
                                  (mu/log ::processor-failed :processor id :command (:id request) :error-type (.getName (class error)))
                                  nil)))]
-        (if replacement
-          (recur system id counts (dissoc replacement :catch))
-          counts)))))
+        (reduce #(run-request! system id %1 (dissoc %2 :catch)) counts
+                (if (map? replacement) [replacement] replacement))))))
 
 
 (defn- run-processor!
