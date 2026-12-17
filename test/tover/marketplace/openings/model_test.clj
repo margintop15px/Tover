@@ -654,6 +654,43 @@
         (is (= {:opening 3 :reasons [] :place-name "НОВЫЙ_РФЦ"} (dissoc (get lines (str (opening-id "blue") "|:fbo:9")) :terms)))))))
 
 
+(defn- readiness
+  "What Sync Status and Coverage says about the opening stock of `conn`."
+  {:malli/schema [:function [:=> [:cat :map] :map] [:=> [:cat :map :string] :map]]}
+  ([ctx] (readiness ctx c))
+  ([ctx conn] (select-keys (runtime/read-model ctx ::sync/sync-status-and-coverage {:connection-id conn}) [:opening-stock :openings-pending :missing-access])))
+
+
+(deftest the-sync-status-says-when-openings-are-ready
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx [(run-started c "R1" nil)])
+    (is (= {} (readiness ctx)) "a store connected before this"))
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx [(run-started c "R1")])
+    (is (= {:opening-stock "loading"} (readiness ctx)))
+    (seed! ctx ::sync/marketplace-sync-failed {:run-id               "R1" :connection-id c        :failed-domain "returns" :reason           "incomplete page" :saved-positions "{}"
+                                               :consecutive-failures 1    :failed-at     snapshot :run-state     "failed"  :readable-domains "products"})
+    (is (= {:opening-stock "loading"} (readiness ctx)) "a failed first run is tried again")
+    (second-store! ctx)
+    (load! ctx c {["200" "fbo:7"] 4 ["300" "fbo:7"] 2} [])
+    (propose! setup)
+    (is (= {:opening-stock "proposed" :openings-pending 2} (readiness ctx)))
+    (is (= {} (readiness ctx c2)) "each store on its own")
+    (accept! ctx (opening-id "blue"))
+    (is (= {:opening-stock "proposed" :openings-pending 1} (readiness ctx)))
+    (discard! ctx (opening-id (place c "300")))
+    (is (= {:opening-stock "proposed" :openings-pending 0} (readiness ctx))))
+  (with-setup {:keys [ctx] :as setup}
+    (load! ctx c {["200" "fbo:7"] 0} [])
+    (propose! setup)
+    (is (= {:opening-stock "nothing to propose" :openings-pending 0} (readiness ctx))))
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (concat [(run-started c "R1")] (figures c "R1" {["200" "fbo:7"] 4})
+                           [(traversed c "R1" (remove #{"returns" "removals"} readable) snapshot) (completed c "R1")]))
+    (propose! setup)
+    (is (= {:opening-stock "access missing" :openings-pending 0 :missing-access ["returns" "removals"]} (readiness ctx)))))
+
+
 (deftest a-large-store-is-proposed-at-once
   (with-setup {:keys [ctx] :as setup}
     (let [skus (map str (range 10000 13000))]

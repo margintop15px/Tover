@@ -499,6 +499,20 @@
      :counted (filterv (or counted #{}) imports)}))
 
 
+(defmethod runtime/coeffect ::readiness
+  ;; Board chapter 41 · Read opening-stock readiness, for Sync Status and Coverage. Only ids are read: the page asks
+  ;; every few seconds and a store may have thousands of pending entries.
+  [_ context {:keys [connection-id opening-start]}]
+  (when opening-start
+    (if-let [{:keys [state missing-access]} (get (sync/load-rows context ::opening-stocks [connection-id]) connection-id)]
+      (let [missing (observations/read-json missing-access)
+            mine    (provenance/opening-entry-id connection-id "")]
+        (cond-> {:opening-stock    state
+                 :openings-pending (count (filter #(str/starts-with? % mine) (sync/values-where context ::entries/entries :entry-id {:status "pending"})))}
+          (seq missing) (assoc :missing-access missing)))
+      {:opening-stock "loading"})))
+
+
 (defreadmodel pending-opening-calculations
   ;; Board `Read how an Ozon opening was calculated`: for the calculated openings among the pending `entry-ids` each
   ;; line's calculation, and which imported operations among them a calculation counted.

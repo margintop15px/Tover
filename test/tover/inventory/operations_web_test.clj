@@ -1105,6 +1105,17 @@
               "a row no longer shown closes the panel"))))))
 
 
+(deftest preview-says-what-to-accept-first
+  (let [status   {"c" {:opening-stock "proposed" :openings-pending 2} "d" {:opening-stock "loading"} "e" {}}
+        messages (fn [& ids]
+                   (with-redefs [runtime/read-model (fn [_ _ {:keys [connection-id]}] (or (status connection-id) (throw (ex-info "Unreadable" {}))))]
+                     (operations/opening-messages {} (mapv #(hash-map :connection-id % :account-label (str "Shop " %)) ids))))]
+    (is (= [{:connection-id "c" :text "Accept the opening stock first: 2 items" :show true :source "imported" :kind "Opening"}] (messages "c")))
+    (is (= [{:connection-id "c" :text "Ozon · Shop c: Accept the opening stock first: 2 items" :show true :source "c" :kind "Opening"}
+            {:connection-id "d" :text "Ozon · Shop d: Loading data from Ozon. Opening stock appears once the load is finished." :source "d" :kind "Opening"}]
+           (messages "c" "d" "e" "gone")) "one per store, none for a store with nothing to say")))
+
+
 (deftest select-cells-name-the-tables-shared-lists
   (let [model (shown {:preview? true})]
     (is (= {:type "select" :allowEmpty true :choices "warehouses"} (:editor (cell-at model "p|p-0" "warehouse"))))

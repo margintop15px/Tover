@@ -233,7 +233,7 @@ const program = `
   (doseq [[run-id observed hub-a hub-b] [["browser-m0" "2026-11-19T10:00:00Z" 10 10] ["browser-m1" at 5 15]]]
     (put ::sync/marketplace-sync-started
          {:run-id run-id :connection-id "browser-ozon" :trigger "member" :triggered-by (str fixtures/owner-id)
-          :domains "stock-by-warehouse" :starting-positions "{}" :started-at observed :run-state "open"})
+          :domains "stock-by-warehouse" :starting-positions "{}" :started-at observed :run-state "open" :opening-start "2026-10-21T10:00:00Z"})
     (put ::sync/source-batch-recorded
          {:position-id "browser-ozon/stock-by-warehouse" :connection-id "browser-ozon" :domain "stock-by-warehouse"
           :run-id run-id :cursor "" :batch-key "" :refetch-ids "[]" :finished true :found-listings 1

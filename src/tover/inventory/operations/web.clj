@@ -22,6 +22,7 @@
     [tover.inventory.valuation :as valuation]
     [tover.inventory.web :as web]
     [tover.marketplace.connections.model :as connections]
+    [tover.marketplace.openings.web :as openings]
     [tover.marketplace.operations.proposals :as proposals]
     [tover.marketplace.operations.steps :as steps]
     [tover.marketplace.provenance :as provenance]
@@ -1011,7 +1012,7 @@
                                   [0 []] indexed))
         revision  (into {} (map (juxt :entry-id :revision)) mine)
         listed    (if source (filter revision (distinct (keep :entry rows))) (map :entry-id mine))]
-    {:id             "operations" :editable true :rowHeaders false :merges merges :editStates []
+    {:id             "operations" :openingStock (:opening-messages view) :editable true :rowHeaders false :merges merges :editStates []
      :layoutScope    "operations"
      :pending        (vec (for [id listed] {:entry-id id :revision (revision id) :rowId id}))
      :revisions      (into {} (for [op accepted] [(:record-id op) (revisions ctx op)]))
@@ -1058,11 +1059,24 @@
   (when (or (#{"imported" "member"} source) (some #(= source (:connection-id %)) connections)) source))
 
 
+(defn opening-messages
+  "Board 41 · Read opening-stock readiness: what Preview says about each store's calculated openings, and the source
+  and kind filters that leave only them. A store whose status cannot be read has no message."
+  {:malli/schema [:=> [:cat :map [:sequential :map]] [:vector :map]]}
+  [context sources]
+  (let [several? (< 1 (count sources))]
+    (vec (for [{:keys [connection-id] :as connection} sources
+               :let [message (openings/readiness-message (web/read-or-nil context ::sync/sync-status-and-coverage {:connection-id connection-id}))]
+               :when message]
+           (cond-> (assoc message :connection-id connection-id :source (if several? connection-id "imported") :kind (web/kind-label "opening" nil))
+             several? (update :text #(str (sync/connector-label connection) ": " %)))))))
+
+
 (defn- table-model
   "The table of `view`. With connections, accepted imported records carry their provenance and detected moves their
   evidence; an imported entry's connection is read from its id."
   {:malli/schema [:=> [:cat :map :map] [:maybe :map]]}
-  [context {:keys [source] :as view}]
+  [context {:keys [source preview?] :as view}]
   (let [work         (web/read-or-nil context ::entries/pending-entries {})
         catalogue    (web/read-or-nil context ::references/draft-catalogue {})
         accepted     (web/read-or-nil context ::acceptance/accepted-operations {})
@@ -1087,11 +1101,12 @@
         calculations (when (seq sources)
                        (let [ids (filterv (some-fn provenance/import-entry-id? provenance/opening-entry-id? provenance/opening-correction-id?) (map :entry-id (:entries work)))]
                          (when (seq ids) (web/read-or-nil context :tover.marketplace.openings.model/pending-opening-calculations {:entry-ids ids}))))
+        messages     (when (and preview? (seq sources)) (opening-messages context sources))
         ;; Unreadable, product cells show no picture.
         images       (when (seq sources)
                        (:images (web/read-or-nil context :tover.marketplace.products.model/stock-item-images {})))]
     (when (and work catalogue accepted)
-      (operations-grid (assoc view :catalogue catalogue :pending (:entries work) :findings (:findings work) :costs (:costs work) :accepted accepted :currency currency
+      (operations-grid (assoc view :opening-messages messages :catalogue catalogue :pending (:entries work) :findings (:findings work) :costs (:costs work) :accepted accepted :currency currency
                               :sources sources :source source :provenance origin :moves moves :imports imports :listings listings :images images :calculations calculations
                               :actors (into {} (map (juxt (comp str :actor) :actor-label))
                                             (actors/enrich context (map #(hash-map :actor %)
@@ -1346,7 +1361,7 @@
 
 (defn query-page
   {:malli/schema [:=> [:cat :map :map] :map]}
-  [{:keys [request] :as context} {:keys [source] :as view}]
+  [{:keys [request] :as context} {:keys [source openings] :as view}]
   (let [version     (records/change-version)
         connections (query-connections context)
         source      (source-of source connections)]
@@ -1354,6 +1369,8 @@
      :user-id      (get-in request [:tover/identity :user-id])
      :connections  connections
      :source       source
+     ;; The connection page's Show: Preview opens with that store's openings.
+     :openings     openings
      :model        (some-> (paged context (table-model context (assoc (select-keys view [:filters]) :preview? false :source source)) nil nil nil)
                            (assoc :version version))}))
 
@@ -1374,7 +1391,7 @@
 
 (defn workbench
   {:malli/schema [:=> [:cat :map] schema/Hiccup]}
-  [{:keys [workspace-id user-id model source] :as props}]
+  [{:keys [workspace-id user-id model source openings] :as props}]
   (let [options {:requestCancellation "cleanup" :retry "never" :retryMaxCount 0}
         ;; Submit's review and the selection check share the review URL: neither may cancel the other.
         review  (assoc options :requestCancellation "disabled")]
@@ -1382,6 +1399,7 @@
      {:data-workspace-id            (str workspace-id)
       :data-user-id                 (str user-id)
       :data-source                  (or source "")
+      :data-openings                openings
       :data-model                   (json model)
       :data-on:operations-query     (->expr (.catch (@view ::table evt.detail ~options) (fn [_] (.requestFailed el "table"))))
       :data-on:operations-window    (->expr (.catch (@view ::table-window evt.detail ~options) (fn [_] (.requestFailed el "window"))))
@@ -1414,12 +1432,13 @@
        [:button.sheet-icon-button.stock-pending-filter {:type "button" :aria-pressed "false" :title (i18n/t "Preview pending changes") :aria-label (i18n/t "Preview pending changes")} (ui/sheet-icon :preview)]
        [:button.sheet-icon-button.stock-submit {:type "button" :disabled true :title (i18n/t "Submit pending changes") :aria-label (i18n/t "Submit pending changes")} (ui/sheet-icon :submit)]]]
      [:div.catalogue-notice.stock-notice {:role "status"}]
+     [:div.operations-openings {:role "status"}]
      [:inventory-grid#operations-grid.stock-grid {:data-ignore-morph "" :aria-label (i18n/t "Operations")}]]))
 
 
 (defpage page
   {:route  "/operations" :title "Operations · Tover" :parent :tover.shared.web.core/shell :route-data access :query query-page
-   :schema [:map [:source {:optional true} [:string {:max 200}]]]}
+   :schema [:map [:source {:optional true} [:string {:max 200}]] [:openings {:optional true} [:string {:max 200}]]]}
   [{:keys [model] :as props}]
   {:type :elements
    :html [:section.operations-page

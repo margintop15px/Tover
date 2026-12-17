@@ -179,6 +179,7 @@ form:has(option[value=member]:checked) > .management-own-role { display: block; 
 .catalogue-workbench .sheet-actions a.sheet-icon-button:focus-visible { outline: 2px solid var(--iw-blue); outline-offset: 1px; }
 .catalogue-notice { flex-shrink: 0; padding: 6px 16px; font-size: 12px; }
 .catalogue-notice:empty { display: none; }
+.operations-openings .catalogue-notice { margin: 0; }
 .catalogue-notice[role=alert] { color: var(--iw-red); }
 .key-warning[role=alert] { color: var(--iw-amber); }
 .catalogue-notice button { min-height: 24px; margin-left: 6px; padding: 0 8px; border: 1px solid var(--iw-line); border-radius: 5px; background: var(--iw-bg); font-size: 12px; }

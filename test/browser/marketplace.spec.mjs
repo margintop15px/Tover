@@ -259,6 +259,22 @@ test('a calculated opening explains its quantity', async ({ page }) => {
   await expect(cell(page, first, 'product').locator('.inventory-cell-note')).toHaveText(['now 10 + sold 7 − returned 2 = 15', 'check: operation M2 has no warehouse']);
   await page.screenshot({ path: 'test-results/marketplace/calculated-opening.png' });
 
+  // It is to be accepted first; Show leaves only the openings, here and from the connection page.
+  const message = page.locator('.operations-openings');
+  const onlyOpenings = () => expect.poll(() => workbench(page).evaluate(node => [...new Set(node.model.rows.map(row => row.groupId))])).toEqual([opening]);
+  await expect(message).toContainText('Accept the opening stock first: 1 item');
+  await page.screenshot({ path: 'test-results/marketplace/openings-first.png' });
+  await message.getByRole('button', { name: 'Show' }).click();
+  await onlyOpenings();
+  await expect(page.locator('select.operations-source')).toHaveValue('imported');
+  await page.goto('/settings/marketplace/browser-ozon');
+  await expect(page.getByText('Accept the opening stock first: 1 item')).toBeVisible();
+  await page.screenshot({ path: 'test-results/marketplace/connection-openings.png' });
+  await page.getByRole('link', { name: 'Show', exact: true }).click();
+  await ready(page);
+  await onlyOpenings();
+  await preview(page, [opening, resold, sourceless]);
+
   // The reason leads to its operation.
   await cell(page, first, 'product').getByRole('button', { name: 'check: operation M2 has no warehouse' }).click();
   await idle(page);

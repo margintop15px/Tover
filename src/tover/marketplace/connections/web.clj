@@ -15,6 +15,7 @@
     [tover.invitations.team.web :as team]
     [tover.marketplace.connections.model :as model]
     [tover.marketplace.connector :as connector]
+    [tover.marketplace.openings.web :as openings]
     [tover.marketplace.sync.model :as sync]
     [tover.shared.i18n :as i18n]
     [tover.shared.schema :as schema]
@@ -286,12 +287,13 @@
 
 
 (defn- sync-panel
-  "Marketplace Sync Status: refreshes every few seconds while a run is open. Plain categories only."
+  "Marketplace Sync Status: refreshes every few seconds while a run is open or openings are awaited. Plain
+  categories only."
   {:malli/schema [:=> [:cat :map :string [:* :any]] schema/Hiccup]}
-  [{:keys [current-run last-outcome last-failure found-counts scheduling-stopped?]} connection-id & details]
+  [{:keys [current-run last-outcome last-failure found-counts scheduling-stopped? opening-stock] :as sync} connection-id & details]
   [:section.management-section
    (cond-> {:aria-labelledby "sync-title" :role "status"}
-     current-run (assoc :data-on-interval__duration.5s (str "@get('" (connection-link connection-id) "')")))
+     (or current-run (= "loading" opening-stock)) (assoc :data-on-interval__duration.5s (str "@get('" (connection-link connection-id) "')")))
    [:div.management-section-heading [:h2#sync-title (i18n/t "Sync")]]
    (cond
      current-run
@@ -306,6 +308,8 @@
      (= "completed" last-outcome)
      [:p (i18n/t "Last sync found {listings} new listings, {warehouses} new warehouses and {operations} new operations."
                  {:listings (:listings found-counts) :warehouses (:warehouses found-counts) :operations (:operations found-counts)})])
+   (when-let [{:keys [text show]} (openings/readiness-message sync)]
+     [:p text (when show (list " " [:a {:href (str "/operations?openings=" (codec/url-encode connection-id))} (i18n/t "Show")]))])
    (when scheduling-stopped?
      [:p.management-secondary (i18n/t "Scheduling stopped after 5 failed syncs. Use Sync now to try again.")])
    details])

@@ -101,6 +101,14 @@ class OperationsWorkbench extends InventoryWorkbench {
       this.refreshTable();
     });
     this.setupSmart();
+    // The connection page's Show opens Preview; its openings are shown once the table names them.
+    this.showOpenings = this.dataset.openings || null;
+    if (this.showOpenings) {
+      history.replaceState(null, '', location.pathname);
+      // A request sent before Datastar listens is lost, and it may start after this element.
+      const open = () => setTimeout(() => this.enterPreview());
+      if (document.readyState === 'complete') open(); else window.addEventListener('load', open, { once: true });
+    }
     for (const property of ['tableResponse', 'windowResponse', 'historyResponse', 'valuesResponse', 'itemsResponse', 'suppliersResponse', 'reviewResponse', 'checkResponse', 'saveResponse', 'changed']) {
       if (Object.prototype.hasOwnProperty.call(this, property)) { const value = this[property]; delete this[property]; this[property] = value; }
     }
@@ -163,6 +171,29 @@ class OperationsWorkbench extends InventoryWorkbench {
       previous: this.model?.snapshot ?? null, anchor: this.focusRow ?? this.addingLine?.group ?? null,
       // The same view opens where the grid shows rows now.
       start: this.viewKey() === this.queryKey ? this.grid.model?.viewport?.start ?? 0 : 0 });
+  }
+  // Board 41 · whether to wait for the calculated openings, accept them first or enter them by hand, per store.
+  showOpeningMessages() {
+    const messages = this.scope.pending ? this.model.openingStock ?? [] : [];
+    this.querySelector('.operations-openings').replaceChildren(...messages.map(message => {
+      const line = element('p', { className: 'catalogue-notice', textContent: message.text });
+      if (message.show) {
+        const show = element('button', { type: 'button', textContent: t('Show') });
+        show.addEventListener('click', () => this.filterOpenings(message));
+        line.append(' ', show);
+      }
+      return line;
+    }));
+    const asked = messages.find(message => message['connection-id'] === this.showOpenings);
+    if (this.scope.pending && this.model.openingStock) this.showOpenings = null;
+    if (asked?.show) this.filterOpenings(asked);
+  }
+  // Only this store's openings, by the source and type filters a member has too.
+  filterOpenings({ source, kind }) {
+    this.source = source;
+    if (this.sourceMenu) this.sourceMenu.value = source;
+    history.replaceState(null, '', `${location.pathname}?source=${encodeURIComponent(source)}`);
+    this.setFilters({ kind: [{ type: 'eq', value: kind }] });
   }
   // Rows Preview includes: only the ones the member ticked; Preview opens with nothing ticked (round 2).
   chosen(model) {
@@ -289,6 +320,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.grid.selectedEntries = this.selected ?? [];
     this.showSubmit();
     if (this.scope.pending) this.scheduleCheck();
+    this.showOpeningMessages();
   }
   // Revisions of an accepted operation, below its rows, read from the server when opened and after each refresh.
   toggleRevisions({ id, row, expanded }) {

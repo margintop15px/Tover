@@ -21,6 +21,7 @@
     [tover.marketplace.connections.model :as model]
     [tover.marketplace.connections.web :as web]
     [tover.marketplace.connector :as connector]
+    [tover.marketplace.openings.model]
     [tover.marketplace.products.model]
     [tover.marketplace.provenance]
     [tover.marketplace.warehouses.model]
@@ -37,7 +38,7 @@
   [f]
   (bel/build-registry! ['tover.catalogues.warehouses.model 'tover.catalogues.stores.model
                         'tover.catalogues.products.model 'tover.inventory.stock-items.model 'tover.marketplace.products.model 'tover.marketplace.warehouses.model
-                        'tover.marketplace.connections.model 'tover.marketplace.sync.model 'tover.marketplace.provenance 'tover.catalogues.suppliers.model 'tover.catalogues.categories.model 'tover.inventory.entries.model 'tover.inventory.acceptance.model 'tover.shared.web.core
+                        'tover.marketplace.connections.model 'tover.marketplace.sync.model 'tover.marketplace.openings.model 'tover.marketplace.provenance 'tover.catalogues.suppliers.model 'tover.catalogues.categories.model 'tover.inventory.entries.model 'tover.inventory.acceptance.model 'tover.shared.web.core
                         'tover.marketplace.connections.web 'tover.workspaces.currency.model])
   (f))
 
@@ -419,6 +420,22 @@
         (is (not (str/includes? html "baseline")))
         (is (not (str/includes? html "Automatic acceptance")))
         (is (every? #(str/includes? html (str "<td>" (web/domain-labels %) "</td>")) connector/domains) "one row per domain")))))
+
+
+(deftest the-page-says-when-openings-are-ready
+  (with-context
+    (fn [ctx _]
+      (accept! ctx (act ctx ::web/connect connect-form))
+      (let [{:bel/keys [fn query]} (bel/get-page ::web/connection)
+            facts                  (query ctx {:connection-id "c-1"})
+            html                   #(chassis/html (:html (fn (update facts :sync merge %))))]
+        (is (not (str/includes? (html {}) "opening stock")))
+        (let [failed (html {:opening-stock "loading" :last-outcome "failed" :last-failure {:failed-domain "returns" :reason "incomplete page" :failed-at (java.time.Instant/parse "2026-11-26T12:16:00Z")}})]
+          (is (str/includes? failed "Loading data from Ozon.") "beside the failure")
+          (is (str/includes? failed "Last sync failed"))
+          (is (str/includes? failed "data-on-interval") "the page keeps itself current until the openings are there"))
+        (is (str/includes? (html {:opening-stock "proposed" :openings-pending 2}) "Accept the opening stock first: 2 items <a href=\"/operations?openings=c-1\">Show</a>"))
+        (is (str/includes? (html {:opening-stock "access missing" :missing-access ["returns"]}) "The Ozon key cannot read: returns."))))))
 
 
 (deftest missing-connector-key-is-refused-before-contacting-ozon

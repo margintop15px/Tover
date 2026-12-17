@@ -618,7 +618,7 @@
    "stock-by-warehouse" [::external-products :external-product-id]})
 
 
-(defn- values-where
+(defn values-where
   "The distinct values of `field` in the rows of `model-id` whose fields hold these texts, found by query rather
   than by scanning the model."
   {:malli/schema [:=> [:cat :map :qualified-keyword :keyword [:map-of :keyword :string]] [:vector :string]]}
@@ -858,7 +858,11 @@
    [:next-sync-at {:optional true} validation/Instant]
    [:found-counts [:map [:listings :int] [:warehouses :int] [:operations :int]]]
    [:scheduling-stopped? :boolean]
-   [:can-sync-now :boolean]])
+   [:can-sync-now :boolean]
+   ;; Absent for stores connected before openings were calculated.
+   [:opening-stock {:optional true} [:enum "loading" "proposed" "nothing to propose" "access missing"]]
+   [:openings-pending {:optional true} [:int {:min 0}]]
+   [:missing-access {:optional true} [:vector Domain]]])
 
 
 (defn- requested-domains
@@ -906,11 +910,13 @@
    :cofx  [[:connection ::connection (fn [_ input] (select-keys input [:connection-id]))]
            [:run ::run (fn [{:keys [connection]} _] {:run-id (:run-id connection)})]
            [:positions ::connection-positions (fn [_ input] (select-keys input [:connection-id]))]
-           [:member? ::member (constantly {})]]}
-  [{:keys [connection run positions member?]} _]
+           [:member? ::member (constantly {})]
+           ;; Chapter 45's calculation; its namespace requires this one.
+           [:readiness :tover.marketplace.openings.model/readiness (fn [{:keys [connection]} _] (select-keys connection [:connection-id :opening-start]))]]}
+  [{:keys [connection run positions member? readiness]} _]
   (when-not connection (fail! :unknown-connection "Unknown connection"))
   ;; The connection's `run-id` may name the run that met a credential rejection; only sync runs count.
-  (sync-status connection run positions member?))
+  (merge (sync-status connection run positions member?) readiness))
 
 
 ;; Stock passes and their figures

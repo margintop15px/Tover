@@ -15,6 +15,7 @@
     [tover.inventory.actors :as actors]
     [tover.marketplace.connections.model :as connections]
     [tover.marketplace.connector :as connector]
+    [tover.marketplace.openings.model]
     [tover.marketplace.sync-ozon-test :as fake]
     [tover.marketplace.sync.model :as sync]
     [tover.marketplace.sync.observations :as observations]
@@ -29,7 +30,7 @@
   {:malli/schema [:=> [:cat [:fn fn?]] :any]}
   [f]
   (bel/build-registry! ['tover.catalogues.warehouses.model 'tover.catalogues.stores.model
-                        'tover.marketplace.connections.model 'tover.marketplace.sync.model])
+                        'tover.marketplace.connections.model 'tover.marketplace.sync.model 'tover.marketplace.openings.model])
   (f))
 
 
