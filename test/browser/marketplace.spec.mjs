@@ -15,6 +15,7 @@ const sourceless = 'import:browser-ozon:supply:M2';
 const resold = 'import:browser-ozon:fbo-posting:U2';
 const later = 'import:browser-ozon:fbo-posting:S2';
 const move = 'move:browser-ozon|browser-item-7|browser-m0|browser-hub-a|browser-hub-b';
+const opening = 'opening:browser-ozon|browser-item-2';
 const line = (entry, key = '1') => `${entry}|${entry.replace(/^import:/, '')}/${key}`;
 
 const grid = page => page.locator('#operations-grid');
@@ -89,8 +90,10 @@ test('ozon rows are unchecked in preview', async ({ page }) => {
   await expect(cell(page, line(sale), 'kind')).toHaveText('Sale');
   await expect(cell(page, line(supply), 'kind')).toHaveText('Transfer');
   // Nothing is ticked, so nothing is checked: only M2's missing source warehouse is marked, by the proposal.
-  await expect(grid(page).locator('.stock-finding')).toHaveClass([/stock-finding-missing/]);
-  await expect(grid(page).locator('.stock-finding')).toHaveAttribute('data-column-key', 'warehouse');
+  // The calculated opening says on its own that its quantities need a check.
+  const marked = grid(page).locator(`tr:not([data-row-id^="${opening}|"]) .stock-finding`);
+  await expect(marked).toHaveClass([/stock-finding-missing/]);
+  await expect(marked).toHaveAttribute('data-column-key', 'warehouse');
   // The Kettle's Ozon picture sits in its own column left of «Товар», on Operations and on Stock.
   await expect(cell(page, line(sale), 'thumb').locator('img.inventory-thumb')).toHaveCount(1);
   await expect(cell(page, line(sale), 'thumb').locator('img.inventory-thumb')).toHaveAttribute('src', /^data:image\/gif/);
@@ -239,5 +242,40 @@ test('detected move is a transfer row', async ({ page }) => {
   await expect(cell(page, `${out}|in`, 'warehouse')).toHaveCount(0);
   await expect(cell(page, out, 'source')).toHaveText('Ozon · Browser shop');
   await expect(cell(page, out, 'source')).toHaveAttribute('title', /2026-11-19T10:00:00Z/);
+  expect(errors).toEqual([]);
+});
+
+test('a calculated opening explains its quantity', async ({ page }) => {
+  const errors = [];
+  const asked = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('dialog', dialog => { asked.push(dialog.message()); dialog.accept(); });
+  await signIn(page);
+  await preview(page, [opening, resold, sourceless]);
+  const [first, second] = ['201', '202'].map(source => `${opening}|${opening}|:ozon-cluster:${source}`);
+  await expect(cell(page, first, 'source')).toHaveText('Ozon · Browser shop');
+  await expect(cell(page, first, 'quantity')).toHaveText('15');
+  await expect(cell(page, first, 'quantity')).toHaveClass(/stock-finding-warning/);
+  await expect(cell(page, first, 'product').locator('.inventory-cell-note')).toHaveText(['now 10 + sold 7 − returned 2 = 15', 'check: operation M2 has no warehouse']);
+  await page.screenshot({ path: 'test-results/marketplace/calculated-opening.png' });
+
+  // The reason leads to its operation.
+  await cell(page, first, 'product').getByRole('button', { name: 'check: operation M2 has no warehouse' }).click();
+  await idle(page);
+  await expect(cell(page, line(sourceless), 'kind')).toBeInViewport();
+
+  // One cost fills both clusters.
+  const cost = await editor(page, first, 'price', 'input');
+  await cost.fill('350');
+  await cost.press('Enter');
+  await idle(page);
+  await expect(cell(page, first, 'price')).toHaveText(/350/);
+  await expect(cell(page, second, 'price')).toHaveText(/350/);
+
+  // Discarding an operation the calculation counted says what it changes.
+  await cell(page, line(resold), 'actions').getByRole('button', { name: 'Discard pending changes', exact: true }).click();
+  await idle(page);
+  await expect.poll(() => pendingIds(page)).not.toContain(resold);
+  expect(asked).toEqual(['The final stock will differ from Ozon by 1. Discard this pending operation? This cannot be undone.']);
   expect(errors).toEqual([]);
 });

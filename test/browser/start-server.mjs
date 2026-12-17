@@ -205,6 +205,29 @@ const program = `
        (operation "supply" "M2" 1 {:status "completed" :occurred-at "2026-11-12T10:00:00Z" :to-warehouse (fbo "202")
                                    :complete false :missing (observations/write-json ["warehouse"])}
                   ["101" 1]))
+  ;; A calculated opening of the teapot in two clusters, as Opening Stock Intake leaves it: M2 makes it uncertain, and it
+  ;; counted the later posting U2.
+  (require '[tover.inventory.entries.model :as entries] '[tover.marketplace.openings.model :as openings])
+  (let [entry-id (provenance/opening-entry-id "browser-ozon" "browser-item-2")
+        lines    (for [[source-id warehouse current sold returned] [["201" "browser-khorugvino" 10 7 2] ["202" "browser-tver" 4 0 0]]]
+                   {:place (cluster source-id) :clustered? true :current current :sold sold :removed 0 :returned returned :supplied 0
+                    :line-id (provenance/opening-line-id "browser-ozon" "browser-item-2" (cluster source-id)) :warehouse warehouse})]
+    (put ::openings/ozon-opening-stock-proposed
+         {:connection-id "browser-ozon" :start "2026-10-21T10:00:00Z" :snapshot-run "browser-m1" :snapshot-at at :state "proposed"
+          :missing-access "[]" :counted (observations/write-json ["browser-ozon:fbo-posting:U2"]) :proposed-at at})
+    (put ::openings/ozon-opening-item-calculated
+         {:opening-item-id "browser-ozon|browser-item-2" :opening-item-revision-id "browser-ozon|browser-item-2#1" :connection-id "browser-ozon"
+          :revision 1 :calculated-at at
+          :calculation (observations/write-json {:item "browser-item-2" :stock-item-id "browser-item-2" :line {:stock-item-id "browser-item-2"}
+                                                 :lines (map #(dissoc % :warehouse) lines)
+                                                 :reasons [{:item "browser-item-2" :reason "missing warehouse" :source "browser-ozon:supply:M2"}]})})
+    (put ::entries/shared-inventory-entry-saved
+         {:entry-id entry-id :kind "opening" :status "pending" :revision 1 :saved-by (sync/connector-actor "browser-ozon")
+          :occurred-at (java.time.Instant/parse "2026-10-21T10:00:00Z")})
+    (doseq [{:keys [type data]} (entries/line-events entry-id [] (vec (for [{:keys [line-id warehouse current sold returned]} lines]
+                                                                         {:line-id line-id :stock-item-id "browser-item-2" :warehouse-id warehouse
+                                                                          :quantity (- (+ current sold) returned)})))]
+      (put type data)))
   ;; Two finished stock-by-warehouse snapshots of the sieve: 10 and 10 on the 19th, then 5 and 15 on the 20th. The
   ;; detected move: 5 from Hub A to Hub B, which Move Detection proposes as a pending Transfer.
   (doseq [[run-id observed hub-a hub-b] [["browser-m0" "2026-11-19T10:00:00Z" 10 10] ["browser-m1" at 5 15]]]

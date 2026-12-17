@@ -937,6 +937,54 @@
       (is (= {:connection-id "c" :connection-label "Ozon · Shop"} (#'operations/connector-source {:sources sources} {:entry-id (provenance/opening-correction-id id 1)}))))))
 
 
+(deftest a-calculated-opening-shows-its-calculation
+  (let [id      (provenance/opening-entry-id "c" "tee-m")
+        line-id (str id "|:ozon-cluster:7")
+        row     (str id "|" line-id)
+        terms   {:current 10 :sold 7 :removed 0 :returned 2 :supplied 0}
+        shown   (fn [quantity calculation & [line]]
+                  (connected {:pending      (into [{:entry-id id :revision 1 :kind "opening" :occurred-at at :status "pending"
+                                                    :lines    [(merge {:line-id line-id :stock-item-id "tee-m" :warehouse-id "main" :quantity quantity} line)]}]
+                                                  (map #(assoc import-sale :entry-id %)) ["import:c:supply:2000074525709" "import:c:fbo-posting:77-1"])
+                              :preview?     true
+                              :calculations {:lines {line-id (merge {:terms terms :opening 15 :reasons []} calculation)} :counted []}}))
+        notes   #(mapv :text (:notes (cell-at % row "product")))]
+    (is (= ["now 10 + sold 7 − returned 2 = 15" "after all operations: 10"] (notes (shown 15 {}))))
+    (is (= ["now 10 + sold 7 − returned 2 = 15" "calculated: 15"] (notes (shown 12 {}))) "a member's own quantity")
+    (is (= ["now 10 + taken out 3 − supplied 4 = 9" "after all operations: 10"]
+           (notes (shown 9 {:terms {:current 10 :sold 0 :removed 3 :returned 0 :supplied 4} :opening 9}))))
+    (is (= [] (notes (shown 10 {:terms {:current 10 :sold 0 :removed 0 :returned 0 :supplied 0} :opening 10}))) "nothing to explain")
+    (testing "a check names its reasons, a link to the operation while there is one"
+      (let [model (shown 15 {:reasons [{:reason "missing quantity" :source "c:supply:2000074525709"} {:reason "missing time" :source "c:fbo-posting:77-1"}
+                                       {:reason "return without warehouse" :source "c:return:5"} {:reason "moved between clusters"}]})
+            cell  (cell-at model row "product")]
+        (is (= ["now 10 + sold 7 − returned 2 = 15" "check: supply 2000074525709 has no accepted quantity" "check: operation 77-1 has no time"
+                "check: goods sold more than 30 days ago were returned" "check: Ozon moved goods between clusters"]
+               (notes model))
+            "no promise of the final stock")
+        (is (= [nil "import:c:supply:2000074525709" "import:c:fbo-posting:77-1" nil nil] (map (comp :entry :action) (:notes cell))))
+        (is (str/includes? (:className (cell-at model row "quantity")) "stock-finding-warning"))))
+    (testing "a warehouse in no cluster shows its Ozon name until the member picks one"
+      (is (= "Ozon: NEW_RFC" (:placeholder (cell-at (shown 3 {:place-name "NEW_RFC"} {:warehouse-id nil}) row "warehouse")))))))
+
+
+(deftest discarding-a-counted-operation-asks-first
+  (let [discard (fn [counted]
+                  (some #(when (= "operation-discard" (:type %)) %)
+                        (mapcat :actions (mapcat :cells (filter #(= (:entry-id import-sale) (:groupId %))
+                                                                (:rows (connected {:preview? true :calculations {:lines {} :counted counted}})))))))]
+    (is (= (reduce + (map :quantity (:lines import-sale))) (:counted (discard [(:entry-id import-sale)]))))
+    (is (nil? (:counted (discard []))))))
+
+
+(deftest a-cost-fills-every-cluster-of-a-calculated-opening
+  (let [entry (fn [id] {:entry-id id :kind "opening" :lines [{:line-id "a" :stock-item-id "tee-m" :warehouse-id "main"} {:line-id "b" :stock-item-id "tee-m" :unit-cost "1"}
+                                                             {:line-id "x" :stock-item-id "other"}]})
+        typed (fn [id] (map :unit-cost (:lines (operations/operation-input catalogue {} (random-uuid) id 1 {"field" "price" "value" "350" "line-id" "a"} (entry id)))))]
+    (is (= ["350" "350" nil] (typed (provenance/opening-entry-id "c" "tee-m"))))
+    (is (= ["350" "1" nil] (typed "own")))))
+
+
 (deftest normal-mode-lists-accepted-only
   (testing "a new pending operation shows only in Preview; an accepted one with a pending revision keeps accepted → pending"
     (let [edit  {:entry-id "e" :revision 1 :kind "sale" :occurred-at at :store-id "web" :status "pending" :amends "s#1"

@@ -167,8 +167,51 @@
       "item" (assoc entry :lines (change item))
       "warehouse" (assoc entry :lines (change #(put (dissoc % :warehouse-name) :warehouse-id value)))
       "quantity" (assoc entry :lines (change #(put % :quantity value)))
-      "price" (assoc entry :lines (change #(put % (or (get-in entries/operation-rules [kind :price]) :unit-cost) value)))
+      ;; Board 45: a calculated opening holds one item per Ozon cluster; its cost is the item's, on every line.
+      "price" (let [price     #(put % (or (get-in entries/operation-rules [kind :price]) :unit-cost) value)
+                    same-item #(select-keys % [:stock-item-id :product-id :product-name])
+                    changed   (change price)]
+                (assoc entry :lines (if (provenance/opening-entry-id? entry-id)
+                                      (mapv #(cond-> % (= (same-item line) (same-item %)) price) changed)
+                                      changed)))
       (assoc entry :lines lines))))
+
+
+;; Calculated Ozon openings (board chapter 45 · Read how an Ozon opening was calculated)
+
+
+(defn- check-text
+  "Why a calculated quantity needs a check, naming the source operation by its Ozon number."
+  {:malli/schema [:=> [:cat :map] :string]}
+  [{:keys [reason source]}]
+  (let [[_ kind number] (some->> source (re-matches #".*?:(fbo-posting|return|supply|removal):(.+)"))]
+    (i18n/t "check: {reason}"
+            {:reason (case reason
+                       "moved between clusters" (i18n/t "Ozon moved goods between clusters")
+                       "return without warehouse" (i18n/t "goods sold more than 30 days ago were returned")
+                       "missing time" (i18n/t "operation {number} has no time" {:number (or number source)})
+                       "missing quantity" (if (= "supply" kind)
+                                            (i18n/t "supply {number} has no accepted quantity" {:number number})
+                                            (i18n/t "operation {number} has no quantity" {:number (or number source)}))
+                       (i18n/t "operation {number} has no warehouse" {:number (or number source)}))})))
+
+
+(defn- calculation-notes
+  "What a calculated opening's line says under its product: the formula without its zero terms, each reason to check
+  (a link to its operation), and the stock all operations lead to, or the calculated quantity beside a member's own. `at` says where an operation is: its `:entry` while pending, its `:record` once accepted."
+  {:malli/schema [:=> [:cat :map :any ifn?] [:vector :map]]}
+  [{:keys [terms opening reasons]} quantity at]
+  (let [parts (for [[term sign text] [[:sold "+" "sold {n}"] [:removed "+" "taken out {n}"] [:returned "−" "returned {n}"] [:supplied "−" "supplied {n}"]]
+                    :let             [n (get terms term 0)] :when (pos? n)]
+                (str " " sign " " (i18n/t text {:n (str n)})))]
+    (cond-> []
+      (seq parts) (conj {:text (str (i18n/t "now {n}" {:n (str (:current terms))}) (str/join parts) " = " opening)})
+      true (into (map (fn [{:keys [source] :as reason}]
+                        (let [found (when source (at (provenance/import-entry-id source)))]
+                          (cond-> {:text (check-text reason)} found (assoc :action (assoc found :type "opening-existing"))))))
+                 reasons)
+      (not= (str opening) (str quantity)) (conj {:text (i18n/t "calculated: {n}" {:n (str opening)})})
+      (and (seq parts) (empty? reasons) (= (str opening) (str quantity))) (conj {:text (i18n/t "after all operations: {n}" {:n (str (:current terms))})}))))
 
 
 ;; Operations table
@@ -401,6 +444,7 @@
                           q           (decimal (:quantity line))
                           p           (when price (decimal (get line price)))
                           t           #(assoc (target % line) :id (str gid "|" (:line-id line)))
+                          calculated  (get-in ctx [:calculations :lines (:line-id line)])
                           out?        (= "input" (:side line))
                           in?         (= "output" (:side line))
                           about       [{:value (or (:article i) (:article line) "") :readOnly true}
@@ -453,6 +497,7 @@
                                                (cond-> (will-create {:value       name :display product :editor {:type "goods"} :target (t "item") :itemTarget (t "item") :itemValue (or (:stock-item-id line) "")
                                                                      :placeholder (i18n/t (case (:side line) "input" "Choose an input" "output" "Choose an output" "Choose a stock item"))}
                                                                     (:create? made))
+                                                 calculated (assoc :notes (calculation-notes calculated (:quantity line) (:at ctx)))
                                                  (existing (:line-id line))
                                                  (assoc :actions (let [{:keys [entry-id record-id]} (existing (:line-id line)) label (i18n/t "Correct the existing one")]
                                                                    [(cond-> {:type "opening-existing" :id gid :label label :icon label :className "operations-existing"}
@@ -461,8 +506,11 @@
                                             (conj about
                                                   (if transfer?
                                                     (route t)
-                                                    (wh (:warehouse-id line) (:warehouse-name line) "warehouse" t))
-                                                  (units {:editor {:type "quantity"} :target (t "quantity")} (cond out? "−" in? "+"))
+                                                    (cond-> (wh (:warehouse-id line) (:warehouse-name line) "warehouse" t)
+                                                      (:place-name calculated) (assoc :placeholder (str "Ozon: " (:place-name calculated)))))
+                                                  (cond-> (units {:editor {:type "quantity"} :target (t "quantity")} (cond out? "−" in? "+"))
+                                                    (seq (:reasons calculated)) (-> (add-class "stock-finding stock-finding-warning")
+                                                                                    (assoc :title (str/join "\n" (map check-text (:reasons calculated))))))
                                                   (if price
                                                     (let [sourced (when (= "opening" kind) (sourced-cost (get-in ctx [:costs (:stock-item-id line)]) (get line price) currency))]
                                                       (cond-> {:value (or (get line price) "") :editor {:type "decimal"} :target (t "price") :className "inventory-cell-number"}
@@ -595,7 +643,10 @@
                               :label (i18n/t (if (contains? (:provenance ctx) gid) "Revisions and source" "Revisions"))}])
         expand     (if history {:value "" :actions history} {:value "" :readOnly true})
         actions    (cond-> []
-                     (and preview? entry) (conj (do-action "operation-discard" (i18n/t "Discard pending changes") "🗑"))
+                     (and preview? entry) (conj (do-action "operation-discard" (i18n/t "Discard pending changes") "🗑"
+                                                                  ;; Units a calculated opening counted: without them stock ends apart from Ozon's.
+                                                           (when (and (nil? op) (some #{entry-id} (get-in ctx [:calculations :counted])))
+                                                             {:counted (reduce + (keep :quantity (:lines entry)))})))
                      (not (or preview? cancelled?)) (conj {:type "stock-edit" :id gid :label (i18n/t "Edit") :icon "✎"})
                      (not (or preview? (= "opening" kind) (and entry (nil? op) (re-find #"^(?:import|move):" (str entry-id))))) (conj (do-action "operation-copy" (i18n/t "Copy") "⧉" {:source (if (and entry (not struck?)) entry-id (:record-revision-id op))}))
                      ;; An opening is corrected, to 0 if need be, never cancelled or copied.
@@ -867,10 +918,12 @@
   (\"imported\" or a connection id) keeps only the operations of that source. `:imports` (import rows of the pending
   entries) note an imported row's proposal findings and the facts it still lacks on its source cell."
   {:malli/schema [:=> [:cat :map] :map]}
-  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves imports listings images costs] :as view}]
+  [{:keys [catalogue pending findings accepted currency preview? mode below editing actors sources source provenance moves imports listings images costs calculations] :as view}]
   (let [origin    (by :record-id provenance)
-        ctx       {:catalogue catalogue :currency currency             :label   (names catalogue)      :actors actors :provenance origin
-                   :images    images :listings    listings             :costs   costs
+        ctx       {:catalogue catalogue :currency currency             :label   (names catalogue)      :actors       actors       :provenance origin
+                   :images    images :listings    listings             :costs   costs                  :calculations calculations
+                   :at        (let [waiting (set (map :entry-id pending)) records (set (map :record-id accepted))]
+                                #(cond (waiting %) {:entry %} (records %) {:record %}))
                    :codes     (update-vals (group-by :stock-item-id (:barcodes catalogue)) #(str/join ", " (sort (map :barcode %))))
                    :sources   sources :moves      (by :entry-id moves) :imports (by :entry-id imports)
                    :by-name   {:product   (acceptance/name-index (:products catalogue) :product-id)
@@ -1010,32 +1063,36 @@
   evidence; an imported entry's connection is read from its id."
   {:malli/schema [:=> [:cat :map :map] [:maybe :map]]}
   [context {:keys [source] :as view}]
-  (let [work      (web/read-or-nil context ::entries/pending-entries {})
-        catalogue (web/read-or-nil context ::references/draft-catalogue {})
-        accepted  (web/read-or-nil context ::acceptance/accepted-operations {})
-        currency  (or (:currency (web/read-or-nil context ::currency/workspace-currency {})) "EUR")
-        sources   (query-connections context)
-        source    (source-of source sources)
+  (let [work         (web/read-or-nil context ::entries/pending-entries {})
+        catalogue    (web/read-or-nil context ::references/draft-catalogue {})
+        accepted     (web/read-or-nil context ::acceptance/accepted-operations {})
+        currency     (or (:currency (web/read-or-nil context ::currency/workspace-currency {})) "EUR")
+        sources      (query-connections context)
+        source       (source-of source sources)
         ;; Read once per table; unreadable, accepted records show without their provenance.
-        origin    (when (seq sources)
-                    (:records (web/read-or-nil context :tover.marketplace.operations.model/accepted-imported-operations-and-provenance {})))
+        origin       (when (seq sources)
+                       (:records (web/read-or-nil context :tover.marketplace.operations.model/accepted-imported-operations-and-provenance {})))
         ;; Unreadable, detected Transfers show their connection without their evidence.
-        moves     (when (seq sources)
-                    (:moves (web/read-or-nil context :tover.marketplace.moves.model/pending-move-evidence {})))
+        moves        (when (seq sources)
+                       (:moves (web/read-or-nil context :tover.marketplace.moves.model/pending-move-evidence {})))
         ;; Unreadable, imported rows show their connection without their proposal's notes.
-        imports   (when (seq sources)
-                    (let [ids (filterv provenance/import-entry-id? (map :entry-id (:entries work)))]
-                      (when (seq ids) (:imports (web/read-or-nil context ::provenance/pending-imports {:entry-ids ids})))))
+        imports      (when (seq sources)
+                       (let [ids (filterv provenance/import-entry-id? (map :entry-id (:entries work)))]
+                         (when (seq ids) (:imports (web/read-or-nil context ::provenance/pending-imports {:entry-ids ids})))))
         ;; Unreadable, imported rows show blank Ozon columns.
-        listings  (when (seq sources)
-                    (let [ids (filterv (some-fn provenance/import-entry-id? provenance/opening-entry-id?) (map :entry-id (:entries work)))]
-                      (when (seq ids) (:lines (web/read-or-nil context :tover.marketplace.operations.model/pending-import-listings {:entry-ids ids})))))
+        listings     (when (seq sources)
+                       (let [ids (filterv (some-fn provenance/import-entry-id? provenance/opening-entry-id?) (map :entry-id (:entries work)))]
+                         (when (seq ids) (:lines (web/read-or-nil context :tover.marketplace.operations.model/pending-import-listings {:entry-ids ids})))))
+        ;; Unreadable, calculated openings show their quantity without its origin.
+        calculations (when (seq sources)
+                       (let [ids (filterv (some-fn provenance/import-entry-id? provenance/opening-entry-id? provenance/opening-correction-id?) (map :entry-id (:entries work)))]
+                         (when (seq ids) (web/read-or-nil context :tover.marketplace.openings.model/pending-opening-calculations {:entry-ids ids}))))
         ;; Unreadable, product cells show no picture.
-        images    (when (seq sources)
-                    (:images (web/read-or-nil context :tover.marketplace.products.model/stock-item-images {})))]
+        images       (when (seq sources)
+                       (:images (web/read-or-nil context :tover.marketplace.products.model/stock-item-images {})))]
     (when (and work catalogue accepted)
       (operations-grid (assoc view :catalogue catalogue :pending (:entries work) :findings (:findings work) :costs (:costs work) :accepted accepted :currency currency
-                              :sources sources :source source :provenance origin :moves moves :imports imports :listings listings :images images
+                              :sources sources :source source :provenance origin :moves moves :imports imports :listings listings :images images :calculations calculations
                               :actors (into {} (map (juxt (comp str :actor) :actor-label))
                                             (actors/enrich context (map #(hash-map :actor %)
                                                                         (distinct (concat (keep :actor (mapcat :revisions accepted)) (keep :accepted-by origin)))))))))))

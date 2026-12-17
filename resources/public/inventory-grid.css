@@ -48,6 +48,8 @@ inventory-grid .inventory-section-cell, inventory-grid .inventory-grid-section {
 inventory-grid:focus { outline:none; }
 inventory-grid .jss_worksheet > tbody > tr > td[data-column-key=quantity] { text-align:right; font-variant-numeric:tabular-nums; }
 inventory-grid .inventory-cell-line { display:block; line-height:20px; }
+inventory-grid .inventory-cell-note { display:block; padding:0; color:var(--iw-muted); background:none; border:0; font-size:11px; line-height:15px; text-align:left; white-space:normal; }
+inventory-grid button.inventory-cell-note { font-family:inherit; text-decoration:underline; cursor:pointer; }
 inventory-grid .inventory-column-label { display:inline-flex; align-items:center; justify-content:space-between; gap:8px; height:24px; vertical-align:middle; line-height:1; width:calc(100% - 20px); min-width:0; overflow:hidden; margin:0; padding:0; border:0; background:none; color:inherit; font:inherit; text-align:left; }
 inventory-grid button.inventory-column-label { cursor:pointer; }
 inventory-grid .inventory-column-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

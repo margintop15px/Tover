@@ -619,6 +619,41 @@
     (is (= [[[2 "ozon-7"]]] (vals (openings-of ctx))))))
 
 
+(defn- calculations
+  {:malli/schema [:=> [:cat :map [:* :string]] :map]}
+  [ctx & entry-ids]
+  (runtime/read-model ctx ::openings/pending-opening-calculations {:entry-ids (vec entry-ids)}))
+
+
+(deftest a-line-says-how-it-was-calculated
+  (with-setup {:keys [ctx] :as setup}
+    (seed-all! ctx (geography c))
+    (unfinished! setup)
+    (let [line-id (str (opening-id "blue") "|:ozon-cluster:7")
+          sold    (provenance/import-entry-id (str c ":fbo-posting:F1"))
+          read    #(calculations ctx (opening-id "blue") sold supply-entry)]
+      (is (= {:lines   {line-id {:terms   {:current 10 :sold 5 :removed 0 :returned 0 :supplied 0}    :opening 15
+                                 :reasons [{:reason "missing quantity" :source (str c ":supply:S1")}]}}
+              :counted [sold]}
+             (read)))
+      (enter! setup "8")
+      (is (= {:terms {:current 10 :sold 5 :removed 0 :returned 0 :supplied 8} :opening 7 :reasons []} (get-in (read) [:lines line-id])))
+      (is (= [sold supply-entry] (:counted (read))) "the completed supply counts now")
+      (testing "two stores in one line"
+        (second-store! ctx)
+        (load! ctx c2 {["200" "fbo:7"] 6} [])
+        (propose! setup)
+        (is (= {:terms {:current 16 :sold 5 :removed 0 :returned 0 :supplied 8} :opening 13 :reasons []} (get-in (read) [:lines line-id]))))))
+  (testing "stock moved between clusters, and a warehouse in no cluster"
+    (with-setup {:keys [ctx] :as setup}
+      (seed-all! ctx (geography c))
+      (load! ctx c {["200" "fbo:9"] 3} [(supplied "S1" "5")])
+      (propose! setup)
+      (let [lines (:lines (calculations ctx (opening-id "blue")))]
+        (is (= [{:reason "moved between clusters"}] (:reasons (get lines (str (opening-id "blue") "|:ozon-cluster:7")))))
+        (is (= {:opening 3 :reasons [] :place-name "НОВЫЙ_РФЦ"} (dissoc (get lines (str (opening-id "blue") "|:fbo:9")) :terms)))))))
+
+
 (deftest a-large-store-is-proposed-at-once
   (with-setup {:keys [ctx] :as setup}
     (let [skus (map str (range 10000 13000))]

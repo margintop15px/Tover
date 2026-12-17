@@ -1129,6 +1129,13 @@ export class InventoryGrid extends HTMLElement {
       if (action.type === 'item-history') actionButton.setAttribute('aria-expanded', String(expanded));
       if (['item-history', 'operation-details', 'operation-revise'].includes(action.type)) contents.prepend(actionButton); else contents.append(actionButton);
     }
+    // What explains the value, under it; a note with an action is a link.
+    for (const note of cell.notes ?? []) {
+      const node = document.createElement(note.action ? 'button' : 'span');
+      node.className = 'inventory-cell-note'; node.textContent = note.text;
+      if (note.action) { node.type = 'button'; node.addEventListener('click', event => { event.stopPropagation(); if (!this.busy) this._emit(note.action.type, { ...note.action }); }); }
+      td.append(node);
+    }
     if (attempt?.state === 'conflict' || attempt?.state === 'failed') {
       td.classList.add('inventory-cell-conflict');
       // The newest problem keeps its choice open; others open it when selected or hovered.

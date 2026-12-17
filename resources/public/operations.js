@@ -64,7 +64,8 @@ class OperationsWorkbench extends InventoryWorkbench {
     this.addEventListener('item-history', event => this.toggleRevisions(event.detail));
     this.addEventListener('operation-discard', event => {
       if (this.pending || !window.confirm(event.detail.amends ? t('Discard the pending changes to this operation? The accepted operation stays.')
-        : t('Discard this pending operation? This cannot be undone.'))) return;
+        : [event.detail.counted ? t('The final stock will differ from Ozon by {p0}.', { p0: event.detail.counted }) : '',
+            t('Discard this pending operation? This cannot be undone.')].filter(Boolean).join(' '))) return;
       this.discard({ id: event.detail.entry, revision: Math.max(event.detail.revision, this.revisions.get(event.detail.entry) ?? 0) });
     });
     this.addEventListener('inventory-item-options', event => {

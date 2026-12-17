@@ -8,7 +8,7 @@
   the opening an earlier one proposed, as an amendment once that is accepted. Every store's calculation is kept
   apart (`::opening-items`), with the line its part is in."
   (:require
-    [bel.core :as bel :refer [defcommand defevent defmodel defprocessor]]
+    [bel.core :as bel :refer [defcommand defevent defmodel defprocessor defreadmodel]]
     [bel.runtime :as runtime]
     [clojure.string :as str]
     [com.brunobonacci.mulog :as mu]
@@ -62,12 +62,15 @@
 (defevent ozon-opening-stock-proposed {:schema OpeningStock})
 (defevent ozon-opening-item-calculated {:schema OpeningItem})
 (defevent ozon-opening-stock-recalculated
-  {:schema [:map [:connection-id Ref] [:source-operation-id provenance/SourceOperationId] [:revision [:int {:min 1}]] [:recalculated-at At]]})
+  {:schema [:map [:connection-id Ref] [:source-operation-id provenance/SourceOperationId] [:revision [:int {:min 1}]] [:recalculated-at At]
+            ;; The operations the calculation counts now.
+            [:counted :string]]})
 
 
 (defmodel opening-stocks
   {:id     :connection-id :store :catalogue :schema OpeningStock :policy ::records/workspace-member
-   :events {::ozon-opening-stock-proposed {:create [:start :snapshot-run :snapshot-at :state :missing-access :counted :proposed-at]}}})
+   :events {::ozon-opening-stock-proposed     {:create [:start :snapshot-run :snapshot-at :state :missing-access :counted :proposed-at]}
+            ::ozon-opening-stock-recalculated {:set [:counted]}}})
 
 
 (defmodel opening-items
@@ -410,10 +413,13 @@
   {:malli/schema [:=> [:cat :map :string :string inst?] [:maybe [:vector :map]]]}
   [facts connection-id source-operation-id now]
   (when-let [completed (seq (completed-items facts connection-id source-operation-id))]
-    (let [facts (assoc facts :costs (known-costs facts (map second completed)))]
+    (let [facts   (assoc facts :costs (known-costs facts (map second completed)))
+          counted (observations/read-json (get-in facts [:stocks connection-id :counted]))
+          units   (fn [item] (reduce + (for [line (:lines item) term [:sold :removed :returned :supplied]] (term line))))
+          moved?  (some (fn [[before after]] (not= (units before) (units after))) completed)]
       (into [{:type ::ozon-opening-stock-recalculated
               :data {:connection-id   connection-id :source-operation-id source-operation-id :revision (get-in facts [:operations source-operation-id :revision])
-                     :recalculated-at (str now)}}]
+                     :recalculated-at (str now)     :counted             (observations/write-json (cond-> counted moved? (-> (conj source-operation-id) distinct vec)))}}]
             (mapcat (fn [[before _ :as pair]]
                       (let [{:keys [item events]} (recalculated-item facts connection-id pair)]
                         (into [(item-event connection-id item (inc (:revision before)) now)] events))))
@@ -452,6 +458,56 @@
     (when-not events (fail! :nothing-to-add))
     {:events events
      :fx     (into (records/publish scope) (provenance/dirty-fx [connection-id]))}))
+
+
+;; Read
+
+
+(def ^:private terms [:current :sold :removed :returned :supplied])
+
+
+(defn- calculation-of
+  "How the calculated quantity of a line came about, over the stores that have a part in it: their summed `:terms`,
+  what makes it uncertain, and the name of an Ozon warehouse in no cluster."
+  {:malli/schema [:=> [:cat [:sequential [:tuple :map :map]] [:map-of :string :map]] :map]}
+  [parts warehouses]
+  (let [lines (map second parts)
+        place (some #(when-not (:clustered? %) (:place %)) lines)]
+    (cond-> {:terms   (into {} (map (fn [term] [term (reduce + (map term lines))])) terms)
+             :opening (reduce + (map calculation/opening lines))
+             :reasons (cond-> (into [] (comp (mapcat (comp :reasons first)) (map #(select-keys % [:reason :source])) (distinct)) parts)
+                        (some calculation/negative? lines) (conj {:reason "moved between clusters"}))}
+      place (assoc :place-name (get-in warehouses [place :name] place)))))
+
+
+(defmethod runtime/coeffect ::opening-calculations
+  [_ context {:keys [entry-ids]}]
+  (let [openings (filterv #(or (provenance/opening-entry-id? %) (provenance/opening-correction-id? %)) entry-ids)
+        imports  (filterv provenance/import-entry-id? entry-ids)
+        ;; An amendment's lines keep the line ids of the opening it amends.
+        opened   (into #{} (map #(str "opening:" (provenance/opening-item %))) openings)
+        parts    (when (seq opened)
+                   (group-by (comp :line-id second)
+                             (for [item  (sort-by (juxt :connection-id :item) (vals (all-items context))) line (:lines item)
+                                   :when (some-> (:line-id line) proposed-in opened)]
+                               [item line])))
+        places   (into [] (comp (mapcat val) (map second) (remove :clustered?) (map :place) (distinct)) parts)
+        counted  (when (seq imports)
+                   (into #{} (comp (mapcat #(observations/read-json (:counted %))) (map provenance/import-entry-id))
+                         (records/all-records context ::opening-stocks :connection-id)))]
+    {:lines   (update-vals (or parts {}) #(calculation-of % (sync/load-rows context ::sync/external-warehouses places)))
+     :counted (filterv (or counted #{}) imports)}))
+
+
+(defreadmodel pending-opening-calculations
+  ;; Board `Read how an Ozon opening was calculated`: for the calculated openings among the pending `entry-ids` each
+  ;; line's calculation, and which imported operations among them a calculation counted.
+  {:input  [:map [:entry-ids [:vector [:string {:max 1000}]]]]
+   :output [:map [:lines [:map-of :string :map]] [:counted [:vector :string]]]
+   :policy ::records/workspace-member
+   :cofx   [[:found ::opening-calculations (fn [_ input] input)]]}
+  [{:keys [found]} _]
+  found)
 
 
 ;; Intake
