@@ -3,7 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test",
+    "help:screenshots": "playwright test --config help.config.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.58.2"
