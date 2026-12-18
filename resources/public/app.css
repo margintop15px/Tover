@@ -198,3 +198,6 @@ form:has(option[value=member]:checked) > .management-own-role { display: block; 
 .operations-page { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .management-table td.management-diff-before{color:var(--iw-red);background:var(--iw-red-fill)}
 .management-table td.management-diff-after{color:var(--iw-green);background:var(--iw-green-fill)}
+
+.help-article { max-width: 46rem; line-height: 1.55; }
+.help-article img { max-width: 100%; height: auto; border: 1px solid var(--iw-soft); border-radius: 4px; }

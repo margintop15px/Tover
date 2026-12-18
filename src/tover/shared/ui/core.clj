@@ -61,7 +61,7 @@
 
 (defn app-shell
   {:malli/schema [:=> [:cat :map [:* :any]] schema/Hiccup]}
-  [{:keys [identity path error request]} & children]
+  [{:keys [identity path error request help-href]} & children]
   [:div#tover-app
    [:nav.app-nav {:aria-label (i18n/t "Application")}
     [:div.app-nav-pages
@@ -91,6 +91,9 @@
       [:svg {:viewBox "0 0 24 24" :aria-hidden true}
        [:circle {:cx 12 :cy 8 :r 4}]
        [:path {:d "M4 21v-1a8 8 0 0 1 16 0v1"}]]]
+     [:a.nav-icon.help-link (nav/link (or help-href "/help") {:aria-label   (i18n/t "Help") :title (i18n/t "Help")
+                                                              :aria-current (when (str/starts-with? path "/help") "page")})
+      "?"]
      (language-switch {:request request})
      (theme-toggle)]]
    (when error [:p.app-notice.error {:role "alert"} error])

@@ -2,6 +2,7 @@
   (:require
     [bel.core :refer [defpage]]
     [bel.expressions :refer [->expr]]
+    [tover.help.articles :as help]
     [tover.shared.i18n :as i18n]
     [tover.shared.schema :as schema]
     [tover.shared.ui.core :as ui]))
@@ -48,10 +49,13 @@
 (defn query-shell
   {:malli/schema [:=> [:cat :map :map] :map]}
   [{:keys [request]} _input]
-  {:request  request
-   :identity (:tover/identity request)
-   :path     (:uri request)
-   :error    (:tover/error request)})
+  {:request   request
+   :identity  (:tover/identity request)
+   :path      (:uri request)
+   :help-href (if-let [slug (help/slug-for-route @help/root (get-in request [:reitit.core/match :template]))]
+                (str "/help/" slug)
+                "/help")
+   :error     (:tover/error request)})
 
 
 (defpage shell
