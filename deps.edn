@@ -25,6 +25,7 @@
   com.yetanalytics/flint                     {:mvn/version "0.3.1"
                                               :exclusions  [org.clojure/clojure org.clojure/clojurescript]}
   ring/ring-anti-forgery                     {:mvn/version "1.4.0"}
+  org.commonmark/commonmark                  {:mvn/version "0.24.0"}
   com.github.seancorfield/next.jdbc          {:mvn/version "1.4.72"}
   com.github.seancorfield/honeysql           {:mvn/version "2.8.85"}
   hikari-cp/hikari-cp                        {:mvn/version "4.1.0"}
