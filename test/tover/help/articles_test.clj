@@ -83,3 +83,12 @@
 (deftest unsafe-link-targets-are-dropped
   (let [root (root-with {"ru/x.md" "{:title \"X\" :routes [] :slices []}\n\n[ссылка](javascript:alert(1))\n"})]
     (is (not (str/includes? (:html (articles/article root "ru" "x")) "javascript:")))))
+
+
+(deftest contents-follow-the-index-in-the-reader-locale
+  (let [root (root-with {"ru/index.md" "{:title \"Справка\" :routes [] :slices []}\n\n- [Б](/help/stock)\n- [А](/help/ops)\n- [нет](/help/missing)\n"
+                         "ru/stock.md" stock
+                         "ru/ops.md"   "{:title \"Операции\" :routes [] :slices []}\n\nx\n"
+                         "en/ops.md"   "{:title \"Operations\" :routes [] :slices []}\n\nx\n"})]
+    (is (= [{:slug "stock" :title "Остатки"} {:slug "ops" :title "Операции"}] (articles/contents root "ru")))
+    (is (= [{:slug "stock" :title "Остатки"} {:slug "ops" :title "Operations"}] (articles/contents root "en")))))

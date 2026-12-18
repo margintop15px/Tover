@@ -199,5 +199,27 @@ form:has(option[value=member]:checked) > .management-own-role { display: block; 
 .management-table td.management-diff-before{color:var(--iw-red);background:var(--iw-red-fill)}
 .management-table td.management-diff-after{color:var(--iw-green);background:var(--iw-green-fill)}
 
-.help-article { max-width: 46rem; line-height: 1.55; }
-.help-article img { max-width: 100%; height: auto; border: 1px solid var(--iw-soft); border-radius: 4px; }
+.help-page { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 40px; width: 100%; max-width: 1040px; padding: 28px 24px 48px; box-sizing: border-box; }
+.help-nav { position: sticky; top: 16px; align-self: start; display: flex; flex-direction: column; gap: 2px; }
+.help-nav ul { display: contents; list-style: none; }
+.help-nav a { display: block; padding: 5px 10px; border-radius: 4px; color: var(--iw-muted); }
+.help-nav > a { margin-bottom: 6px; color: var(--iw-ink); font-weight: 600; }
+.help-nav a:hover { color: var(--iw-ink); background: var(--iw-soft); text-decoration: none; }
+.help-nav a[aria-current=page] { color: var(--iw-ink); background: var(--iw-soft); }
+.help-article { max-width: 44rem; font-size: 14px; line-height: 1.65; }
+.help-article > :first-child { margin-top: 0; }
+.help-article h1 { margin: 0 0 12px; font-size: 22px; line-height: 1.3; font-weight: 600; }
+.help-article h1 + p { color: var(--iw-muted); font-size: 15px; }
+.help-article h2 { margin: 32px 0 8px; padding-top: 20px; border-top: 1px solid var(--iw-line); font-size: 16px; font-weight: 600; }
+.help-article p { margin: 0 0 12px; }
+.help-article ul, .help-article ol { margin: 0 0 12px; padding-left: 22px; }
+.help-article li { margin: 4px 0; padding-left: 2px; }
+.help-article li::marker { color: var(--iw-muted); }
+.help-article strong { font-weight: 600; }
+.help-article code { padding: 1px 5px; border-radius: 3px; background: var(--iw-soft); font-size: 13px; }
+.help-article img { display: block; max-width: 100%; height: auto; margin: 16px 0; border: 1px solid var(--iw-line); border-radius: 6px; }
+@media (max-width: 720px) {
+  .help-page { grid-template-columns: 1fr; gap: 20px; padding: 20px 16px 40px; }
+  .help-nav { position: static; flex-direction: row; flex-wrap: wrap; gap: 4px; }
+  .help-nav > a { margin-bottom: 0; }
+}

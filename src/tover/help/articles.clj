@@ -96,3 +96,16 @@
                                           nil))]
               (when (some #{route-template} routes) slug)))
           (sort-by second (files root source-locale)))))
+
+
+(defn contents
+  "The table of contents in `locale`: the articles the index links to, in its order."
+  {:malli/schema [:=> [:cat :any :string] [:sequential [:map [:slug :string] [:title :string]]]]}
+  [root locale]
+  (when-let [file (or (file-for root locale "index") (file-for root source-locale "index"))]
+    (->> (:body (read-file file locale "index"))
+         (re-seq #"\]\(/help/([a-z0-9-]+)\)")
+         (map second)
+         distinct
+         (keep (fn [slug] (when-let [found (or (file-for root locale slug) (file-for root source-locale slug))]
+                            {:slug slug :title (:title (read-file found locale slug))}))))))
