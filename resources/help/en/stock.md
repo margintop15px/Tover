@@ -18,7 +18,7 @@ In the "Actions" column:
 1. Press "Edit" on a row, or "Preview pending changes" in the toolbar.
 2. In a warehouse cell with nothing accepted yet, enter the opening stock. If the warehouse already has history, enter what you counted: Tover records a correction for the difference.
 3. Fill in "Occurred at" and "Reason".
-4. Check the rows, shown as "accepted → pending", and press "Submit pending changes".
+4. Check the rows: a changed cell shows the accepted value, an arrow and the new one, such as 5 → 7. Then press "Submit pending changes".
 
 Until you submit, changes are pending: everyone in the workspace sees them in the preview, but they do not change stock.
 

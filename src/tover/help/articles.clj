@@ -4,8 +4,10 @@
   (:require
     [clojure.edn :as edn]
     [clojure.java.io :as io]
-    [clojure.string :as str])
+    [clojure.string :as str]
+    [com.brunobonacci.mulog :as mu])
   (:import
+    [java.io File]
     [java.io PushbackReader]
     [org.commonmark.parser Parser]
     [org.commonmark.renderer.html HtmlRenderer]))
@@ -26,7 +28,7 @@
 
 ;; Articles come from the repository; inline HTML is still shown as text.
 (def ^:private renderer
-  (.build (.escapeHtml (HtmlRenderer/builder) true)))
+  (-> (HtmlRenderer/builder) (.escapeHtml true) (.sanitizeUrls true) .build))
 
 
 (defn- read-file
@@ -58,25 +60,39 @@
             (assoc :html (.render renderer (.parse parser body))))))))
 
 
+(defn- files
+  "`[locale slug file]` for every Markdown file under `root`, or under `root/<only-locale>`."
+  {:malli/schema [:=> [:cat :any [:maybe :string]] [:sequential :any]]}
+  [^File root only-locale]
+  ;; ponytail: directory listing; switch to an index file if help ever ships inside a jar.
+  (for [^File locale-dir (some-> root .listFiles)
+        :when            (and (.isDirectory locale-dir) (or (nil? only-locale) (= only-locale (.getName locale-dir))))
+        ^File file       (.listFiles locale-dir)
+        :let             [name (.getName file)]
+        :when            (str/ends-with? name ".md")]
+    [(.getName locale-dir) (subs name 0 (- (count name) 3)) file]))
+
+
 (defn all
-  "Every article file of every locale, unrendered, sorted by locale then slug."
+  "Every article file of every locale, unrendered, sorted by locale then slug. A malformed file throws."
   {:malli/schema [:=> [:cat :any] [:sequential :map]]}
   [root]
-  ;; ponytail: directory listing; switch to an index file if help ever ships inside a jar.
   (sort-by (juxt :locale :slug)
-           (for [locale-dir (some-> root .listFiles)
-                 :when      (.isDirectory locale-dir)
-                 file       (.listFiles locale-dir)
-                 :let       [name (.getName file)]
-                 :when      (str/ends-with? name ".md")]
-             (read-file file (.getName locale-dir) (subs name 0 (- (count name) 3))))))
+           (for [[locale slug file] (files root nil)]
+             (read-file file locale slug))))
 
 
 (defn slug-for-route
-  "The Russian article whose `:routes` holds `route-template`, or nil."
+  "The Russian article whose `:routes` holds `route-template`, or nil. Runs on every shell page, so a
+  malformed article is logged and skipped here instead of failing the page; tover.help.content-test rejects it."
   {:malli/schema [:=> [:cat :any [:maybe :string]] [:maybe :string]]}
   [root route-template]
+  ;; ponytail: reads the Russian headers on every page; cache them if the help grows past a few dozen articles.
   (when route-template
-    (some (fn [{:keys [locale slug routes]}]
-            (when (and (= source-locale locale) (some #{route-template} routes)) slug))
-          (all root))))
+    (some (fn [[locale slug file]]
+            (let [{:keys [routes]} (try (read-file file locale slug)
+                                        (catch Exception exception
+                                          (mu/log ::unreadable-article :slug slug :exception exception)
+                                          nil))]
+              (when (some #{route-template} routes) slug)))
+          (sort-by second (files root source-locale)))))

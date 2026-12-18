@@ -70,3 +70,16 @@
     (is (= [["en" "stock" "Stock"] ["ru" "stock" "Остатки"]]
            (map (juxt :locale :slug :title) (articles/all root))))
     (is (str/includes? (:body (first (articles/all root))) "# Stock"))))
+
+
+(deftest a-broken-file-does-not-break-route-lookup
+  (let [root (root-with {"ru/stock.md"  stock
+                         "ru/broken.md" "{:title \"Сломано\" :routes [\"/\"]\n\n# нет закрывающей скобки\n"
+                         "ru/notes.md"  "# без заголовка\n"})]
+    (is (= "stock" (articles/slug-for-route root "/")))
+    (is (nil? (articles/slug-for-route root "/team")))))
+
+
+(deftest unsafe-link-targets-are-dropped
+  (let [root (root-with {"ru/x.md" "{:title \"X\" :routes [] :slices []}\n\n[ссылка](javascript:alert(1))\n"})]
+    (is (not (str/includes? (:html (articles/article root "ru" "x")) "javascript:")))))

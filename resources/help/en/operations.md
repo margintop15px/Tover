@@ -9,7 +9,7 @@ This page holds every stock movement in one table: purchases, sales, returns, tr
 1. Pick a kind from the "Add operation" menu, or start typing in the search line (⌘/Ctrl+K). The table switches to "Preview pending changes".
 2. Fill in the cells: date, supplier or store, stock item, warehouse, quantity and price. Each cell is saved at once and the operation becomes pending: your colleagues see it, but stock does not change yet.
 3. Tick the rows with "Include in submit". Tover checks the selection and marks cells with errors and warnings. Stock going below zero is a warning, not a block.
-4. Press "Submit pending changes". An operation is accepted whole, with all its rows. New products, warehouses and suppliers marked "Will be created on submit" are added to the catalogues at the same moment.
+4. Press "Submit pending changes". An operation is accepted whole, with all its rows. New products, warehouses and suppliers (hovering such a cell shows "Will be created on submit") are added to the catalogues at the same moment.
 5. If two operations on the same item fall on the same second, Tover asks you to set their order and press "Accept in this order".
 
 ## Edit, cancel, copy
