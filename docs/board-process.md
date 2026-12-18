@@ -100,6 +100,7 @@ Nothing else is re-read. A change to chapter 00 affects every command; treat it 
 
 - This file is the only process description. `AGENTS.md` points here.
 - `docs/board-sync.edn` holds `{:synced-at "<instant>"}`: board changes up to this instant have been read and acted on.
+- User help lives in `resources/help/<lang>/<slug>.md`; each article's header lists the board `:slices` it describes. When a catch-up or an implemented change touches a slice, run `grep -rl <slice-id> resources/help` and update those articles (Russian first, English to match) in the same change. `tover.help.content-test` checks headers, routes and links.
 - Docs that restate board content (`bel-onboarding-mapping.md` chapter table, `bel-architecture.md` §12.5 decided hotspots) are not extended. Each is deleted once its content is in board details.
 
 ## 7. Rollout
