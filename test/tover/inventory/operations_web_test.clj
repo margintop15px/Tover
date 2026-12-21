@@ -715,14 +715,14 @@
 
 (deftest imported-rows-show-ozon-columns
   (let [row      (str (:entry-id import-unknown) "|c:fbo-posting:P7/1")
-        listings {"c:fbo-posting:P7/1" {:sku "123" :barcode "460000" :article "beret-ol" :name "Берет оливковый"}}
+        listings {"c:fbo-posting:P7/1" {:number "P7" :sku "123" :barcode "460000" :article "beret-ol" :name "Берет оливковый"}}
         model    (connected {:pending [purchase import-unknown] :listings listings :preview? true})
-        keys     ["ozon-sku" "ozon-barcode" "ozon-article" "ozon-name"]]
-    (is (= ["123" "460000" "beret-ol" "Берет оливковый"] (map #(column model row %) keys)))
+        keys     ["ozon-number" "ozon-sku" "ozon-barcode" "ozon-article" "ozon-name"]]
+    (is (= ["P7" "123" "460000" "beret-ol" "Берет оливковый"] (map #(column model row %) keys)))
     (is (every? :readOnly (map #(cell-at model row %) keys)))
-    (is (= ["" "" "" ""] (map #(column model "p|p-0" %) keys)) "a member's row has none")
-    (is (= ["ozon-sku" "ozon-barcode" "ozon-article" "ozon-name" "actions"] (take-last 5 (map :key (:columns model)))))
-    (is (= ["Ozon SKU" "Ozon barcode" "Ozon article" "Ozon name"] (map #(some (fn [c] (when (= % (:key c)) (:label c))) (:columns model)) keys)))
+    (is (= ["" "" "" "" ""] (map #(column model "p|p-0" %) keys)) "a member's row has none")
+    (is (= ["ozon-number" "ozon-sku" "ozon-barcode" "ozon-article" "ozon-name" "actions"] (take-last 6 (map :key (:columns model)))))
+    (is (= ["Ozon number" "Ozon SKU" "Ozon barcode" "Ozon article" "Ozon name"] (map #(some (fn [c] (when (= % (:key c)) (:label c))) (:columns model)) keys)))
     (is (= [{:text "Ozon: ПВЗ_1"}] (:notes (cell-at (connected {:pending [import-unknown] :listings (assoc-in listings ["c:fbo-posting:P7/1" :place] "ПВЗ_1") :preview? true}) row "warehouse")))
         "goods in the returns warehouse say where they lie")
     (is (= "F-1" (column model row "article")) "an unresolved line shows the Ozon article")

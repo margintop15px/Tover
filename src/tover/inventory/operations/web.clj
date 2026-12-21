@@ -758,14 +758,14 @@
 
 
 (def ^:private column-labels
-  {"select"   ""         "expand"       ""             "thumb"        ""             "barcodes"  "Barcodes"  "actions" ""           "kind"   "Type"   "occurred-at" "Occurred at" "supplier" "Supplier" "store" "Store" "reason" "Reason" "product" "Product" "item" "Stock item"
-   "article"  "Article"  "unit"         "Unit"         "warehouse"    "Warehouse"    "quantity"  "Quantity"  "price"   "Unit price" "source" "Source"
-   "ozon-sku" "Ozon SKU" "ozon-barcode" "Ozon barcode" "ozon-article" "Ozon article" "ozon-name" "Ozon name"})
+  {"select"   ""         "expand"       ""             "thumb"        ""             "barcodes"  "Barcodes"  "actions"     ""            "kind"   "Type"   "occurred-at" "Occurred at" "supplier" "Supplier" "store" "Store" "reason" "Reason" "product" "Product" "item" "Stock item"
+   "article"  "Article"  "unit"         "Unit"         "warehouse"    "Warehouse"    "quantity"  "Quantity"  "price"       "Unit price"  "source" "Source"
+   "ozon-sku" "Ozon SKU" "ozon-barcode" "Ozon barcode" "ozon-article" "Ozon article" "ozon-name" "Ozon name" "ozon-number" "Ozon number"})
 
 
 (def ^:private column-widths
-  {"select"   40  "expand" 36  "thumb"  36  "barcodes" 160 "actions"      130 "kind"         150 "occurred-at" 180 "supplier" 150 "store" 140 "reason" 150 "product" 220 "item" 140 "article" 110 "unit" 90 "warehouse" 200
-   "quantity" 130 "price"  140 "source" 150 "ozon-sku" 120 "ozon-barcode" 140 "ozon-article" 140 "ozon-name"   220})
+  {"select"   40  "expand" 36  "thumb"  36  "barcodes" 160 "actions"      130 "kind"         150 "occurred-at" 180 "supplier"    150 "store" 140 "reason" 150 "product" 220 "item" 140 "article" 110 "unit" 90 "warehouse" 200
+   "quantity" 130 "price"  140 "source" 150 "ozon-sku" 120 "ozon-barcode" 140 "ozon-article" 140 "ozon-name"   220 "ozon-number" 170})
 
 
 ;; Imported operations (board chapter 45 slice 5)
@@ -901,18 +901,18 @@
 
 
 (def ^:private ozon-columns
-  ["ozon-sku" "ozon-barcode" "ozon-article" "ozon-name"])
+  ["ozon-number" "ozon-sku" "ozon-barcode" "ozon-article" "ozon-name"])
 
 
 (defn- with-listing
-  "An operation's rows with the Ozon listing's SKU, barcode, article and name before the actions cell; blank on rows
-  whose line names no listing (`listings`: line id -> fields)."
+  "An operation's rows with the Ozon number, the listing's SKU, barcode, article and name before the actions cell;
+  blank on rows whose line names no listing (`listings`: line id -> fields)."
   {:malli/schema [:=> [:cat [:sequential :map] [:maybe :map]] [:vector :map]]}
   [rows listings]
   (mapv (fn [{:keys [line] :as row}]
           (let [l (get listings line)]
             (update row :cells #(let [cells (vec %)]
-                                  (conj (into (pop cells) (for [k [:sku :barcode :article :name]] {:value (or (get l k) "") :readOnly true}))
+                                  (conj (into (pop cells) (for [k [:number :sku :barcode :article :name]] {:value (or (get l k) "") :readOnly true}))
                                         (peek cells))))))
         rows))
 

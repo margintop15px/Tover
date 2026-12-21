@@ -220,11 +220,20 @@
                [line-id (proposals/listing-fields listing)]))))
 
 
+(defn ozon-number
+  "Board 45 slice 5 · the number the seller finds an operation by at Ozon: a return's posting, else the operation's own
+  source id (a posting's number, a supply's id) without its connection and kind, and a shortage under its supply's."
+  {:malli/schema [:=> [:cat :map] :string]}
+  [{:keys [source-operation-id related-operation]}]
+  (let [id (or related-operation source-operation-id)]
+    (str/replace (subs id (inc (or (str/last-index-of id ":") -1))) (re-pattern (str proposals/shortage-suffix "$")) "")))
+
+
 (defn import-listings
   "Marketplace 7 · the Ozon listing each line of the import entries and calculated openings `entry-ids` names, as
   `proposals/listing-fields`, by line id; lines naming no single listing are left out. `:place` names the Ozon warehouse
   an operation took the goods from when it lies in no cluster, as the row itself says only the returns warehouse, and
-  the place Ozon stated of a return."
+  the place Ozon stated of a return. `:number` is the operation's `ozon-number`; openings have none."
   {:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string :map]]}
   [context entry-ids]
   (let [openings   (filterv calculated? entry-ids)
@@ -243,7 +252,8 @@
                 :let [listing (get by-id external-product-id)]
                 :when listing]
             [(str source-operation-id "/" line-key)
-             (cond-> (proposals/listing-fields listing) (place operation) (assoc :place (place operation)))]))))
+             (cond-> (assoc (proposals/listing-fields listing) :number (ozon-number operation))
+               (place operation) (assoc :place (place operation)))]))))
 
 
 (defmethod runtime/coeffect ::import-listings

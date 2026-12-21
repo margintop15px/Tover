@@ -849,6 +849,22 @@
         (is (= ["Пункт выдачи Ozon"] (map :place (vals (:lines (runtime/read-model ctx ::operations/pending-import-listings {:entry-ids [(provenance/import-entry-id id)]}))))))))))
 
 
+(deftest a-row-shows-the-number-ozon-knows-it-by
+  (testing "Board 45 slice 5 · a posting shows its own number, a return the posting it came back from"
+    (support/with-store
+      (fn [repo _]
+        (let [{:keys [ctx observe! intake!]} (setup! repo)
+              posting (str c ":fbs-posting:12345-0001-1")
+              return (str c ":return:R1")
+              number #(map :number (vals (:lines (runtime/read-model ctx ::operations/pending-import-listings {:entry-ids [(provenance/import-entry-id %)]}))))]
+          (observe! (operation "12345-0001-1" 1))
+          (observe! (assoc (operation "R1" 1 :kind "return" :status "ReturnedToOzon" :return-schema "fbs" :related-operation posting)
+                           :source-operation-id return :entity-id return :source-revision-id (str return "#1")))
+          (intake!)
+          (is (= ["12345-0001-1"] (number posting)))
+          (is (= ["12345-0001-1"] (number return))))))))
+
+
 (deftest a-move-becomes-a-sale-and-a-return-once-the-handover-is-known
   (support/with-store
     (fn [repo _]
