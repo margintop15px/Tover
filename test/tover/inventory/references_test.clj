@@ -32,6 +32,14 @@
          (references/suggest "mug" facts))))
 
 
+(deftest misspelling-suggests-the-close-names
+  (is (= [["stock-item" "screw" true] ["product" "screws" true]]
+         (map (juxt :kind :id :fuzzy) (references/suggest "scerws" facts))))
+  (is (= ["tee-m" "tee-l" "tee"] (map :id (references/suggest "t-shr" facts))) "one letter missing from a part of the name")
+  (is (not-any? :fuzzy (references/suggest "mug" facts)) "an exact match shows no guesses")
+  (is (empty? (references/suggest "xyz" facts))))
+
+
 (deftest archived-records-are-never-suggested
   (is (not-any? #(= "old" (:id %)) (references/suggest "old" facts)))
   (is (<= (count (references/suggest "" (assoc facts :products (repeat 30 {:product-id "p" :name "P" :status "active"})))) 20)))

@@ -394,7 +394,9 @@ class OperationsWorkbench extends InventoryWorkbench {
       else if (kind.party === 'supplier') head.push({ key: 'supplier', label: t('Supplier'), required: true, editor: select(choose(suppliers)) });
       if (kind.party === 'store') head.push({ key: 'store', label: t('Store'), editor: select(choose(stores)) });
       if (kind.party === 'either') head.push({ key: 'counterparty', label: t('Supplier or store'), required: true, editor: select([...choose(suppliers, 'supplier:'), ...choose(stores, 'store:')]) });
-      if (kind.kind === 'transfer') head.push({ key: 'from-warehouse', label: t('From warehouse'), required: true, editor: select(warehouses) }, { key: 'to-warehouse', label: t('To warehouse'), required: true, editor: select(warehouses) });
+      // Board 21 · each side offers every warehouse but the other side's.
+      const other = key => select(warehouses.filter(option => option.value !== draft.values[key]));
+      if (kind.kind === 'transfer') head.push({ key: 'from-warehouse', label: t('From warehouse'), required: true, editor: other('to-warehouse') }, { key: 'to-warehouse', label: t('To warehouse'), required: true, editor: other('from-warehouse') });
       if (kind.kind === 'payment') head.push({ key: 'amount', label: t('Amount'), required: true, editor: { type: 'decimal' } });
       const lines = draft.lines.flatMap((line, index) => {
         const same = draft.lines.slice(0, index).filter(other => other.side === line.side).length;
@@ -410,7 +412,9 @@ class OperationsWorkbench extends InventoryWorkbench {
     };
     return {
       placeholder: t('Search or add… choose fields or type a value'), addLabel: t('Add operation'), typeHint: t('Choose an operation type'),
-      searchKey: 'product', searchHint: t('Stock item begins with'), notReady: t('Check the quantities, amount and warehouses.'),
+      searchKey: 'product', searchHint: t('Stock item begins with'),
+      notReady: draft => (draft.kind === 'transfer' && draft.values['from-warehouse'] && draft.values['from-warehouse'] === draft.values['to-warehouse']
+        ? t('A transfer needs different source and destination locations.') : t('Check the quantities, amount and warehouses.')),
       kinds: () => choices().kinds, columns: () => this.filterColumns(), columnValues: key => this.columnValues(key), fields,
       // An opening's date is found at save unless the member sets one.
       begin: kind => ({ kind, values: kind === 'opening' ? {} : { 'occurred-at': now() }, lines: kind === 'payment' ? [] : kind === 'production' ? [{ side: 'input' }, { side: 'output' }] : [{}] }),

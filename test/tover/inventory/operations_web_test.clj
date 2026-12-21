@@ -851,7 +851,7 @@
 
 (deftest a-product-pick-prefills-the-variant
   (testing "Round 2 · the goods picker offers the product as a new variant besides its stock items"
-    (is (= [{:value "tee-m" :label "T-shirt / M · T-100"} {:value "product:tee" :label "T-shirt — new variant"}]
+    (is (= [{:value "tee-m" :label "T-shirt / M · T-100"} {:value "product:tee" :label "T-shirt — new variant" :newItem true}]
            (:options (operations/item-options catalogue "T-s" nil)))))
   (let [line-id (:line-id (first (:lines import-unknown)))
         pick    (fn [saved value & [listing]] (first (:lines (input (merge {"field" "item" "line-id" line-id "value" value} listing) saved))))

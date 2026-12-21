@@ -38,6 +38,14 @@
     (is (= #{:warehouse-name} (set (map :field found))))))
 
 
+(deftest misspelt-product-name
+  (let [similar #(filter (comp #{:similar-reference} :code) (run {} (entry "p" "purchase" {:product-name % :warehouse-id "main" :quantity 1})))]
+    (is (= [{:id "tee" :name "T-shirt"}] (map :related (similar "T-shrit"))) "two letters swapped")
+    (is (= [{:id "mug" :name "Mug"}] (map :related (similar "Mugg"))))
+    (is (empty? (similar "Cup")) "a different name")
+    (is (empty? (similar "T-shirt 2")) "another number is another product")))
+
+
 (deftest overdraw-by-one-entry
   (let [facts {:balances {["tee-m" "main"] {:quantity 10}}}]
     (is (= #{["s-0" :insufficient-stock :error]}

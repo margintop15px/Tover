@@ -8,7 +8,8 @@
     [com.brunobonacci.mulog :as mu]
     [tover.catalogues.records :as records]
     [tover.inventory.changes :as changes]
-    [tover.inventory.movements :as movements])
+    [tover.inventory.movements :as movements]
+    [tover.inventory.references :as references])
   (:import
     [java.util.concurrent TimeUnit TimeoutException]))
 
@@ -79,7 +80,9 @@
       (for [{:keys [line field]} proposed] (finding line field :new-reference :info nil))
       (for [line all :when (new-item? line)] (finding line :variant-label :new-reference :info nil))
       (for [{:keys [line field key]} proposed
-            :let [record (first (filter #(= key (text-key (:name %))) (get existing field)))
+            :let [same? #(= key (text-key (:name %)))
+                  record (or (first (filter same? (get existing field)))
+                             (first (filter #(references/typo? key (:name %) false) (get existing field))))
                   other (first (filter #(and (= field (:field %)) (= key (:key %)) (not= line (:line %))) proposed))]
             :when                    (or record other)]
         (finding line field :similar-reference :warning

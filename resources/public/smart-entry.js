@@ -135,9 +135,11 @@ class SmartEntry extends HTMLElement {
     if (field) {
       const typed = this.input.value.trim();
       const own = { kind: 'value', value: this.value(), label: field.editor.type === 'date' ? formatDate(this.value()) : typed, description: t('Use this value') };
-      const choices = (field.editor.type === 'goods' ? this._items : field.suggest ?? field.editor.options ?? []).filter(option => field.editor.type === 'goods' || matches(option.label));
+      // A new variant only where the kind creates items; a guess at a misspelling says so and is never taken by Enter.
+      const choices = (field.editor.type === 'goods' ? this._items.filter(option => !option.newItem || this.allowsNew(field.key)) : field.suggest ?? field.editor.options ?? [])
+        .filter(option => field.editor.type === 'goods' || matches(option.label));
       const free = field.editor.type === 'goods' ? this.allowsNew(field.key) : field.editor.type !== 'select';
-      return [...done, ...choices.slice(0, 30).map(option => ({ kind: 'value', value: option.value, label: option.label, description: t('Existing value') })),
+      return [...done, ...choices.slice(0, 30).map(option => ({ kind: 'value', value: option.value, label: option.label, fuzzy: option.fuzzy, description: option.fuzzy ? t('Did you mean this?') : t('Existing value') })),
         ...(free && typed && !choices.some(option => option.label === typed) ? [own] : [])];
     }
     const sides = this._context.lineKinds(this.draft);
@@ -229,7 +231,8 @@ class SmartEntry extends HTMLElement {
     if (this.field && this.value().trim() && !this.commit(this.value())) return;
     if (!this.complete()) {
       const missing = this.fields().filter(field => field.required && !this.get(field.key)).map(field => field.label);
-      this._error = missing.length ? t('Fill in: {p0}', { p0: missing.join(', ') }) : this._context.notReady;
+      const { notReady } = this._context;
+      this._error = missing.length ? t('Fill in: {p0}', { p0: missing.join(', ') }) : typeof notReady === 'function' ? notReady(this.draft) : notReady;
       this.open = true; this.render(); return;
     }
     this.busy = true;
@@ -260,7 +263,7 @@ class SmartEntry extends HTMLElement {
       else if (this.mode === 'add' && this.field && typed) {
         // The typed text wins when it is complete; otherwise the first match does.
         const editor = this.current().editor;
-        const first = options.find(item => item.kind === 'value');
+        const first = options.find(item => item.kind === 'value' && !item.fuzzy);
         if (['select', 'goods'].includes(editor.type) && first && first.description !== t('Use this value')) this.choose(first);
         else this.commit(this.value());
       } else if (this.mode === 'filter' && this.field && typed) this.commit(typed);

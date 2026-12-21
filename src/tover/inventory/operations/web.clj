@@ -1278,19 +1278,21 @@
 
 
 (defn item-options
-  "Active stock items, then products as `product:<id>` new variants, matching the typed text, for the goods editor.
+  "Active stock items, then products as `product:<id>` new variants (`:newItem`), matching the typed text, for the goods
+  editor; `:fuzzy` marks a guess at a misspelling.
   A defect starts from a Regular item (board 23), so it is not offered Defective ones."
   {:malli/schema [:=> [:cat [:maybe :map] :string [:maybe :string]] :map]}
   [catalogue text kind]
   (if-not catalogue
     {:status "failed" :options []}
     {:status  "ok"
-     :options (vec (for [{:keys [kind id label]} (references/suggest (if (str/blank? text) "" text)
-                                                                     (cond-> catalogue
-                                                                       (= "defect" kind) (update :stock-items (partial remove #(= "defective" (:condition %))))))]
-                     (if (= "product" kind)
-                       {:value (str "product:" id) :label (i18n/t "{product} — new variant" {:product label})}
-                       {:value id :label label})))}))
+     :options (vec (for [{:keys [kind id label fuzzy]} (references/suggest (if (str/blank? text) "" text)
+                                                                           (cond-> catalogue
+                                                                             (= "defect" kind) (update :stock-items (partial remove #(= "defective" (:condition %))))))]
+                     (cond-> (if (= "product" kind)
+                               {:value (str "product:" id) :label (i18n/t "{product} — new variant" {:product label}) :newItem true}
+                               {:value id :label label})
+                       fuzzy (assoc :fuzzy true))))}))
 
 
 (defview item-choices
