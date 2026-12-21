@@ -748,6 +748,8 @@
   removals are read again from."
   [:map
    [:settled-before {:optional true} :string]
+   ;; Where the connection's coverage began: what happened earlier is in its opening stock.
+   [:covered-from {:optional true} :string]
    [:reread-from {:optional true} :string]
    ;; () -> the set of order ids of the stored supplies; (refetch ids) -> the last stated facts of those supplies.
    [:known-orders {:optional true} [:fn fn?]]
@@ -1208,12 +1210,19 @@
     #(boolean (or (not (contains? known %)) (seq (of-order context %))))))
 
 
+(defn- changed-before?
+  "Whether the order's state last changed before `at`."
+  {:malli/schema [:=> [:cat [:maybe :string] :map] :boolean]}
+  [at order]
+  (let [changed (instant (get order "state_updated_date"))]
+    (boolean (and at changed (.isBefore (Instant/parse changed) (Instant/parse at))))))
+
+
 (defn- settled?
   "Whether a finished pass read the order after its state last changed."
   {:malli/schema [:=> [:cat :map :map] :boolean]}
   [{:keys [settled-before]} order]
-  (let [changed (instant (get order "state_updated_date"))]
-    (boolean (and settled-before changed (.isBefore (Instant/parse changed) (Instant/parse settled-before))))))
+  (changed-before? settled-before order))
 
 
 (defn- closed-supplies
@@ -1327,6 +1336,10 @@
         rows    (required (items (:body (request! env "/v3/supply-order/get" {:order_ids batch})) ["orders"]))
         orders  (into {} (map (juxt order-id identity)) rows)
         _       (when-not (every? #(contains? orders %) batch) (fail! :incomplete-page))
+        ;; An order unchanged since before the coverage began is in the opening stock, unless a supply of it is open.
+        before  (fn [id] (and (not= id (:order reading)) (changed-before? (:covered-from context) (orders id))
+                              (empty? (of-order context id))))
+        batch   (vec (remove before batch))
         settled (filterv #(settled? context (orders %)) batch)
         skip?   (if (seq settled) (let [wanted? (wanted context)] #(not (or (= % (:order reading)) (wanted? %)))) (constantly false))
         kept    (remove #(and (some #{%} settled) (skip? %)) batch)

@@ -1149,6 +1149,8 @@
    [:figures {:optional true} [:fn fn?]]
    ;; When the run finished reading stock by warehouse.
    [:stock-read-at {:optional true} [:maybe At]]
+   ;; The connection's: where its records begin.
+   [:opening-start {:optional true} [:maybe At]]
    ;; Failed tries to record a batch, by connection: [[run domain batch key] count].
    [:attempts {:optional true} :any]
    ;; The connector's `:verify`: whether Ozon still accepts the key.
@@ -1167,7 +1169,7 @@
   "What a domain step may know: the run's window, refetch ids and lookups over the connection's records."
   {:malli/schema [:=> [:cat :map [:maybe :map] FetchItem] ozon/Context]}
   [run {:keys [domain covered-until first-covered-at refetch-ids]}
-   {:keys [products known-orders stored-supplies stale-returns operation-skus stock-read-at]
+   {:keys [products known-orders stored-supplies stale-returns operation-skus stock-read-at opening-start]
     :or   {stale-returns (constantly []) known-orders (constantly #{}) stored-supplies (constantly []) operation-skus (constantly #{})}}]
   (let [from     (window-start run domain)
         products (lookup products)
@@ -1188,6 +1190,7 @@
              :stored-supplies (lookup stored-supplies)
              :stale-returns   (lookup stale-returns)}
       from (assoc :window {:from from :to (window-end run stock-read-at)})
+      opening-start (assoc :covered-from opening-start)
       covered-until (assoc :settled-before (str (.minus ^Instant (instant covered-until) ^Duration ozon/overlap)))
       (and first-covered-at (seq refetch)) (assoc :reread-from first-covered-at))))
 
@@ -1387,6 +1390,7 @@
        :env             (when-not (some-> (instant (:key-expires-at connection)) (.isBefore (Instant/now)))
                           (some->> (connector/api-key marketplace workspace-id (:secret-ref connection))
                                    (ozon/env marketplace (:provider-account-id connection))))
+       :opening-start   (:opening-start connection)
        :stock-read-at   (let [pass (str (:run-id run) "/stock-by-warehouse")] (get-in (load-rows context ::stock-passes [pass]) [pass :traversed-at]))
        :attempts        (:attempts marketplace)
        :verify          (:verify marketplace)

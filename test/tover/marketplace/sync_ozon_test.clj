@@ -676,6 +676,16 @@
     (is (:finished? (last steps)))))
 
 
+(deftest orders-unchanged-since-before-the-coverage-are-not-detailed
+  (let [{:keys [env calls]} (order-pages [[9 "COMPLETED" "2026-12-10T05:00:00Z" 1] [8 "IN_TRANSIT" "2026-11-01T00:00:00Z" 1]
+                                          [7 "COMPLETED" "2026-11-01T00:00:00Z" 1] [6 "COMPLETED" "2025-03-01T00:00:00Z" 1]]
+                                         (constantly nil))
+        steps               (traverse "supplies" env {:covered-from "2026-11-21T00:00:00Z" :refetch-ids ["8/800"]} {} 30)]
+    (is (= ["900" "800"] (map :source-id (mapcat :observations steps))) "only a changed order and an open supply")
+    (is (= 1 (paths calls act-path)) "an open supply has no acts")
+    (is (:finished? (last steps)))))
+
+
 (deftest open-order-gone-from-the-list-is-not-asked-for
   (let [{:keys [env calls]} (order-pages [] (constantly nil))]
     (is (:finished? (last (traverse "supplies" env {:refetch-ids ["7/700"]} {} 10))))

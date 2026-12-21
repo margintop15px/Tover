@@ -1859,7 +1859,9 @@
     (fn [repo _]
       (let [orders      (atom {1 "COMPLETED" 2 "IN_TRANSIT" 3 "CANCELLED"})
             stated      (atom #{1 2 3})
-            updated     (atom (zipmap [1 2 3] (repeat "2026-01-01T00:00:00Z")))
+            ;; Within the first 30 days, before the second run's settled bound.
+            old         (str (.minus (Instant/now) (java.time.Duration/ofDays 10)))
+            updated     (atom (zipmap [1 2 3] (repeat old)))
             calls       (atom [])
             answer      (fn [path body]
                           (case path
@@ -1909,7 +1911,7 @@
           (complete! "R2")
           (is (= [["b2"] 2] [(detailed) (listed)])))
         (testing "and the changed and the new one"
-          (swap! updated assoc 1 (str (Instant/now)) 4 "2026-01-01T00:00:00Z")
+          (swap! updated assoc 1 (str (Instant/now)) 4 old)
           (swap! orders assoc 4 "COMPLETED")
           (swap! stated conj 4)
           (complete! "R3")
@@ -1933,7 +1935,7 @@
                           (case path
                             "/v3/supply-order/list" {:order_ids (if (= "" (:last_id body)) (reverse (keys @orders)) []) :last_id "end"}
                             "/v3/supply-order/get" {:orders (for [id (map parse-long (:order_ids body))]
-                                                              {:order_id id :state (@orders id) :state_updated_date "2026-01-01T00:00:00Z"
+                                                              {:order_id id :state (@orders id) :state_updated_date (str (.minus (Instant/now) (java.time.Duration/ofDays 10)))
                                                                :supplies [{:supply_id (* 10 id) :bundle_id (str "b" id)}]})}
                             "/v1/supply-order/bundle" {:items [{:sku 100 :quantity 5}] :has_next false}
                             "/v1/supply-order/act/product/get" {:supply_id (:supply_id body) :supply_acts []}
@@ -1986,7 +1988,7 @@
                           (case path
                             "/v3/supply-order/list" {:order_ids (if (= "" (:last_id body)) [2 1] []) :last_id "end"}
                             "/v3/supply-order/get" {:orders (for [id (map parse-long (:order_ids body))]
-                                                              {:order_id id :state "COMPLETED" :state_updated_date "2026-01-01T00:00:00Z"
+                                                              {:order_id id :state "COMPLETED" :state_updated_date (str (.minus (Instant/now) (java.time.Duration/ofDays 10)))
                                                                :supplies [{:supply_id (* 10 id) :bundle_id (str "b" id) :state "COMPLETED"}]})}
                             "/v1/supply-order/bundle" {:items [{:sku 100 :quantity 5}] :has_next false}
                             "/v1/supply-order/act/product/get" {:supply_id (:supply_id body) :supply_acts []}
