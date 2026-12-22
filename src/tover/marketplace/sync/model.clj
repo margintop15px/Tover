@@ -169,6 +169,8 @@
                  [:handed-over-at {:optional true} At] [:refetch-key {:optional true} :string] [:return-schema {:optional true} [:enum "fbo" "fbs"]]
                  ;; The name of the place where Ozon received an FBO return, as last stated.
                  [:return-place {:optional true} :string]
+                 ;; What Ozon says a removal takes away, such as «Брак».
+                 [:stock-type {:optional true} :string]
                  [:compensated {:optional true} :boolean] [:disposed {:optional true} :boolean]
                  [:complete :boolean] [:missing {:optional true} Text]])))
 
@@ -324,7 +326,7 @@
    :events {::source-operation-observed {:set (into observed-fields [:kind :status :terminal :occurred-at :planned-at
                                                                      :provider-updated-at :related-operation :lines
                                                                      :from-warehouse :to-warehouse :complete :missing
-                                                                     :handed-over-at :refetch-key :return-schema :return-place :compensated :disposed])}
+                                                                     :handed-over-at :refetch-key :return-schema :return-place :stock-type :compensated :disposed])}
             ::source-operation-seen     {:set [:last-observed-at]}}})
 
 

@@ -125,6 +125,36 @@
   (merge handed-over-posting {:source-operation-id "c1:fbs-posting:P9" :status "cancelled" :occurred-at nil :handed-over-at nil}))
 
 
+(deftest a-virtual-warehouse-moves-nothing
+  ;; Board 17, 2026-12-22: rFBS warehouses for self-buyouts; no unit moves.
+  (let [virtual (assoc-in facts [:warehouse-mappings "c1:fbs:3"] {:external-warehouse-id "c1:fbs:3" :connection-id connection
+                                                                  :warehouse-type        "fbs"      :state         "virtual"})]
+    (is (nil? (proposal virtual handed-over-posting)) "a sale from it")
+    (is (nil? (proposal virtual fbs-return)) "a return of such a sale")
+    (is (nil? (proposal virtual rfbs-return)))
+    (is (= "customer-return" (get-in (proposal virtual fbo-return) [:entry :kind])) "an FBO return is real")
+    (testing "the received FBO return no longer goes to the virtual warehouse"
+      (is (nil? (get-in (proposal virtual (assoc fbo-return :status "ReceivedBySeller")) [:entry :lines 0 :warehouse-id]))))))
+
+
+(deftest removals-from-ozon-stock
+  ;; Board 45, 2026-12-22: proposed at once; from the Ozon warehouse Ozon names, to the seller's warehouse.
+  (let [placed (assoc-in facts [:external-warehouses "c1:fbo:7" :name] "СОФЬИНО_РФЦ")
+        moving (assoc removal-given-out :status "В пути" :terminal false :occurred-at nil :return-place "СОФЬИНО_РФЦ"
+                      :stock-type "Брак, доступный к вывозу со стока"
+                      :missing (observations/write-json ["actual time" "warehouse"]))
+        p      (proposal placed moving)]
+    (is (= ["transfer" "ozon-7" "home" ["actual time"]]
+           [(get-in p [:entry :kind]) (get-in p [:entry :from-warehouse-id]) (get-in p [:entry :to-warehouse-id]) (:missing p)])
+        "on its way: proposed, the time missing")
+    (is (= ["Ozon stock type: Брак, доступный к вывозу со стока"] (:findings p)))
+    (testing "no seller warehouse: the default one, prefilled"
+      (let [p (proposal (-> placed (update :warehouse-mappings dissoc "c1:fbs:3") (assoc :default-warehouse-id "main")) moving)]
+        (is (= ["main" {"to-warehouse" {:origin "default" :warehouse-id "main"}}] [(get-in p [:entry :to-warehouse-id]) (:prefilled p)]))))
+    (testing "an unknown place: the warehouse is missing"
+      (is (= ["actual time" "warehouse"] (:missing (proposal facts moving)))))))
+
+
 (deftest kind-by-evidence
   (are [op kind] (= kind (get-in (proposal op) [:entry :kind]))
     handed-over-posting "sale" fbo-return "customer-return"
@@ -135,7 +165,7 @@
     (is (nil? (proposal (return {:status "OnSellerApproval" :terminal false :return-schema "fbs"}))))
     (is (nil? (proposal (assoc handed-over-posting :status "awaiting_packaging" :terminal false :occurred-at nil :handed-over-at nil))))
     (is (nil? (proposal (assoc supply :status "IN_TRANSIT" :terminal false))))
-    (is (nil? (proposal (assoc removal-given-out :status "requested" :occurred-at nil)))))
+    (is (nil? (proposal (assoc removal-given-out :status "Отменено" :occurred-at nil))) "a cancelled removal"))
   (testing "a cancelled posting that was handed over stays a Sale: only a receipt puts stock back"
     (is (= "sale" (get-in (proposal (assoc handed-over-posting :status "cancelled")) [:entry :kind])))))
 
@@ -367,10 +397,21 @@
 (deftest unmapped-listing-proposes-named-line
   (let [facts (-> facts (update :products conj tee) (assoc :guard-facts catalogue))
         line  (first (get-in (proposal facts tee-sale) [:entry :lines]))]
-    (is (= {:line-id  "c1:fbs-posting:T1/1" :product-name "Футболка M" :article "T-100" :barcodes ["4600000000017"] :unit "pcs"
-            :quantity 1 :warehouse-id "home"}
+    (is (= {:line-id  "c1:fbs-posting:T1/1" :product-name "Футболка M" :variant-label "T-100" :article      "T-100"
+            :barcodes ["4600000000017"]     :unit         "pcs"        :quantity      1       :warehouse-id "home"}
            line))
     (is (not (contains? line :stock-item-id)))))
+
+
+(deftest listings-of-one-name-are-items-of-one-product
+  ;; Board 17, 2026-12-22: four Ozon listings named alike were accepted as one item; each is an item, its article the variant.
+  (let [listing (fn [id article] {:external-product-id (str "c1:" id) :connection-id connection :name "Снегоуборщик LOBOTi"
+                                  :identifiers         [{:type "article" :value article :active true} {:type "sku" :value id :active true}]})
+        sale    (fn [sku] (assoc handed-over-posting :source-operation-id (str "c1:fbs-posting:" sku)
+                                 :lines (one-line {:identifiers [{:type "sku" :value sku}]})))
+        facts   (update facts :products into [(listing "501" "MN+93 желтый") (listing "502" "MN+94 синий")])]
+    (is (= [["Снегоуборщик LOBOTi" "MN+93 желтый"] ["Снегоуборщик LOBOTi" "MN+94 синий"]]
+           (for [sku ["501" "502"]] ((juxt :product-name :variant-label) (first (get-in (proposal facts (sale sku)) [:entry :lines]))))))))
 
 
 (deftest unique-candidate-fills-item
@@ -451,11 +492,11 @@
         (is (nil? (proposals/supply-origin {} records connection)))))))
 
 
-(deftest nothing-arrived-is-only-a-shortage
-  (let [empty-supply (assoc supply :lines (supply-lines [["100" 120 0]]))
-        shortage     (proposals/shortage-operation empty-supply)]
+(deftest a-supply-ozon-took-none-of-moves-nothing
+  ;; Board 45, 2026-12-22: two supplies of 120 Ozon counted none of came back to the seller as removals from supplies.
+  (let [empty-supply (assoc supply :lines (supply-lines [["100" 120 0] ["200" 10 0]]))]
     (is (nil? (proposal empty-supply)) "no transfer of nothing")
-    (is (= [120] (map :quantity (get-in (proposal shortage) [:entry :lines]))) "the whole declared quantity is written off")))
+    (is (nil? (proposals/shortage-operation empty-supply)) "and no write-off: the units never left the seller")))
 
 
 (deftest partly-arrived-supply-drops-zero-lines

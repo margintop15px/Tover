@@ -30,8 +30,9 @@
 (def adapter-version
   "Translation version recorded with every observation. A changed reading ships as a new version, under which
   every operation is observed again once. ozon-3: a supply line's quantity is the acts' fact quantity. ozon-4: a
-  supply goes to its cluster (`macrolocal_cluster_id`). ozon-5: a return Ozon received names its place."
-  "ozon-5")
+  supply goes to its cluster (`macrolocal_cluster_id`). ozon-5: a return Ozon received names its place. ozon-6: a
+  removal is the sum of its box's rows, done when received or finished, with its Ozon warehouse and article."
+  "ozon-6")
 
 
 (def allowlist
@@ -722,21 +723,40 @@
                (if (and (seq rows) (every? :quantity rows)) [] ["accepted quantity"]))))
 
 
-(defn removal
-  "Removal report row: the requested quantity left only with a box that was given out or disposed. Warehouses are
-  not stated as ids."
-  {:malli/schema [:=> [:cat :map :string] :map]}
+(defn removal-key
+  "The removal a report row belongs to: Ozon states one row per unit, so the rows of one box and SKU are one removal."
+  {:malli/schema [:=> [:cat :map :string] :string]}
   [row source]
-  (let [id       (str/join "/" (keep text [source (get row "return_id") (get row "box_id") (get row "sku")]))
-        given    (text (get row "given_out_date"))
-        disposed (when-not given (text (get row "utilization_date")))
-        done     (or given disposed)
-        at       (instant done)]
+  (str/join "/" (keep text [source (get row "return_id") (get row "box_id") (get row "sku")])))
+
+
+(defn removal
+  "Removal report rows of one box and SKU (board 45, 2026-12-22): the quantity is their summed `quantity_for_return`.
+  It is done when a box was given out, disposed of, received («Получена») or the removal finished («Завершено»); the
+  time is the given-out, disposal or delivery date. The Ozon warehouse is stated only by name, as the place."
+  {:malli/schema [:=> [:cat [:sequential :map] :string] :map]}
+  [rows source]
+  (let [row      (first rows)
+        id       (removal-key row source)
+        any      (fn [k] (some #(text (get % k)) rows))
+        given    (any "given_out_date")
+        disposed (when-not given (any "utilization_date"))
+        received (or (some #(= "получена" (some-> (text (get % "box_state")) str/lower-case)) rows)
+                     (some #(= "завершено" (some-> (text (get % "return_state")) str/lower-case)) rows))
+        done     (or given disposed (when received (any "delivery_date")))
+        at       (instant done)
+        quantity (let [qs (map #(whole (get % "quantity_for_return")) rows)] (when (every? some? qs) (reduce + qs)))
+        place    (any "clearing_warehouse_name")
+        kind     (any "stock_type")]
     (operation (cond-> {:operation-kind "removal" :source-id (if (str/blank? id) (fail! :incomplete-page) id)
-                        :status         (if done "completed" (or (text (get row "return_state")) (text (get row "state")) "requested"))
+                        :status         (if done "completed" (or (any "return_state") (any "state") "requested"))
                         :disposed       (some? disposed)
-                        :lines          (lines [(cond-> {"sku" (get row "sku")} done (assoc "quantity" (get row "quantity_for_return")))] nil)}
-                 at (assoc :occurred-at at)))))
+                        :lines          (lines [(cond-> {"sku" (get row "sku") "offer_id" (get row "offer_id")}
+                                                  quantity (assoc "quantity" quantity))]
+                                               nil)}
+                 at (assoc :occurred-at at)
+                 place (assoc :return-place place)
+                 kind (assoc :stock-type kind)))))
 
 
 ;; Traversal: one page or detail batch per step
@@ -1407,10 +1427,13 @@
         rows (required (items body ["returns_summary_report_rows"]))
         ;; The last page states a `last_id` too.
         next (when (<= removal-limit (count rows)) (next-cursor! last-id (text (get body "last_id"))))
-        next-state (cond next {:phase phase :from from :last-id next}
+        ;; One row per unit, a box's rows in a row: the page's last box may go on on the next page, so it waits.
+        groups (partition-by #(removal-key % phase) (concat (:held state) rows))
+        [ready held] (if next [(butlast groups) (last groups)] [groups nil])
+        next-state (cond next (cond-> {:phase phase :from from :last-id next} held (assoc :held (vec held)))
                          (not= until to) {:phase phase :from until}
                          (= "from-stock" phase) {:phase "from-supply" :from start})]
-    (page (mapv #(removal % phase) rows) (assoc (or next-state {}) :start start) (nil? next-state))))
+    (page (mapv #(removal % phase) ready) (assoc (or next-state {}) :start start) (nil? next-state))))
 
 
 (def dated-domains

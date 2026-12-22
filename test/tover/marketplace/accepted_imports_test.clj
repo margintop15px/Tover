@@ -697,3 +697,28 @@
                                 "c:2" {:external-product-id "c:2" :stock-item-id "blue"}
                                 "c:3" {:external-product-id "c:3"}}
                                {"c:1" {:image "https://cdn1.ozone.ru/red.jpg"} "c:2" {:image ""} "c:3" {:image "x"}}))))
+
+
+(deftest a-member-marks-a-seller-warehouse-virtual
+  ;; Board 17 § Virtual warehouses (2026-12-22): rFBS warehouses for self-buyouts hold no unit.
+  (support/with-store
+    (fn [repo _]
+      (let [{:keys [ctx]} (setup! repo)
+            id            (str c ":rfbs:1020005039517820")
+            mark!         (fn [n virtual]
+                            (runtime/execute! ctx :tover.marketplace.warehouses.model/mark-warehouse-virtual
+                                              {:command-id (str "virtual-" n) :input {:connection-id c :external-warehouse-id id :virtual virtual}}))
+            listed        #(filterv (comp #{id} :external-warehouse-id)
+                                    (runtime/read-model ctx :tover.marketplace.warehouses.model/seller-warehouses {:connection-id c}))]
+        (seed! ctx ::sync/external-warehouse-observed (external-warehouse "rfbs" "1020005039517820" "Склад Бодайбо стандарт"))
+        (is (= [{:external-warehouse-id id :warehouse-type "rfbs" :name "Склад Бодайбо стандарт" :virtual false}] (listed)))
+        (mark! 1 true)
+        (is (= "virtual" (get-in (runtime/coeffect :tover.marketplace.warehouses.model/mappings ctx {}) [id :state])))
+        (is (:virtual (first (listed))))
+        (mark! 2 false)
+        (is (= "removed" (get-in (runtime/coeffect :tover.marketplace.warehouses.model/mappings ctx {}) [id :state])))
+        (testing "an Ozon FBO warehouse is never virtual"
+          (seed! ctx ::sync/external-warehouse-observed (external-warehouse "fbo" "8" "СПБ_ШУШАРЫ_РФЦ"))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Only an Ozon seller warehouse"
+                                (runtime/execute! ctx :tover.marketplace.warehouses.model/mark-warehouse-virtual
+                                                  {:command-id "virtual-fbo" :input {:connection-id c :external-warehouse-id (str c ":fbo:8") :virtual true}}))))))))

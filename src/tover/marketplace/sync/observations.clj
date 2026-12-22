@@ -110,6 +110,7 @@
    [:to-warehouse {:optional true} Warehouse]
    [:return-schema {:optional true} [:enum "fbo" "fbs"]]
    [:return-place {:optional true} :string]
+   [:stock-type {:optional true} :string]
    [:compensated {:optional true} :boolean]
    [:disposed {:optional true} :boolean]
    [:complete {:optional true} :boolean]
@@ -239,11 +240,12 @@
 
 
 (defn- with-place
-  "The return with the place last stated, from the stored row like the handover time: Ozon may stop stating it."
+  "The return or removal with the place last stated, from the stored row like the handover time: Ozon may stop
+  stating it."
   {:malli/schema [:=> [:cat [:maybe :map] :map] :map]}
   [row {:keys [operation-kind return-place] :as observation}]
   (let [place (or return-place (:return-place row))]
-    (cond-> observation (and place (= "return" operation-kind)) (assoc :return-place place))))
+    (cond-> observation (and place (#{"return" "removal"} operation-kind)) (assoc :return-place place))))
 
 
 (defn entity-id
@@ -356,7 +358,7 @@
   [connection-id observation]
   (cond-> (select-keys observation [:return-place :status :terminal :complete :occurred-at :planned-at
                                     :provider-updated-at :from-warehouse :to-warehouse
-                                    :handed-over-at :refetch-key :return-schema :compensated :disposed])
+                                    :handed-over-at :refetch-key :return-schema :stock-type :compensated :disposed])
     true (assoc :kind (:operation-kind observation)
                 :lines (write-json (vec (:lines observation))))
     (:related-operation observation) (assoc :related-operation (str connection-id ":" (:related-operation observation)))

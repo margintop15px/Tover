@@ -11,7 +11,7 @@
   `changed-by`/`changed-at` in both events. `External Warehouse Mapped` writes with `:set`: a removed mapping is
   mapped again in place. Each event also creates a revision `<external-warehouse-id>#<mapping-revision>`."
   (:require
-    [bel.core :refer [defcommand defevent defmodel]]
+    [bel.core :refer [defcommand defevent defmodel defreadmodel]]
     [bel.runtime :as runtime]
     [tover.catalogues.records :as records]
     [tover.marketplace.connections.model :as connections]
@@ -40,7 +40,8 @@
 
 
 (def MappingState
-  [:enum "confirmed" "removed"])
+  "`virtual` (board 17, 2026-12-22): a seller warehouse Ozon lists where no unit is, such as one for self-buyouts."
+  [:enum "confirmed" "removed" "virtual"])
 
 
 (def WarehouseMapping
@@ -82,7 +83,7 @@
 (def WarehouseMappingChanged
   "A blank new warehouse means unmatched: state `removed`."
   (into [:map] (concat Common [[:change [:= "changed"]] [:warehouse-id {:optional true} WarehouseId]
-                               [:state [:enum "confirmed" "removed"]]])))
+                               [:state MappingState]])))
 
 
 (defevent external-warehouse-mapped {:schema ExternalWarehouseMapped})
@@ -96,7 +97,7 @@
 (defmodel warehouse-mappings
   {:id     :external-warehouse-id :store :catalogue :schema WarehouseMapping :policy ::records/workspace-member
    :events {::external-warehouse-mapped {:set mapping-fields}
-            ::warehouse-mapping-changed {:set [:warehouse-id :mapping-revision :state :changed-by :changed-at]}}})
+            ::warehouse-mapping-changed {:set [:connection-id :warehouse-type :warehouse-id :mapping-revision :state :changed-by :changed-at]}}})
 
 
 (defmodel warehouse-mapping-revisions
@@ -180,3 +181,58 @@
                         :change                "mapped"              :warehouse-id        warehouse-id :state              "confirmed"
                         :changed-by            (str actor)           :changed-at          (str now)}}]
        :fx     [[::records/inventory-changed (select-keys scope [:workspace-id])]]})))
+
+
+
+;; Board 17 · Accept reviewed imported changes § Virtual warehouses (2026-12-22)
+
+
+(def MarkWarehouseVirtual
+  [:map [:connection-id Ref] [:external-warehouse-id ExternalWarehouseId] [:virtual :boolean]])
+
+
+(defcommand mark-warehouse-virtual
+  ;; A member marks an Ozon seller warehouse as one where no unit is; unmarking leaves it unmatched.
+  {:input  MarkWarehouseVirtual
+   :policy ::records/workspace-member
+   :cofx   [[:mappings ::mappings (fn [_ input] (select-keys input [:connection-id]))]
+            [:externals ::external-warehouses (fn [_ input] (select-keys input [:connection-id]))]]
+   :emits  #{::warehouse-mapping-changed}}
+  [{:keys [actor now scope mappings externals]} {:keys [connection-id external-warehouse-id virtual]}]
+  (let [external (some #(when (= external-warehouse-id (:external-warehouse-id %)) %) externals)
+        mapping  (get mappings external-warehouse-id)
+        state    (if virtual "virtual" "removed")]
+    (when-not (#{"fbs" "rfbs"} (:warehouse-type external))
+      (records/fail! :not-found "Only an Ozon seller warehouse can be virtual." {:external-warehouse-id external-warehouse-id}))
+    (if (= state (:state mapping (when-not virtual "removed")))
+      {}
+      (let [revision (inc (:mapping-revision mapping 0))]
+        {:events [{:type ::warehouse-mapping-changed
+                   :data (cond-> {:external-warehouse-id external-warehouse-id :mapping-revision-id (revision-id external-warehouse-id revision)
+                                  :connection-id         connection-id         :warehouse-type      (:warehouse-type external)
+                                  :mapping-revision      revision              :change              "changed" :state state
+                                  :changed-by            (str actor)           :changed-at          (str now)}
+                           (:warehouse-id mapping) (assoc :previous-warehouse-id (:warehouse-id mapping)))}]
+         :fx     [[::records/inventory-changed (select-keys scope [:workspace-id])]]}))))
+
+
+
+(def SellerWarehouse
+  [:map [:external-warehouse-id ExternalWarehouseId] [:warehouse-type [:enum "fbs" "rfbs"]] [:name :string] [:virtual :boolean]])
+
+
+(defreadmodel seller-warehouses
+  {:input  [:map [:connection-id Ref]]
+   :output [:vector SellerWarehouse]
+   :policy ::records/workspace-member
+   :cofx   [[:mappings ::mappings (fn [_ input] (select-keys input [:connection-id]))]
+            [:externals ::external-warehouses (fn [_ input] (select-keys input [:connection-id]))]]}
+  [{:keys [mappings externals]} _]
+  (->> externals
+       (filter #(#{"fbs" "rfbs"} (:warehouse-type %)))
+       (mapv (fn [{:keys [external-warehouse-id warehouse-type name source-id]}]
+               {:external-warehouse-id external-warehouse-id :warehouse-type warehouse-type
+                :name                  (or (some-> name str not-empty) (str source-id))
+                :virtual               (= "virtual" (get-in mappings [external-warehouse-id :state]))}))
+       (sort-by (juxt :name :external-warehouse-id))
+       vec))

@@ -834,16 +834,16 @@
         [old]         (revise {} posting "ozon-1")
         [again first] (revise old posting)
         [_ second]    (revise again posting)]
-    (is (= "ozon-5" ozon/adapter-version))
+    (is (= "ozon-6" ozon/adapter-version))
     (is (= [[::sync/source-operation-observed] [::sync/source-operation-seen]] [first second]))
-    (is (= [2 "ozon-5" (:payload-hash (old id))] ((juxt :revision :adapter-version :payload-hash) (again id))))))
+    (is (= [2 "ozon-6" (:payload-hash (old id))] ((juxt :revision :adapter-version :payload-hash) (again id))))))
 
 
 (deftest operation-evidence-is-recorded
   (let [ret     (after-revision (ozon/fbo-fbs-return {"id"                  7 "schema" "Fbo"
                                                       "compensation_status" {"status" {"sys_name" "Sent"}}
                                                       "product"             {"sku" 100 "quantity" 1 "price" {"price" 9.50M "currency_code" "RUB"}}}))
-        removal (after-revision (ozon/removal {"return_id" 7 "utilization_date" moment} "from-stock"))]
+        removal (after-revision (ozon/removal [{"return_id" 7 "utilization_date" moment}] "from-stock"))]
     (is (= ["fbo" true nil] ((juxt :return-schema :compensated :disposed) ret)))
     (is (= [["9.50" "RUB"]] (map (juxt :price :price-currency) (json/read-json (:lines ret) :key-fn keyword))))
     (is (= [nil nil true] ((juxt :return-schema :compensated :disposed) removal)))))

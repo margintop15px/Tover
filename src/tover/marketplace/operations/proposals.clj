@@ -61,6 +61,7 @@
    [:mapping {:optional true} :map]
    [:stock-item-id {:optional true} :string]
    [:product-name {:optional true} :string]
+   [:variant-label {:optional true} :string]
    [:article {:optional true} :string]
    [:barcodes {:optional true} [:vector :string]]
    [:unit {:optional true} :string]
@@ -73,7 +74,7 @@
 
 (def EntryLine
   [:map [:line-id :string] [:stock-item-id {:optional true} :string] [:product-name {:optional true} :string]
-   [:article {:optional true} :string] [:barcodes {:optional true} [:vector :string]] [:unit {:optional true} :string]
+   [:variant-label {:optional true} :string] [:article {:optional true} :string] [:barcodes {:optional true} [:vector :string]] [:unit {:optional true} :string]
    [:quantity {:optional true} :int] [:warehouse-id {:optional true} :string] [:warehouse-name {:optional true} :string]
    [:unit-price {:optional true} :string]])
 
@@ -86,7 +87,7 @@
             [:reason {:optional true} :string] [:lines [:vector EntryLine]]]]
    [:missing [:vector :string]]
    [:findings [:vector :string]]
-   ;; A warehouse Ozon did not state, filled in: by field ("from-warehouse", or "warehouse" for every line), where
+   ;; A warehouse Ozon did not state, filled in: by field ("from-warehouse", "to-warehouse", or "warehouse" for every line), where
    ;; it came from ("last-supply" or "default") and the warehouse. Shown marked while the entry still holds it.
    [:prefilled {:optional true} [:map-of :string [:map [:origin [:enum "last-supply" "default"]] [:warehouse-id :string]]]]])
 
@@ -114,6 +115,11 @@
 (def supply-returns-finding
   "On a supply's shortage, followed by `: <units>`: units of its products Ozon gave back out of supplies since."
   "Ozon returned units from supplies")
+
+
+(def stock-type-finding
+  "On a removal, followed by `: <what Ozon says it takes away>`, such as «Брак»."
+  "Ozon stock type")
 
 
 (def supply-disposals-finding
@@ -181,8 +187,22 @@
     "supply" (when (ozon/counted-supply (status operation)) "transfer")
     "return-move" (when (not= from-warehouse to-warehouse) "transfer")
     "supply-shortage" (when (ozon/counted-supply (status operation)) "write-off")
-    "removal" (when (and (= "completed" (status operation)) (not (supply-removal? operation))) (if disposed "write-off" "transfer"))
+    ;; Board 45, 2026-12-22: a removal from Ozon stock is proposed at once, its missing facts noted.
+    "removal" (when-not (or (supply-removal? operation) (some #(str/includes? (status operation) %) ["отмен" "cancel"]))
+                (if disposed "write-off" "transfer"))
     nil))
+
+
+(defn virtual?
+  "Board 17, 2026-12-22: whether the operation is a sale from an Ozon seller warehouse a member marked virtual (no unit
+  is there, as for self-buyouts) or a return of one. Nothing moves, so nothing is proposed."
+  {:malli/schema [:=> [:cat :map :map] :boolean]}
+  [facts {:keys [kind from-warehouse related-operation]}]
+  (let [virtual #(= "virtual" (get-in facts [:warehouse-mappings % :state]))]
+    (boolean (case kind
+               ("fbs-posting" "fbo-posting") (virtual from-warehouse)
+               ("return" "rfbs-return") (some-> (get-in facts [:operations related-operation :from-warehouse]) virtual)
+               false))))
 
 
 (defn before-start?
@@ -325,6 +345,13 @@
     (get (or (:place-index facts) (place-index facts)) [connection-id (place-key return-place)])))
 
 
+(defn removal-place
+  "Board 45, 2026-12-22: the Ozon warehouse a removal leaves. Ozon names it only by name, as the place."
+  {:malli/schema [:=> [:cat :map :map] [:maybe :string]]}
+  [facts {:keys [from-warehouse] :as operation}]
+  (or from-warehouse (return-warehouse-id facts operation)))
+
+
 (defn unplaced-return?
   "Whether Ozon received the return in a place it did not name, or named none of its warehouses. A pickup point is
   named: the unit is there."
@@ -383,7 +410,7 @@
     ("return" "rfbs-return") (return-warehouse facts operation)
     ("supply" "supply-shortage" "return-move") nil
     ;; A disposal is a write-off at the removal's warehouse; a removal given out is a transfer (the entry's).
-    "removal" (when (:disposed operation) (warehouse facts (:from-warehouse operation)))
+    "removal" (when (:disposed operation) (warehouse facts (stated-warehouse facts operation line)))
     (warehouse facts (or (:warehouse line) (:from-warehouse operation)))))
 
 
@@ -490,7 +517,8 @@
 
 (defn- new-item
   "Board kind table § unresolved line: the Ozon listing as a new item to register, named after the listing, else its
-  article, else its source id. Round 2: with no listing, the line's own Ozon article comes before its SKU."
+  article, else its source id. Round 2: with no listing, the line's own Ozon article comes before its SKU. Board 17,
+  2026-12-22: the article is the item's variant, so listings of one name are items of one product."
   {:malli/schema [:=> [:cat [:maybe :map] :map] :map]}
   [listing line]
   (let [stated   (json (:identifiers line))
@@ -500,7 +528,7 @@
         fallback (some value stated)]
     (cond-> {:product-name (or (some-> (:name listing) str/trim not-empty) article (:source-id listing) fallback (:line-key line))
              :unit         candidates/default-unit}
-      article (assoc :article article)
+      article (assoc :article article :variant-label article)
       (seq barcodes) (assoc :barcodes barcodes))))
 
 
@@ -566,7 +594,7 @@
     "return" (cond (not (fbo-return? operation)) (get-in facts [:operations related-operation :from-warehouse])
                    (not (received-by-seller? operation)) (arrival facts operation))
     ("rfbs-return" "supply" "return-move") nil
-    "removal" (when (:disposed operation) from-warehouse)
+    "removal" (when (:disposed operation) (removal-place facts operation))
     (or (:warehouse line) from-warehouse)))
 
 
@@ -602,7 +630,7 @@
 
 
 (def ^:private line-keys
-  [:stock-item-id :product-name :article :barcodes :unit :quantity :warehouse-id :warehouse-name :unit-price])
+  [:stock-item-id :product-name :variant-label :article :barcodes :unit :quantity :warehouse-id :warehouse-name :unit-price])
 
 
 (defn- counted
@@ -621,10 +649,13 @@
 
 (defn shortage-operation
   "Of a counted supply, the source operation of its shortage: each line Ozon counted fewer of than declared, with
-  the difference as its quantity; nil when no line is short. A surplus moves what was counted and adds nothing."
+  the difference as its quantity; nil when no line is short. A surplus moves what was counted and adds nothing.
+  Board 45, 2026-12-22: nil when Ozon counted none of the whole supply. It did not take the supply, and the units
+  went back to the seller (a removal from the supply), so nothing left the seller's warehouse."
   {:malli/schema [:=> [:cat :map] [:maybe :map]]}
   [{:keys [kind source-operation-id] :as operation}]
-  (when (and (= "supply" kind) (ozon/counted-supply (status operation)))
+  (when (and (= "supply" kind) (ozon/counted-supply (status operation))
+             (not (every? uncounted? (json (:lines operation)))))
     (let [short (vec (keep (fn [{:keys [declared-quantity quantity] :as line}]
                              (let [declared (counted declared-quantity) received (counted quantity)]
                                (when (and declared received (> declared received))
@@ -679,8 +710,9 @@
   listing as a new item, and a warehouse it cannot resolve keeps the Ozon warehouse's name."
   {:malli/schema [:=> [:cat Facts Operation] [:maybe Proposal]]}
   [facts stated]
-  (when-let [[kind {:keys [source-operation-id occurred-at from-warehouse to-warehouse] :as operation}]
-             (when-not (before-start? facts stated) (let [operation (effective facts stated)] (some-> (entry-kind operation) (vector operation))))]
+  (when-let [[kind {:keys [source-operation-id connection-id occurred-at from-warehouse to-warehouse] :as operation}]
+             (when-not (or (before-start? facts stated) (virtual? facts stated))
+               (let [operation (effective facts stated)] (some-> (entry-kind operation) (vector operation))))]
     (when-let [operation (if (= "supply" (:kind operation))
                            (let [moved (remove uncounted? (json (:lines operation)))]
                              (when (seq moved) (assoc operation :lines (observations/write-json (vec moved)))))
@@ -701,8 +733,15 @@
             lines            (cond->> lines shortage? (map #(merge % origin)))
             returned         (supply-removals facts operation false)
             disposed         (supply-removals facts operation true)
-            from             (when transfer? origin)
-            to               (when transfer? (warehouse facts (if supplied? (supply-place facts to-warehouse) to-warehouse)))]
+            ;; Board 45, 2026-12-22: a removal goes from its Ozon warehouse to the seller's, prefilled as for returns.
+            removed?         (and transfer? (= "removal" (:kind operation)))
+            seller           (when removed? (seller-warehouse facts connection-id))
+            receiver         (when removed? (or seller (:default-warehouse-id facts)))
+            prefilled        (cond-> prefilled (and removed? receiver (not seller))
+                                     (assoc "to-warehouse" {:origin "default" :warehouse-id receiver}))
+            from             (when transfer? (if removed? (warehouse facts (removal-place facts operation)) origin))
+            to               (when transfer? (cond removed? (when receiver {:warehouse-id receiver})
+                                                   :else (warehouse facts (if supplied? (supply-place facts to-warehouse) to-warehouse))))]
         (cond-> {:entry    (cond-> {:kind  kind
                                     :lines (mapv #(-> (select-keys % line-keys)
                                                       (assoc :line-id (str source-operation-id "/" (:line-key %))))
@@ -714,10 +753,14 @@
                              (:warehouse-name to) (assoc :to-warehouse-name (:warehouse-name to))
                              (= "write-off" kind) (assoc :reason (if shortage? shortage-reason disposed-reason)))
                  :missing  (cond-> (missing-facts operation lines)
-                             (or (and supplied? (nil? origin)) (and transfer? to-warehouse (nil? to)))
+                             removed? (-> (->> (remove #{"warehouse"})) vec)
+                             (or (and supplied? (nil? origin)) (and transfer? to-warehouse (nil? to))
+                                 (and removed? (not (and from to))))
                              (-> (concat ["warehouse"]) distinct vec))
                  :findings (vec (distinct (concat (when (and (= "customer-return" kind) (:compensated operation)) [compensated-finding])
                                                   (when (pos? returned) [(str supply-returns-finding ": " returned)])
                                                   (when (pos? disposed) [(str supply-disposals-finding ": " disposed)])
+                                                  (when (and (= "removal" (:kind operation)) (:stock-type operation))
+                                                    [(str stock-type-finding ": " (:stock-type operation))])
                                                   (mapcat :findings lines))))}
           prefilled (assoc :prefilled prefilled))))))

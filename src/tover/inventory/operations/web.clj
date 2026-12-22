@@ -832,7 +832,8 @@
   {:malli/schema [:=> [:cat :string] :string]}
   [finding]
   (if-let [prefix (some #(when (str/starts-with? finding (str % ":")) %)
-                        [proposals/listing-changed-finding proposals/supply-returns-finding proposals/supply-disposals-finding])]
+                        [proposals/listing-changed-finding proposals/supply-returns-finding proposals/supply-disposals-finding
+                         proposals/stock-type-finding])]
     (str (i18n/t prefix) (subs finding (count prefix)))
     (i18n/t finding)))
 

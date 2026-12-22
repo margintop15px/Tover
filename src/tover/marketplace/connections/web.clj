@@ -17,6 +17,7 @@
     [tover.marketplace.connector :as connector]
     [tover.marketplace.openings.web :as openings]
     [tover.marketplace.sync.model :as sync]
+    [tover.marketplace.warehouses.model :as warehouses]
     [tover.shared.i18n :as i18n]
     [tover.shared.schema :as schema]
     [tover.shared.ui.forms :refer [form]])
@@ -145,6 +146,18 @@
   (descriptor context ::model/resume-marketplace-connection input))
 
 
+;; Board 17 § Virtual warehouses (2026-12-22)
+
+
+(defaction mark-virtual
+  "Any active member marks an Ozon seller warehouse as one where no unit is, or unmarks it."
+  {:schema     (into Command [[:connection-id model/ConnectionId] [:external-warehouse-id [:string {:min 1 :max 600}]]
+                              [:virtual [:enum "true" "false"]]])
+   :route-data {:tover/access :workspace :bel/error-page ::connection :tover/problems problems}}
+  [context input]
+  (descriptor context ::warehouses/mark-warehouse-virtual (update input :virtual #(= "true" %))))
+
+
 ;; Presentation
 
 
@@ -240,7 +253,8 @@
      :paused    (when (= "paused" (:sync-state status)) (runtime/read-model context ::model/paused-connection input))
      :attention (when (= "rejected" (:credentials-state status))
                   (runtime/read-model context ::model/connection-needing-attention input))
-     :sync      (runtime/read-model context ::sync/sync-status-and-coverage input)}))
+     :sync      (runtime/read-model context ::sync/sync-status-and-coverage input)
+     :sellers   (runtime/read-model context ::warehouses/seller-warehouses input)}))
 
 
 (def domain-labels
@@ -322,7 +336,7 @@
    :schema     [:map [:connection-id model/ConnectionId]]
    :route-data {:tover/access :workspace}
    :query      query-connection}
-  [{:keys [request status paused attention sync]}]
+  [{:keys [request status paused attention sync sellers]}]
   (let [{:keys [connection-id account-label can-manage?]} status]
     {:type :elements
      :html [:section.management-page {:aria-labelledby "connection-title" :data-connection-id connection-id}
@@ -373,6 +387,21 @@
                          [:td (cond (not readable?) (i18n/t "Unavailable for this API key")
                                     covered-until (team/moment covered-until)
                                     :else (i18n/t "Not loaded yet"))]]))]]]
+             (when (seq sellers)
+               [:details.management-disclosure.seller-warehouses
+                [:summary (i18n/t "Seller warehouses in Ozon") " · " (count sellers)]
+                [:div.management-section
+                 [:p.management-secondary
+                  (i18n/t "Mark a warehouse as virtual when no unit is there, such as one for self-buyouts. Its sales and their returns then move no stock.")]
+                 [:table.management-table
+                  [:thead [:tr [:th {:scope "col"} (i18n/t "Warehouse")] [:th] [:th]]]
+                  (into [:tbody]
+                        (for [{:keys [external-warehouse-id name warehouse-type virtual]} sellers]
+                          [:tr [:td name " " [:span.management-secondary (str/upper-case warehouse-type)]]
+                           [:td (if virtual (i18n/t "Virtual: no unit moves") (i18n/t "Real"))]
+                           [:td (apply form request ::mark-virtual (if virtual (i18n/t "Mark as real") (i18n/t "Mark as virtual"))
+                                       (conj (team/command-fields request) (hidden "connection-id" connection-id)
+                                             (hidden "external-warehouse-id" external-warehouse-id) (hidden "virtual" (not virtual))))]]))]]])
              (when can-manage?
                (list
                  ;; The refresh keeps it open or closed; the id keeps that from reaching another connection's page.

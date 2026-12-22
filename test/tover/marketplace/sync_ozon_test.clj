@@ -225,7 +225,7 @@
                                             "products"       [{"sku" 100 "quantity" 1}]}))))
   (is (false? (:complete (ozon/rfbs-return {"return_id" "R1" "state" {"state" "ArrivedAtReturnPlace"} "product" {"sku" "123"}}))))
   (is (false? (:complete (ozon/supply {"order_id" 5} {"supply_id" 51 "state" "COMPLETED"} [{"sku" 100 "quantity" 5}] []))))
-  (is (false? (:complete (ozon/removal {"sku" "100" "quantity_for_return" 4 "return_id" 7} "from-stock")))))
+  (is (false? (:complete (ozon/removal [{"sku" "100" "quantity_for_return" 4 "return_id" 7}] "from-stock")))))
 
 
 (defn p
@@ -843,11 +843,44 @@
 (deftest removals-given-out-or-disposed
   (let [row   {"return_id" 7 "box_id" 8 "sku" 100 "quantity_for_return" 4 "given_out_date" "" "utilization_date" " "}
         facts (juxt :occurred-at :disposed #(get-in % [:lines 0 :quantity]) :missing :terminal)]
-    (is (= [nil false nil ["actual time" "line quantity" "warehouse"] false] (facts (ozon/removal row "from-stock"))) "blank is absent")
+    (is (= [nil false "4" ["actual time" "warehouse"] false] (facts (ozon/removal [row] "from-stock"))) "blank is absent")
     (is (= ["2026-11-26T10:00:00Z" false "4" ["warehouse"] true]
-           (facts (ozon/removal (assoc row "given_out_date" "2026-11-26T10:00:00Z") "from-stock"))))
+           (facts (ozon/removal [(assoc row "given_out_date" "2026-11-26T10:00:00Z")] "from-stock"))))
     (is (= ["2026-11-27T10:00:00Z" true "4" ["warehouse"] true]
-           (facts (ozon/removal (assoc row "utilization_date" "2026-11-27T10:00:00Z") "from-supply"))))))
+           (facts (ozon/removal [(assoc row "utilization_date" "2026-11-27T10:00:00Z")] "from-supply"))))))
+
+
+(deftest removals-received-or-finished
+  ;; Live answers 2026-12-22: «Завершено» and «Получена» come with no given-out or disposal date.
+  (let [row  {"return_id"               35000435               "box_id"         10235673888 "sku"              6320483734  "offer_id" "Снегоуборщик MN+94 синий"
+              "quantity_for_return"     1 "quant_count" 0 "stock_type" "Брак, доступный к вывозу со стока"
+              "clearing_warehouse_name" "СПБ_ШУШАРЫ_РФЦ"       "box_state"      "Получена"  "return_state"     "Завершено"
+              "delivery_date"           "2026-12-18T00:00:00Z" "given_out_date" ""          "utilization_date" ""}
+        done (ozon/removal [row] "from-stock")]
+    (is (= ["completed" "2026-12-18T00:00:00Z" "1" "СПБ_ШУШАРЫ_РФЦ" "Брак, доступный к вывозу со стока"]
+           ((juxt :status :occurred-at #(get-in % [:lines 0 :quantity]) :return-place :stock-type) done)))
+    (is (= [{:type "sku" :value "6320483734"} {:type "article" :value "Снегоуборщик MN+94 синий"}]
+           (get-in done [:lines 0 :identifiers])) "the article tells the variant")
+    (is (= "completed" (:status (ozon/removal [(assoc row "box_state" "В пути")] "from-stock"))) "finished")
+    (let [moving (ozon/removal [(assoc row "box_state" "В пути" "return_state" "В пути")] "from-stock")]
+      (is (= ["В пути" nil "1"] ((juxt :status :occurred-at #(get-in % [:lines 0 :quantity])) moving))
+          "on its way: no time, the quantity is known"))))
+
+
+(deftest removal-rows-of-one-box-add-up
+  (let [row  (fn [box] {"return_id"      779842                 "box_id" box "sku" 6320483363 "quantity_for_return" 1
+                        "given_out_date" "2026-11-24T00:00:00Z"})
+        rows (concat (repeat 3 (row 1)) (repeat 2 (row 2)))
+        read (fn [pages]
+               (let [{:keys [env]} (env (mapv #(ok {:returns_summary_report_rows (first %) :last_id (second %)}) pages))]
+                 (->> (traverse "removals" env {:window {:from "2026-12-09T23:30:00Z" :to "2026-12-10T06:00:00Z"}} {} 20)
+                      (mapcat :observations)
+                      (map (juxt :source-id #(get-in % [:lines 0 :quantity]))))))]
+    (is (= [["from-stock/779842/1/6320483363" "3"] ["from-stock/779842/2/6320483363" "2"]] (read [[rows ""] [[] ""]])))
+    (with-redefs-fn {#'ozon/removal-limit 4}
+      #(is (= [["from-stock/779842/1/6320483363" "3"] ["from-stock/779842/2/6320483363" "2"]]
+              (read [[(take 4 rows) "a"] [(drop 4 rows) "b"] [[] ""]]))
+           "a box that goes on on the next page waits for it"))))
 
 
 (def window
@@ -1341,5 +1374,5 @@
          (:to-warehouse (supply-to {:storage_warehouse {:warehouse_id 1020001 :name "СПБ_ШУШАРЫ_РФЦ"}})))))
 
 
-(deftest operations-are-read-again-under-ozon-5
-  (is (= "ozon-5" ozon/adapter-version)))
+(deftest operations-are-read-again-under-ozon-6
+  (is (= "ozon-6" ozon/adapter-version)))
