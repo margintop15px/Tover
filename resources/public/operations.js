@@ -231,10 +231,25 @@ class OperationsWorkbench extends InventoryWorkbench {
       queueMicrotask(() => { this.grid.windowResponse = { requestId, queryId, status: 'ok', model: this.shownWindow(this.window, queryId) }; });
       return;
     }
+    // One window read at a time: scrolling asks every frame, and each read borrows a database connection on the server.
+    // A request made meanwhile replaces the one waiting; the grid only takes the newest.
+    if (this.windowInFlight) { this.windowQueued = { requestId, queryId, start, count, anchorId }; return; }
+    this.sendWindow({ requestId, queryId, start, anchorId });
+  }
+  sendWindow({ requestId, queryId, start, anchorId }) {
+    this.windowInFlight = requestId;
     this.windowRequests.set(requestId, queryId);
     this.emit('operations-window', { requestId, snapshot: this.model.snapshot, start, anchorId: anchorId ?? null });
   }
+  windowSettled(requestId) {
+    if (requestId !== undefined && requestId !== this.windowInFlight) return;
+    this.windowInFlight = null;
+    const next = this.windowQueued;
+    this.windowQueued = null;
+    if (next) this.answerWindow(next);
+  }
   set windowResponse(response) {
+    if (response && this.windowInFlight && response.requestId === this.windowInFlight) queueMicrotask(() => this.windowSettled(response.requestId));
     if (!this.grid || !response || !this.windowRequests?.has(response.requestId) || !this.fresh(response)) return;
     const queryId = this.windowRequests.get(response.requestId);
     this.windowRequests.delete(response.requestId);
@@ -466,6 +481,7 @@ class OperationsWorkbench extends InventoryWorkbench {
     else if (kind === 'table' || kind === 'window') {
       // A failed read no longer holds back reads for later changes.
       if (kind === 'table') (this.handled ||= new Set()).add(this.tableRequest);
+      else { this.windowRequests.delete(this.windowInFlight); this.windowInFlight = null; this.windowQueued = null; }
       this.retryNotice(this.notice, () => this.refreshTable());
     }
     else if (kind === 'check') this.checkFailed();

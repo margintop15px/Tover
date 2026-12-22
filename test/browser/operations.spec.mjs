@@ -869,3 +869,24 @@ test('a page opened in money mode or by a product link loads that table', async 
   await page.goto('/?product=none&label=None');
   await expect.poll(() => page.locator('stock-workbench').evaluate(node => node.handled?.has(node.tableRequest) ?? false)).toBe(true);
 });
+
+
+test('scrolling reads one window at a time, then only the newest', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/operations');
+  const workbench = page.locator('operations-workbench');
+  await expect.poll(() => page.locator('#operations-grid').evaluate(node => Boolean(node.worksheet))).toBe(true);
+  await idle(page, 'operations-workbench');
+  const sent = await workbench.evaluate(async node => {
+    const emitted = [], emit = node.emit.bind(node);
+    node.emit = (name, detail) => (name === 'operations-window' ? emitted.push(detail.requestId) : emit(name, detail));
+    const queryId = node.queryId, far = node.window.viewport.totalRows + 1000;
+    for (const n of [1, 2, 3]) node.answerWindow({ requestId: `scroll-${n}`, queryId, start: far + n, count: 10 });
+    const before = [...emitted];
+    node.windowResponse = { requestId: 'scroll-1', snapshot: node.model.snapshot };
+    await new Promise(resolve => setTimeout(resolve, 0));
+    node.emit = emit;
+    return { before, after: emitted };
+  });
+  expect(sent).toEqual({ before: ['scroll-1'], after: ['scroll-1', 'scroll-3'] });
+});
