@@ -584,6 +584,21 @@
      :counted (filterv (or counted #{}) imports)}))
 
 
+(defn- shortfalls
+  "Board 45, 2026-12-22: the lines whose formula fell below 0. No opening is proposed for them; Ozon holds `units`
+  fewer than the loaded operations give, usually for operations Tover does not read."
+  {:malli/schema [:=> [:cat :map :string] [:vector [:map [:name :string] [:place :string] [:units pos-int?]]]]}
+  [context connection-id]
+  (let [items  (map read-item (sync/rows-where context ::opening-items :opening-item-id {:connection-id connection-id}))
+        short  (for [item items line (:lines item) :when (calculation/negative? line)] [item line])
+        places (sync/load-rows context ::sync/external-warehouses (into [] (comp (map (comp :place second)) (distinct)) short))]
+    (vec (sort-by (juxt :name :place)
+                  (for [[{:keys [line]} {:keys [place] :as calculated}] short]
+                    {:name  (str/join " · " (remove str/blank? [(:product-name line) (:article line)]))
+                     :place (get-in places [place :name] place)
+                     :units (- (calculation/total calculated))})))))
+
+
 (defmethod runtime/coeffect ::readiness
   ;; Board chapter 41 · Read opening-stock readiness, for Sync Status and Coverage. Only ids are read: the page asks
   ;; every few seconds and a store may have thousands of pending entries.
@@ -591,10 +606,12 @@
   (when opening-start
     (if-let [{:keys [state missing-access]} (get (sync/load-rows context ::opening-stocks [connection-id]) connection-id)]
       (let [missing (observations/read-json missing-access)
-            mine    (provenance/opening-entry-id connection-id "")]
+            mine    (provenance/opening-entry-id connection-id "")
+            short   (shortfalls context connection-id)]
         (cond-> {:opening-stock    state
                  :openings-pending (count (filter #(str/starts-with? % mine) (sync/values-where context ::entries/entries :entry-id {:status "pending"})))}
-          (seq missing) (assoc :missing-access missing)))
+          (seq missing) (assoc :missing-access missing)
+          (seq short) (assoc :shortfalls short)))
       {:opening-stock "loading"})))
 
 

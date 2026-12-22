@@ -324,6 +324,12 @@
                  {:listings (:listings found-counts) :warehouses (:warehouses found-counts) :operations (:operations found-counts)})])
    (when-let [{:keys [text show]} (openings/readiness-message sync)]
      [:p text (when show (list " " [:a {:href (str "/operations?openings=" (codec/url-encode connection-id))} (i18n/t "Show")]))])
+   (when-let [short (seq (:shortfalls sync))]
+     [:details.opening-shortfalls
+      [:summary (i18n/t "Ozon holds fewer units than the loaded operations give: {count} lines" {:count (count short)})]
+      [:p.management-secondary (i18n/t "No opening stock is proposed for them. Usually Ozon did something Tover does not read yet, such as a loss.")]
+      [:table [:thead [:tr [:th (i18n/t "Item")] [:th (i18n/t "Warehouse")] [:th (i18n/t "Fewer units")]]]
+       [:tbody (for [{:keys [name place units]} short] [:tr [:td name] [:td place] [:td units]])]]])
    (when scheduling-stopped?
      [:p.management-secondary (i18n/t "Scheduling stopped after 5 failed syncs. Use Sync now to try again.")])
    details])

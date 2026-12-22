@@ -871,6 +871,7 @@
     "Include in submit": "Include in submit",
     "Prefilled from the default warehouse": "Prefilled from the default warehouse",
     "Prefilled from the last accepted supply": "Prefilled from the last accepted supply",
+    "Prefilled from the seller warehouse": "Prefilled from the seller warehouse",
     "Occurrence time. Leave empty to keep each opening's own.": "Occurrence time. Leave empty to keep each opening's own.",
     "Reason. Leave empty to keep each opening's own.": "Reason. Leave empty to keep each opening's own.",
     "Several pending openings. Only one can be accepted.": "Several pending openings. Only one can be accepted.",
@@ -1321,7 +1322,11 @@
     "Delivering": "Delivering",
     "Arbitration": "Arbitration",
     "Approved": "Approved",
-    "Nothing syncs until the credentials are replaced.": "Nothing syncs until the credentials are replaced."
+    "Nothing syncs until the credentials are replaced.": "Nothing syncs until the credentials are replaced.",
+    "Ozon holds fewer units than the loaded operations give: {count} lines": "Ozon holds fewer units than the loaded operations give: {count} lines",
+    "No opening stock is proposed for them. Usually Ozon did something Tover does not read yet, such as a loss.": "No opening stock is proposed for them. Usually Ozon did something Tover does not read yet, such as a loss.",
+    "Item": "Item",
+    "Fewer units": "Fewer units"
   },
   "ru": {
     "Stock": "Остатки",
@@ -2201,6 +2206,7 @@
     "Include in submit": "Включить в отправку",
     "Prefilled from the default warehouse": "Подставлен склад по умолчанию",
     "Prefilled from the last accepted supply": "Подставлен склад из последней принятой поставки",
+    "Prefilled from the seller warehouse": "Подставлен склад продавца",
     "Occurrence time. Leave empty to keep each opening's own.": "Дата и время. Оставьте пустым, чтобы сохранить значения остатков.",
     "Reason. Leave empty to keep each opening's own.": "Причина. Оставьте пустым, чтобы сохранить значения остатков.",
     "Several pending openings. Only one can be accepted.": "Несколько ожидающих остатков. Принять можно только один.",
@@ -2656,6 +2662,10 @@
     "Delivering": "Доставляется",
     "Arbitration": "Арбитраж",
     "Approved": "Одобрено",
-    "Nothing syncs until the credentials are replaced.": "Пока учётные данные не заменены, синхронизация не выполняется."
+    "Nothing syncs until the credentials are replaced.": "Пока учётные данные не заменены, синхронизация не выполняется.",
+    "Ozon holds fewer units than the loaded operations give: {count} lines": "Ozon показывает меньше, чем дают загруженные операции: строк — {count}",
+    "No opening stock is proposed for them. Usually Ozon did something Tover does not read yet, such as a loss.": "Начальный остаток для них не предлагается. Обычно это значит, что у Ozon была операция, которую Tover пока не читает, например потеря.",
+    "Item": "Позиция",
+    "Fewer units": "Меньше на, шт."
   }
 }

@@ -435,7 +435,9 @@
           (is (str/includes? failed "Last sync failed"))
           (is (str/includes? failed "data-on-interval") "the page keeps itself current until the openings are there"))
         (is (str/includes? (html {:opening-stock "proposed" :openings-pending 2}) "Accept the opening stock first: 2 items <a href=\"/operations?openings=c-1\">Show</a>"))
-        (is (str/includes? (html {:opening-stock "access missing" :missing-access ["returns"]}) "The Ozon key cannot read: returns."))))))
+        (is (str/includes? (html {:opening-stock "access missing" :missing-access ["returns"]}) "The Ozon key cannot read: returns."))
+        (is (str/includes? (html {:opening-stock "nothing to propose" :shortfalls [{:name "Mug · M-1" :place "Москва" :units 3}]})
+                           "<td>Mug · M-1</td><td>Москва</td><td>3</td>"))))))
 
 
 (deftest missing-connector-key-is-refused-before-contacting-ozon

@@ -264,7 +264,9 @@
                                                                   :from-warehouse      ot/seller            :to-warehouse ot/hub}))])
       (propose! setup)
       (is (= {} (openings-of ctx)))
-      (is (= "nothing to propose" (:state (stock-state ctx c)))))
+      (is (= "nothing to propose" (:state (stock-state ctx c))))
+      (is (= [5] (map :units (:shortfalls (runtime/read-model ctx ::sync/sync-status-and-coverage {:connection-id c}))))
+          "a line below 0 is shown, not proposed (board 45, 2026-12-22)"))
     (with-setup {:keys [ctx] :as setup}
       (testing "also when an operation makes the calculation uncertain"
         (load! ctx c {["200" "fbo:7"] 8} [(supplied "S1" "8") (sale "F1" "200" "1" :undated true)])

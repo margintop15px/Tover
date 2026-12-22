@@ -983,7 +983,8 @@
         ;; A route says which of its sides was filled in.
         prefilled (fn [entry cell]
                     (let [found (get prefills entry)
-                          says  #(i18n/t (if (= "default" (:origin %)) "Prefilled from the default warehouse" "Prefilled from the last accepted supply"))
+                          says  #(i18n/t (case (:origin %) "default" "Prefilled from the default warehouse" "seller" "Prefilled from the seller warehouse"
+                                               "Prefilled from the last accepted supply"))
                           hits  (if (:route cell)
                                   (let [[from to] (str/split (str (:value cell)) #"\|" -1)]
                                     (for [[k id side] [[:from-warehouse from "From warehouse"] [:to-warehouse to "To warehouse"]]

@@ -474,11 +474,12 @@
 
 
 (deftest a-supply-without-its-source-takes-the-last-one
-  (let [sourceless (dissoc supply :from-warehouse)]
+  (let [sourceless (dissoc supply :from-warehouse)
+        facts      (update facts :warehouse-mappings dissoc "c1:fbs:3")]
     (is (= "home" (get-in (proposal supply) [:entry :from-warehouse-id])) "Ozon's seller warehouse when stated")
     (is (= "back" (get-in (proposal (assoc facts :supply-origin "back") sourceless) [:entry :from-warehouse-id]))
         "else the latest accepted supply's source")
-    (let [p (proposal sourceless)]
+    (let [p (proposal facts sourceless)]
       (is (nil? (get-in p [:entry :from-warehouse-id])))
       (is (some #{"warehouse"} (:missing p)) "else empty and missing"))
     (testing "the latest accepted supply of the connection"
@@ -515,7 +516,13 @@
 
 
 (deftest prefilled-warehouses-are-marked-with-their-origin
-  (let [sourceless (dissoc supply :from-warehouse)]
+  (let [sourceless (dissoc supply :from-warehouse)
+        seller     facts
+        facts      (update facts :warehouse-mappings dissoc "c1:fbs:3")]
+    (testing "the seller's only warehouse comes first"
+      (let [p (proposal (assoc seller :supply-origin "back" :default-warehouse-id "main") sourceless)]
+        (is (= "home" (get-in p [:entry :from-warehouse-id])))
+        (is (= {"from-warehouse" {:origin "seller" :warehouse-id "home"}} (:prefilled p)))))
     (testing "a warehouse Ozon states is not prefilled"
       (is (nil? (:prefilled (proposal (assoc facts :default-warehouse-id "main") supply)))))
     (testing "the latest accepted supply's source beats the default"
@@ -533,7 +540,7 @@
         (is (= ["main"] (map :warehouse-id (get-in p [:entry :lines]))))
         (is (= {"warehouse" {:origin "default" :warehouse-id "main"}} (:prefilled p)))))
     (testing "no default leaves it missing"
-      (let [p (proposal sourceless)]
+      (let [p (proposal facts sourceless)]
         (is (nil? (:prefilled p)))
         (is (some #{"warehouse"} (:missing p)))))))
 

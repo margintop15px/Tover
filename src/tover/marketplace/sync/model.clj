@@ -872,7 +872,8 @@
    ;; Absent for stores connected before openings were calculated.
    [:opening-stock {:optional true} [:enum "loading" "proposed" "nothing to propose" "access missing"]]
    [:openings-pending {:optional true} [:int {:min 0}]]
-   [:missing-access {:optional true} [:vector Domain]]])
+   [:missing-access {:optional true} [:vector Domain]]
+   [:shortfalls {:optional true} [:vector [:map [:name :string] [:place :string] [:units pos-int?]]]]])
 
 
 (defn- requested-domains

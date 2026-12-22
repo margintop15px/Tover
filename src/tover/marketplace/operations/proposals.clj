@@ -88,8 +88,8 @@
    [:missing [:vector :string]]
    [:findings [:vector :string]]
    ;; A warehouse Ozon did not state, filled in: by field ("from-warehouse", "to-warehouse", or "warehouse" for every line), where
-   ;; it came from ("last-supply" or "default") and the warehouse. Shown marked while the entry still holds it.
-   [:prefilled {:optional true} [:map-of :string [:map [:origin [:enum "last-supply" "default"]] [:warehouse-id :string]]]]])
+   ;; it came from ("seller", "last-supply" or "default") and the warehouse. Shown marked while the entry still holds it.
+   [:prefilled {:optional true} [:map-of :string [:map [:origin [:enum "seller" "last-supply" "default"]] [:warehouse-id :string]]]]])
 
 
 (def disposed-reason "Disposed by Ozon")
@@ -722,7 +722,10 @@
             supplied?        (#{"supply" "supply-shortage"} (:kind operation))
             stated           (warehouse facts from-warehouse)
             [source prefill] (when (and supplied? (nil? stated))
-                               (cond (:supply-origin facts) ["last-supply" (:supply-origin facts)]
+                               ;; Board 45, 2026-12-22: the seller's only warehouse comes first. Ozon's drop-off point
+                               ;; is its own hub, not where the goods were.
+                               (cond (seller-warehouse facts connection-id) ["seller" (seller-warehouse facts connection-id)]
+                                     (:supply-origin facts) ["last-supply" (:supply-origin facts)]
                                      (:default-warehouse-id facts) ["default" (:default-warehouse-id facts)]))
             origin           (or stated (when prefill {:warehouse-id prefill}))
             shortage?        (= "supply-shortage" (:kind operation))

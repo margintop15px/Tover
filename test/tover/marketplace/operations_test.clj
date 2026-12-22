@@ -672,6 +672,7 @@
     (testing "a new default warehouse fills the rows without one in the next round"
       (given
         (fn [{:keys [ctx system marketplace observe! pending]}]
+          (map-warehouse! ctx seller nil)
           (observe! (dissoc (supply-of 1) :from-warehouse))
           (settle! system)
           (is (nil? (:from-warehouse-id (pending (entry-of-supply)))))
@@ -1263,6 +1264,7 @@
       (let [{:keys [ctx observe! intake! pending import]} (setup! repo)
             id (str c ":supply:M1")
             transfer (provenance/import-entry-id id)]
+        (map-warehouse! ctx seller nil)
         (seed! ctx :tover.catalogues.warehouses.model/default-warehouse-marked {:warehouse-id "home" :default true :revision 2})
         (observe! (dissoc (supply-of 1) :from-warehouse))
         (intake!)

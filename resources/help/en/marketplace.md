@@ -1,4 +1,4 @@
-{:title "Connecting Ozon" :routes ["/settings" "/settings/marketplace/:connection-id"] :slices ["511ce002-0000-4000-8000-000000000001" "511ce002-0000-4000-8000-000000000002" "511ce002-0000-4000-8000-000000000003" "511ce002-0000-4000-8000-000000000004" "511ce002-0000-4000-8000-000000000006" "511ce002-0000-4000-8000-000000000008" "511ce003-0000-4000-8000-000000000007" "10f67541-6fbb-4ff2-8ca3-affbbe894c31" "511ce007-0000-4000-8000-000000000002" "192ac1c0-c77a-4496-bbc2-4c7de55224a0" "511ce007-0000-4000-8000-00000000000a" "511ce007-0000-4000-8000-000000000006" "511ce005-0000-4000-8000-000000000002"]}
+{:title "Connecting Ozon" :routes ["/settings" "/settings/marketplace/:connection-id"] :slices ["511ce002-0000-4000-8000-000000000001" "511ce002-0000-4000-8000-000000000002" "511ce002-0000-4000-8000-000000000003" "511ce002-0000-4000-8000-000000000004" "511ce002-0000-4000-8000-000000000006" "511ce002-0000-4000-8000-000000000008" "511ce003-0000-4000-8000-000000000007" "10f67541-6fbb-4ff2-8ca3-affbbe894c31" "511ce007-0000-4000-8000-000000000002" "192ac1c0-c77a-4496-bbc2-4c7de55224a0" "511ce007-0000-4000-8000-00000000000a" "511ce007-0000-4000-8000-000000000006" "511ce005-0000-4000-8000-000000000002" "0109470c-62a6-4127-a0fa-f206dd5f88b8"]}
 
 # Connecting Ozon
 
@@ -21,6 +21,8 @@ A connection links your workspace to an Ozon seller account. Tover only reads da
 - Ozon listings with the same name become one product, and each listing becomes one of its stock items, named by its Ozon article.
 - A removal from Ozon stock appears at once, even while it is on its way. You can submit it once Ozon states the date it arrived, or after you enter the date. When Ozon removes defective goods, the row's note says so.
 - A supply Ozon accepted none of is not written off: the goods came back to you.
+- When Ozon does not state where a supply came from, Tover fills in your only seller warehouse, else the last accepted supply's, else the default warehouse. The filled-in warehouse is marked in its cell.
+- When Ozon holds fewer units of an item in a cluster than the loaded operations give, no opening stock is proposed. The connection page lists these lines under "Ozon holds fewer units than the loaded operations give".
 - Mark seller warehouses that hold no goods (for example, ones for self-buyouts) on the connection page: in "Seller warehouses in Ozon" press "Mark as virtual". Tover then no longer proposes their sales or the returns of those sales.
 - If you discard a pending Ozon operation, Tover won't propose it again, and your final stock will differ from Ozon.
 - If the seller account's currency differs from the workspace currency, prices and costs from Ozon are left blank.
