@@ -18,7 +18,7 @@ A connection links your workspace to an Ozon seller account. Tover only reads da
 
 - Nothing is accepted automatically: stock changes only when you submit.
 - Sync never overwrites your edits to a pending row.
-- Ozon listings with the same name become one product, and each listing becomes one of its stock items, named by its Ozon article.
+- Each Ozon listing becomes a product of its own. When several listings of the store share a name, the product is named after its Ozon article.
 - A removal from Ozon stock appears at once, even while it is on its way. You can submit it once Ozon states the date it arrived, or after you enter the date. When Ozon removes defective goods, the row's note says so.
 - A supply Ozon accepted none of is not written off: the goods came back to you.
 - When Ozon does not state where a supply came from, Tover fills in your only seller warehouse, else the last accepted supply's, else the default warehouse. The filled-in warehouse is marked in its cell.

@@ -397,21 +397,22 @@
 (deftest unmapped-listing-proposes-named-line
   (let [facts (-> facts (update :products conj tee) (assoc :guard-facts catalogue))
         line  (first (get-in (proposal facts tee-sale) [:entry :lines]))]
-    (is (= {:line-id  "c1:fbs-posting:T1/1" :product-name "Футболка M" :variant-label "T-100" :article      "T-100"
-            :barcodes ["4600000000017"]     :unit         "pcs"        :quantity      1       :warehouse-id "home"}
+    (is (= {:line-id  "c1:fbs-posting:T1/1" :product-name "Футболка M" :article  "T-100"
+            :barcodes ["4600000000017"]     :unit         "pcs"        :quantity 1       :warehouse-id "home"}
            line))
     (is (not (contains? line :stock-item-id)))))
 
 
-(deftest listings-of-one-name-are-items-of-one-product
-  ;; Board 17, 2026-12-22: four Ozon listings named alike were accepted as one item; each is an item, its article the variant.
+(deftest listings-of-one-name-are-products-of-their-own
+  ;; Board 17, 2026-12-22, the seller's choice: four Ozon listings named alike were accepted as one item; each is a
+  ;; product named after its article, as in the seller's catalogue.
   (let [listing (fn [id article] {:external-product-id (str "c1:" id) :connection-id connection :name "Снегоуборщик LOBOTi"
                                   :identifiers         [{:type "article" :value article :active true} {:type "sku" :value id :active true}]})
         sale    (fn [sku] (assoc handed-over-posting :source-operation-id (str "c1:fbs-posting:" sku)
                                  :lines (one-line {:identifiers [{:type "sku" :value sku}]})))
         facts   (update facts :products into [(listing "501" "MN+93 желтый") (listing "502" "MN+94 синий")])]
-    (is (= [["Снегоуборщик LOBOTi" "MN+93 желтый"] ["Снегоуборщик LOBOTi" "MN+94 синий"]]
-           (for [sku ["501" "502"]] ((juxt :product-name :variant-label) (first (get-in (proposal facts (sale sku)) [:entry :lines]))))))))
+    (is (= [["MN+93 желтый" "MN+93 желтый" nil] ["MN+94 синий" "MN+94 синий" nil]]
+           (for [sku ["501" "502"]] ((juxt :product-name :article :variant-label) (first (get-in (proposal facts (sale sku)) [:entry :lines]))))))))
 
 
 (deftest unique-candidate-fills-item

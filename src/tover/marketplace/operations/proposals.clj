@@ -493,6 +493,15 @@
      :barcodes (into [] (keep candidates/usable-barcode) (identifier-values listing "barcode"))}))
 
 
+(defn- shared-names
+  "Listing names more than one listing of a store bears (board 17, 2026-12-22)."
+  {:malli/schema [:=> [:cat :map] [:set :string]]}
+  [{:keys [products shared-names]}]
+  (or shared-names
+      (into #{} (comp (filter (fn [[_ n]] (< 1 n))) (map (comp second key)))
+            (frequencies (keep #(when-let [n (some-> (:name %) str/trim not-empty)] [(:connection-id %) n]) products)))))
+
+
 (defn with-indexes
   "`facts` with the listings, and `guard-facts` for candidates and the Mapping Guard, indexed once for every line of an
   intake round."
@@ -501,7 +510,8 @@
   (cond-> (assoc facts
                  :listing-rows (into {} (map (juxt :external-product-id identity)) products)
                  :listing-indexes (into {} (map (juxt identity #(listing-index facts %))) (distinct (keep :connection-id products)))
-                 :place-index (place-index facts))
+                 :place-index (place-index facts)
+                 :shared-names (shared-names facts))
     guard-facts (assoc :candidate-index (candidates/catalogue-index guard-facts) :guard-index (guard/catalogue-index guard-facts))))
 
 
@@ -518,17 +528,19 @@
 (defn- new-item
   "Board kind table § unresolved line: the Ozon listing as a new item to register, named after the listing, else its
   article, else its source id. Round 2: with no listing, the line's own Ozon article comes before its SKU. Board 17,
-  2026-12-22: the article is the item's variant, so listings of one name are items of one product."
-  {:malli/schema [:=> [:cat [:maybe :map] :map] :map]}
-  [listing line]
+  2026-12-22 (the seller's choice): each listing is a product of its own. When other listings of the store share its
+  name, the product is named after its article, as the seller names them in the catalogue, so they stay apart."
+  {:malli/schema [:=> [:cat [:maybe :map] :map [:maybe [:set :string]]] :map]}
+  [listing line shared]
   (let [stated   (json (:identifiers line))
         value    #(some-> (:value %) str str/trim not-empty)
         article  (or (first (identifier-values listing "article")) (some #(when (= "article" (:type %)) (value %)) stated))
         barcodes (into [] (keep candidates/usable-barcode) (identifier-values listing "barcode"))
-        fallback (some value stated)]
-    (cond-> {:product-name (or (some-> (:name listing) str/trim not-empty) article (:source-id listing) fallback (:line-key line))
+        fallback (some value stated)
+        named    (some-> (:name listing) str/trim not-empty)]
+    (cond-> {:product-name (or (when (contains? shared named) article) named article (:source-id listing) fallback (:line-key line))
              :unit         candidates/default-unit}
-      article (assoc :article article :variant-label article)
+      article (assoc :article article)
       (seq barcodes) (assoc :barcodes barcodes))))
 
 
@@ -559,7 +571,7 @@
       listing-id (assoc :external-product-id listing-id)
       mapping (assoc :mapping mapping)
       item (assoc :stock-item-id item)
-      (not item) (merge (new-item listing line))
+      (not item) (merge (new-item listing line (shared-names facts)))
       (seq findings) (assoc :findings findings))))
 
 
