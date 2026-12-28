@@ -759,6 +759,24 @@
                  kind (assoc :stock-type kind)))))
 
 
+(defn- return-removals
+  "The removals of one return's rows, by box and SKU. Until Ozon packs a unit it states box 0; packed, the unit comes
+  under its box and the row of box 0 is gone. So an `open` removal of box 0 whose return and SKU now have only real
+  boxes is stated once more as cancelled: the box's removal takes its place."
+  {:malli/schema [:=> [:cat [:sequential :map] :string [:set :string]] [:vector :map]]}
+  [rows source open]
+  (let [boxes    (group-by #(removal-key % source) rows)
+        unpacked #(-> (select-keys % ["return_id" "sku" "offer_id" "quantity_for_return" "clearing_warehouse_name" "stock_type"])
+                      (assoc "box_id" "0" "return_state" "cancelled"))
+        replaced (into {} (for [row   rows
+                                :let  [row (unpacked row) id (removal-key row source)]
+                                :when (and (open id) (not (boxes id)))]
+                            [id row]))]
+    (into (mapv #(removal (boxes %) source) (distinct (map #(removal-key % source) rows)))
+          (map #(removal [%] source))
+          (vals replaced))))
+
+
 ;; Traversal: one page or detail batch per step
 
 
@@ -1427,13 +1445,13 @@
         rows (required (items body ["returns_summary_report_rows"]))
         ;; The last page states a `last_id` too.
         next (when (<= removal-limit (count rows)) (next-cursor! last-id (text (get body "last_id"))))
-        ;; One row per unit, a box's rows in a row: the page's last box may go on on the next page, so it waits.
-        groups (partition-by #(removal-key % phase) (concat (:held state) rows))
+        ;; One row per unit, a return's rows in a row: the page's last return may go on on the next page, so it waits.
+        groups (partition-by #(text (get % "return_id")) (concat (:held state) rows))
         [ready held] (if next [(butlast groups) (last groups)] [groups nil])
         next-state (cond next (cond-> {:phase phase :from from :last-id next} held (assoc :held (vec held)))
                          (not= until to) {:phase phase :from until}
                          (= "from-stock" phase) {:phase "from-supply" :from start})]
-    (page (mapv #(removal % phase) ready) (assoc (or next-state {}) :start start) (nil? next-state))))
+    (page (into [] (mapcat #(return-removals % phase (set (:refetch-ids context)))) ready) (assoc (or next-state {}) :start start) (nil? next-state))))
 
 
 (def dated-domains

@@ -840,6 +840,28 @@
     (is (= days (last (read [[[] ""] [[] ""]]))) "whole days, one more on both sides")))
 
 
+(deftest a-packed-removal-replaces-its-unpacked-one
+  (let [row     (fn [box & [more]] (merge {:return_id 7 :box_id box :sku 100 :quantity_for_return 1 :return_state "Собирается на складе"} more))
+        context {:window {:from "2026-12-09T23:30:00Z" :to "2026-12-10T06:00:00Z"} :refetch-ids ["from-stock/7/0/100"]}
+        read    (fn [context & pages]
+                  (let [{:keys [env]} (env (conj (mapv (fn [[rows id]] (ok (cond-> {:returns_summary_report_rows rows} id (assoc :last_id id)))) pages)
+                                                 (ok {:returns_summary_report_rows []})))]
+                    (map (juxt :source-id :status :terminal #(get-in % [:lines 0 :quantity]))
+                         (mapcat :observations (traverse "removals" env context {} 20)))))
+        moving  "Собирается на складе"
+        filler  (mapv #(hash-map :return_id (+ 1000 %) :box_id 1 :sku 100 :quantity_for_return 1) (range 499))]
+    (is (= [["from-stock/7/0/100" moving false "1"]] (read context [[(row 0)]])) "still unpacked")
+    (is (= [["from-stock/7/55/100" moving false "1"] ["from-stock/7/0/100" "cancelled" true "1"]] (read context [[(row 55)]])) "packed")
+    (is (= "cancelled" (second (last (read context [[(row 55 {:given_out_date "2026-12-10T00:00:00Z"})]]))))
+        "given out in its box, the unpacked one still ends without effect")
+    (is (= [["from-stock/7/55/100" moving false "1"]] (read (dissoc context :refetch-ids) [[(row 55)]])) "nothing to replace")
+    (is (= ["from-stock/7/55/100" "from-stock/7/0/100"] (map first (read context [[(row 55) (row 0)]]))) "one unit packed, one not")
+    (is (= [["from-stock/7/55/100" moving false "1"] ["from-stock/7/0/100" moving false "1"]]
+           (take-last 2 (read context [(conj filler (row 55)) "a"] [[(row 0)] nil])))
+        "a return's rows on two pages are read together")
+    (is (= [["from-stock/7/55/200" moving false "1"]] (read context [[(row 55 {:sku 200})]])) "another SKU replaces nothing")))
+
+
 (deftest removals-given-out-or-disposed
   (let [row   {"return_id" 7 "box_id" 8 "sku" 100 "quantity_for_return" 4 "given_out_date" "" "utilization_date" " "}
         facts (juxt :occurred-at :disposed #(get-in % [:lines 0 :quantity]) :missing :terminal)]
