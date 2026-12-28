@@ -91,8 +91,9 @@
   (when-not (.isInitialized ^org.eclipse.rdf4j.repository.Repository repo)
     (throw (ex-info "Inventory is not initialized." {:type :unavailable})))
   (rdf/with-transaction [connection {:repo repo :level :snapshot}]
-    (.size ^org.eclipse.rdf4j.repository.RepositoryConnection connection
-           (make-array org.eclipse.rdf4j.model.Resource 0)))
+    ;; One read proves the store answers; `.size` counts every statement, so the probe slowed down as the store grew.
+    (.hasStatement ^org.eclipse.rdf4j.repository.RepositoryConnection connection nil nil nil false
+                   (make-array org.eclipse.rdf4j.model.Resource 0)))
   (when-let [{:keys [datasource auth-url api-key]} identity-health]
     (with-open [connection (jdbc/get-connection datasource)]
       (jdbc/execute-one! connection ["select 1 from app_private.sessions limit 1"] {:timeout 2}))
