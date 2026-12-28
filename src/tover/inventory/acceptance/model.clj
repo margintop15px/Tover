@@ -311,20 +311,32 @@
       (problem line :unit-required))))
 
 
+(defn- order-free?
+  "A line whose place among others of its second changes neither the resulting quantity nor the value: it leaves at
+  the average or enters without a cost of its own. A count, a costed line, an entering half and a production output
+  do depend on what came before them."
+  {:malli/schema [:=> [:cat :map] :boolean]}
+  [{:keys [change unit-cost carry-from entry]}]
+  (boolean (and change
+                (or (neg? change)
+                    (not (or unit-cost carry-from (= "production" (:kind entry))))))))
+
+
 (defn- ties
   "Board chapter 17: entries other than openings on one stock item and warehouse at the same second need the member's
-  explicit order. An opening always comes first in its timeline, so it ties with nothing; a revision at an unchanged
-  instant keeps its accepted place."
+  explicit order when the result depends on it; when every line is `order-free?` they keep the submitted order. An
+  opening always comes first in its timeline, so it ties with nothing; a revision at an unchanged instant keeps its
+  accepted place."
   {:malli/schema [:=> [:cat [:sequential :map]] [:sequential Problem]]}
   [lines]
   (for [[[item warehouse at] ls] (group-by (juxt :stock-item-id :warehouse-id (comp :occurred-at :entry))
                                            (remove (fn [{{:keys [kind occurred-at target]} :entry}]
                                                      (or (= "opening" kind) (and target (= occurred-at (:occurred-at target)))))
                                                    lines))
-        :when                    (and at (< 1 (count (distinct (map :entry-id ls)))))
-        entry-id                 (distinct (map :entry-id ls))]
-    {:entry-id entry-id :line-id nil :code :order-required :stock-item-id item :warehouse-id warehouse
-     :tied     (vec (distinct (map :entry-id ls)))}))
+        :let [tied (vec (distinct (map :entry-id ls)))]
+        :when                    (and at (< 1 (count tied)) (not-every? order-free? ls))
+        entry-id                 tied]
+    {:entry-id entry-id :line-id nil :code :order-required :stock-item-id item :warehouse-id warehouse :tied tied}))
 
 
 (defn- picked-changes

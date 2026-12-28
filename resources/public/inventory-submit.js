@@ -333,10 +333,11 @@ export class InventoryWorkbench extends HTMLElement {
     this.setStatus('Saving', warnings);
     this.emit('stock-accept', { workspaceId: this.workspaceId, selection: response.selection, order: response.order, ordered: response.ordered, fingerprint: review.fingerprint, commandId: this.pending.commandId });
   }
-  // Entries on one stock at the same second need the member's order (chapter 17): they are listed in the order
+  // Entries on one stock at the same second whose order changes the result need the member's order (chapter 17):
+  // one sentence and the button stay in view, the list below scrolls. The entries are listed in the order
   // they would be accepted, each can move up, and the review runs again with the chosen order.
   chooseOrder(response, ties) {
-    this.setStatus('Failed', [...new Set(ties.map(tie => tie.message))].join(' '));
+    this.setStatus('Failed', t('These operations happened at the same second, and their order changes the stock. Check the order.'));
     const tied = new Set(ties.flatMap(tie => tie.tied));
     const chosen = response.order.filter(id => tied.has(id));
     const list = element('ol', { className: 'stock-order' });
@@ -355,7 +356,7 @@ export class InventoryWorkbench extends HTMLElement {
       this.reviewRequest = crypto.randomUUID();
       this.emit('stock-review', { requestId: this.reviewRequest, selection: response.selection, order, ordered: true });
     });
-    this.notice.append(list, accept);
+    this.notice.append(' ', accept, list);
   }
 
 }

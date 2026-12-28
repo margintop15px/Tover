@@ -523,12 +523,22 @@
     (is (= [[2 200M]] (values result)))))
 
 
-(deftest sales-at-the-same-second-need-an-order
-  (is (= #{:order-required}
-         (problems (review (facts [(operation "sale" "a" {} {:stock-item-id "tee-m" :quantity 1})
-                                   (operation "sale" "b" {} {:stock-item-id "tee-m" :quantity 1})]
-                                  (assoc suppliers :history opened-5))
-                           "a" "b")))))
+(deftest an-order-is-asked-only-when-the-result-depends-on-it
+  (let [facts  (facts [(operation "sale" "s1" {} {:stock-item-id "tee-m" :quantity 1})
+                       (operation "sale" "s2" {} {:stock-item-id "tee-m" :quantity 2})
+                       (operation "customer-return" "r1" {} {:stock-item-id "tee-m" :quantity 1})
+                       (operation "customer-return" "r2" {} {:stock-item-id "tee-m" :quantity 1})
+                       (operation "purchase" "p" {:supplier-id "tex"} {:stock-item-id "tee-m" :unit-cost "100.00"})
+                       (correction "c" [["main" 3]] [])]
+                      (assoc suppliers :history opened-5))
+        result #(apply review facts %)]
+    (testing "sales and returns give one quantity and value in any order"
+      (is (= #{} (problems (result ["s1" "s2"])) (problems (result ["r1" "r2"]))))
+      (is (:valid? (result ["s1" "s2" "r1" "r2"])) (pr-str (:problems (result ["s1" "s2" "r1" "r2"]))))
+      (is (= (values (result ["s1" "s2" "r1" "r2"])) (values (result ["r2" "s2" "r1" "s1"])))))
+    (testing "a count or a cost of its own makes the order matter"
+      (is (= #{:order-required} (problems (result ["s1" "c"]))))
+      (is (= #{:order-required} (problems (result ["s1" "p"])))))))
 
 
 (deftest accepted-operations-newest-first-with-totals
